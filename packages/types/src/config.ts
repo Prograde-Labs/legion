@@ -23,9 +23,12 @@ export interface MCPServerConfig {
    * Values may contain `${VAR}` placeholders that are expanded from `process.env` at load time.
    */
   env?: Record<string, string>;
-  /** HTTP/SSE transport: base URL of the MCP server (e.g. `http://localhost:3000/mcp`). */
+  /**
+   * HTTP transport: base URL of the MCP server (e.g. `http://localhost:3000/mcp`).
+   * Uses Streamable HTTP, falling back to legacy SSE if the server does not support it.
+   */
   url?: string;
-  /** HTTP/SSE transport: additional HTTP headers (e.g. for auth). */
+  /** HTTP transport: additional HTTP headers (e.g. for auth). */
   headers?: Record<string, string>;
 }
 
