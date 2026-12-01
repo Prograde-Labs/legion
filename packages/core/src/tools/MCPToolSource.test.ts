@@ -26,9 +26,20 @@ vi.mock('@modelcontextprotocol/sdk/client/stdio.js', () => ({
 }));
 
 vi.mock('@modelcontextprotocol/sdk/client/sse.js', () => ({
-  SSEClientTransport: vi.fn().mockImplementation(function SSEClientTransportMock(url: unknown) {
-    return { _url: url };
+  SSEClientTransport: vi.fn().mockImplementation(function SSEClientTransportMock(
+    url: unknown,
+    opts: unknown,
+  ) {
+    return { _url: url, _opts: opts };
   }),
+}));
+
+vi.mock('@modelcontextprotocol/sdk/client/streamableHttp.js', () => ({
+  StreamableHTTPClientTransport: vi
+    .fn()
+    .mockImplementation(function StreamableHTTPClientTransportMock(url: unknown, opts: unknown) {
+      return { _url: url, _opts: opts };
+    }),
 }));
 
 // ---------------------------------------------------------------------------
@@ -37,10 +48,15 @@ vi.mock('@modelcontextprotocol/sdk/client/sse.js', () => ({
 const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
 const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
 const { SSEClientTransport } = await import('@modelcontextprotocol/sdk/client/sse.js');
+const { StreamableHTTPClientTransport } =
+  await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
 
 const MockClient = Client as MockedClass<typeof Client>;
 const MockStdio = StdioClientTransport as MockedClass<typeof StdioClientTransport>;
 const MockSSE = SSEClientTransport as MockedClass<typeof SSEClientTransport>;
+const MockStreamable = StreamableHTTPClientTransport as MockedClass<
+  typeof StreamableHTTPClientTransport
+>;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -93,6 +109,7 @@ describe('MCPToolSource — transport selection', () => {
     MockClient.mockClear();
     MockStdio.mockClear();
     MockSSE.mockClear();
+    MockStreamable.mockClear();
   });
 
   it('uses StdioClientTransport when command is present', async () => {
@@ -105,17 +122,19 @@ describe('MCPToolSource — transport selection', () => {
     const source = new MCPToolSource(config);
     await source.load();
     expect(MockStdio).toHaveBeenCalledOnce();
+    expect(MockStreamable).not.toHaveBeenCalled();
     expect(MockSSE).not.toHaveBeenCalled();
   });
 
-  it('uses SSEClientTransport when url is present', async () => {
+  it('uses StreamableHTTPClientTransport when url is present', async () => {
     const config: MCPServerConfig = {
-      name: 'sse-server',
+      name: 'http-server',
       url: 'http://localhost:3000/mcp',
     };
     const source = new MCPToolSource(config);
     await source.load();
-    expect(MockSSE).toHaveBeenCalledOnce();
+    expect(MockStreamable).toHaveBeenCalledOnce();
+    expect(MockSSE).not.toHaveBeenCalled();
     expect(MockStdio).not.toHaveBeenCalled();
   });
 
@@ -127,8 +146,77 @@ describe('MCPToolSource — transport selection', () => {
     };
     const source = new MCPToolSource(config);
     await source.load();
-    expect(MockSSE).toHaveBeenCalledOnce();
+    expect(MockStreamable).toHaveBeenCalledOnce();
+    expect(MockSSE).not.toHaveBeenCalled();
     expect(MockStdio).not.toHaveBeenCalled();
+  });
+
+  it('falls back to SSE when the Streamable HTTP connection fails', async () => {
+    MockClient.mockImplementationOnce(function () {
+      return {
+        connect: vi.fn().mockRejectedValue(new Error('405 Method Not Allowed')),
+        listTools: vi.fn(),
+        callTool: vi.fn(),
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+    });
+
+    const config: MCPServerConfig = {
+      name: 'legacy-server',
+      url: 'http://localhost:3000/sse',
+    };
+    const source = new MCPToolSource(config);
+    await expect(source.load()).resolves.toEqual([]);
+    expect(MockStreamable).toHaveBeenCalledOnce();
+    expect(MockSSE).toHaveBeenCalledOnce();
+  });
+
+  it('falls back to SSE when Streamable HTTP tool listing fails', async () => {
+    const streamableClient = {
+      connect: vi.fn().mockResolvedValue(undefined),
+      listTools: vi.fn().mockRejectedValue(new Error('unexpected content type')),
+      callTool: vi.fn(),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    MockClient.mockImplementationOnce(function () {
+      return streamableClient;
+    });
+
+    const config: MCPServerConfig = {
+      name: 'legacy-server',
+      url: 'http://localhost:3000/sse',
+    };
+    const source = new MCPToolSource(config);
+    await expect(source.load()).resolves.toEqual([]);
+    expect(streamableClient.close).toHaveBeenCalledOnce();
+    expect(MockSSE).toHaveBeenCalledOnce();
+  });
+
+  it('reports both failures when neither transport connects', async () => {
+    MockClient.mockImplementationOnce(function () {
+      return {
+        connect: vi.fn().mockRejectedValue(new Error('405 Method Not Allowed')),
+        listTools: vi.fn(),
+        callTool: vi.fn(),
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+    }).mockImplementationOnce(function () {
+      return {
+        connect: vi.fn().mockRejectedValue(new Error('connection refused')),
+        listTools: vi.fn(),
+        callTool: vi.fn(),
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+    });
+
+    const config: MCPServerConfig = {
+      name: 'dead-server',
+      url: 'http://localhost:3000/mcp',
+    };
+    const source = new MCPToolSource(config);
+    await expect(source.load()).rejects.toThrow(
+      /Streamable HTTP connection failed.*SSE fallback failed/,
+    );
   });
 });
 
@@ -137,6 +225,7 @@ describe('MCPToolSource — env variable interpolation', () => {
     MockClient.mockClear();
     MockStdio.mockClear();
     MockSSE.mockClear();
+    MockStreamable.mockClear();
     process.env.TEST_MCP_KEY = 'my-api-key';
     process.env.TEST_MCP_OTHER = 'other-value';
   });
@@ -178,17 +267,17 @@ describe('MCPToolSource — env variable interpolation', () => {
     expect(stdioCall.env?.API_KEY).toBe('');
   });
 
-  it('does not interpolate headers (SSE transport)', async () => {
+  it('does not interpolate headers (HTTP transport)', async () => {
     const config: MCPServerConfig = {
-      name: 'sse-auth',
+      name: 'http-auth',
       url: 'http://localhost:3000/mcp',
       headers: { Authorization: 'Bearer ${TEST_MCP_KEY}' },
     };
     const source = new MCPToolSource(config);
     await source.load();
     // Headers are passed through verbatim inside requestInit; interpolation is the caller's responsibility.
-    expect(MockSSE).toHaveBeenCalledOnce();
-    const secondArg = MockSSE.mock.calls[0][1] as {
+    expect(MockStreamable).toHaveBeenCalledOnce();
+    const secondArg = MockStreamable.mock.calls[0][1] as {
       requestInit?: { headers?: Record<string, string> };
     };
     expect(secondArg.requestInit?.headers?.Authorization).toBe('Bearer ${TEST_MCP_KEY}');
