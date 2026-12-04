@@ -1214,14 +1214,16 @@ export const setParticipantContactsTool: Tool = {
     properties: {
       participantId: { type: 'string' },
       contacts: {
-        type: ['array', 'null'],
+        type: 'array',
         items: { type: 'string' },
-        description: 'Participant IDs this participant may reach.',
+        nullable: true,
+        description: 'Participant IDs this participant may reach; null clears.',
       },
       contactGroups: {
-        type: ['array', 'null'],
+        type: 'array',
         items: { type: 'string' },
-        description: 'Group names this participant may reach.',
+        nullable: true,
+        description: 'Group names this participant may reach; null clears.',
       },
     },
     required: ['participantId'],
