@@ -21,9 +21,18 @@ const noAccess = computed(
 /** Set only when this view initiates a load, so the empty message never flashes. */
 const loadAttempted = ref(false);
 
+const statusFilter = ref<'active' | 'retired' | 'all'>('active');
+const groupFilterText = ref('');
+const groupFilters = computed(() =>
+  groupFilterText.value
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean),
+);
+
 function requestLoad(): void {
   loadAttempted.value = true;
-  void load().catch(() => {});
+  void load({ status: statusFilter.value, groups: groupFilters.value }).catch(() => {});
 }
 
 // Initial population of the shared participants store: the list, recipient
@@ -46,6 +55,9 @@ watch(toolAccess.access, () => {
   if (toolAccess.can('list_participants') === 'hidden') return;
   if (loadAttempted.value) return; // first load already ran
   requestLoad();
+});
+watch([statusFilter, groupFilters], () => {
+  if (loadAttempted.value) requestLoad();
 });
 
 const viewMode = ref<'list' | 'map'>('list');
@@ -85,12 +97,12 @@ const moduleValue = computed(() => {
 
 function onSaved(id: string): void {
   select(id);
-  void load();
+  requestLoad();
 }
 
 function onRetired(): void {
   select(null);
-  void load();
+  requestLoad();
 }
 </script>
 
@@ -135,7 +147,29 @@ function onRetired(): void {
         >
           No participants yet.
         </div>
-        <ParticipantsList v-else class="min-h-0 flex-1" @select="select" />
+        <div v-else class="flex min-h-0 flex-1 flex-col">
+          <div class="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2 text-xs">
+            <label class="flex items-center gap-1">
+              Status
+              <select
+                v-model="statusFilter"
+                data-test="participant-status-filter"
+                class="rounded border border-line bg-surface px-1 py-0.5"
+              >
+                <option value="active">Active</option>
+                <option value="retired">Retired</option>
+                <option value="all">All</option>
+              </select>
+            </label>
+            <input
+              v-model="groupFilterText"
+              data-test="participant-group-filter"
+              placeholder="Groups (comma-separated)"
+              class="rounded border border-line bg-surface px-2 py-0.5"
+            />
+          </div>
+          <ParticipantsList class="min-h-0 flex-1" @select="select" />
+        </div>
       </template>
     </div>
     <div

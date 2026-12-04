@@ -7,13 +7,21 @@ const loading = ref(false);
 /** Bumped on reset so an in-flight load cannot repopulate the store after logout. */
 let generation = 0;
 
+export interface ParticipantFilters {
+  status?: 'active' | 'retired' | 'all';
+  groups?: string[];
+}
+
 export function useParticipants() {
-  async function load(): Promise<void> {
+  async function load(filters: ParticipantFilters = {}): Promise<void> {
     const requestGeneration = generation;
     loading.value = true;
     try {
       const { execute } = useLegionApi();
-      const result = await execute<BaseParticipant[]>('list_participants', {});
+      const args: Record<string, unknown> = {};
+      if (filters.status !== undefined) args.status = filters.status;
+      if (filters.groups !== undefined && filters.groups.length > 0) args.groups = filters.groups;
+      const result = await execute<BaseParticipant[]>('list_participants', args);
       if (requestGeneration !== generation) return; // reset while in flight — stale identity
       participants.value = result;
     } finally {

@@ -1,6 +1,7 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import ParticipantsView from './ParticipantsView.vue';
+import AgentEditor from './AgentEditor.vue';
 import { useParticipants } from '../composables/useParticipants.js';
 import { useToolAccess } from '../composables/useToolAccess.js';
 import { useParticipantSelection } from './useParticipantSelection.js';
@@ -215,5 +216,59 @@ describe('ParticipantsView empty and access states', () => {
   it('does not show the empty message while the roster is populated', async () => {
     const { wrapper } = await mountParticipantsView({ narrow: false });
     expect(wrapper.find('[data-test="participants-empty"]').exists()).toBe(false);
+  });
+});
+
+describe('ParticipantsView roster filters', () => {
+  /** Every `args` payload sent to list_participants, in call order. */
+  function listArgs(fetchMock: ReturnType<typeof vi.fn>): unknown[] {
+    return fetchMock.mock.calls
+      .map((call) => JSON.parse((call[1] as { body?: string } | undefined)?.body ?? '{}'))
+      .filter((body) => body.tool === 'list_participants')
+      .map((body) => body.args);
+  }
+
+  it('sends the selected status and groups to list_participants', async () => {
+    const { wrapper, fetchMock } = await mountParticipantsView({ narrow: false, seed: false });
+    await useToolAccess().refresh();
+    await flushPromises();
+    // The default selection is active, with no group filter.
+    expect(listArgs(fetchMock).at(-1)).toEqual({ status: 'active' });
+
+    await wrapper.find('[data-test="participant-status-filter"]').setValue('retired');
+    await flushPromises();
+    expect(listArgs(fetchMock).at(-1)).toEqual({ status: 'retired' });
+
+    await wrapper.find('[data-test="participant-group-filter"]').setValue('eng, ops');
+    await flushPromises();
+    expect(listArgs(fetchMock).at(-1)).toEqual({ status: 'retired', groups: ['eng', 'ops'] });
+  });
+
+  it('keeps the active filters when a participant is saved', async () => {
+    const { wrapper, fetchMock } = await mountParticipantsView({ narrow: false, seed: false });
+    await useToolAccess().refresh();
+    await flushPromises();
+    await wrapper.find('[data-test="participant-group-filter"]').setValue('eng');
+    await flushPromises();
+
+    await wrapper.find('[data-test="participant-row"]').trigger('click');
+    await flushPromises();
+    wrapper.findComponent(AgentEditor).vm.$emit('saved', 'assistant');
+    await flushPromises();
+    expect(listArgs(fetchMock).at(-1)).toEqual({ status: 'active', groups: ['eng'] });
+  });
+
+  it('keeps the active filters when a participant is retired', async () => {
+    const { wrapper, fetchMock } = await mountParticipantsView({ narrow: false, seed: false });
+    await useToolAccess().refresh();
+    await flushPromises();
+    await wrapper.find('[data-test="participant-status-filter"]').setValue('all');
+    await flushPromises();
+
+    await wrapper.find('[data-test="participant-row"]').trigger('click');
+    await flushPromises();
+    wrapper.findComponent(AgentEditor).vm.$emit('retired');
+    await flushPromises();
+    expect(listArgs(fetchMock).at(-1)).toEqual({ status: 'all' });
   });
 });
