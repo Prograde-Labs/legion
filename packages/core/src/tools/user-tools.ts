@@ -2,7 +2,12 @@ import type { ToolPolicy, ToolResult, UserConfig } from '@legion-collective/type
 import type { Tool, ToolContext } from './Tool.js';
 import { validateToolsMap } from '../auth/validateToolPolicy.js';
 import { workspaceRootError } from '../collective/workspace-root.js';
-import { parseContacts, parseGroups, validateContactIds } from '../collective/directory.js';
+import {
+  parseContacts,
+  parseGroups,
+  validateContactIds,
+  visibleIds,
+} from '../collective/directory.js';
 import { pairTool } from './pair-tool.js';
 
 /**
@@ -211,6 +216,11 @@ export const modifyUserTool: Tool = {
     }
     try {
       const collective = requireCollective(context);
+      // Enforce target visibility: a restricted caller must not read or modify a
+      // participant outside its address book. Self is always visible.
+      if (!visibleIds(collective, context.participant.id).has(id)) {
+        return { status: 'error', error: `Participant not found: ${id}` };
+      }
       const existing = collective.get(id);
       if (!existing) return { status: 'error', error: `User not found: ${id}` };
       if (existing.type !== 'user')

@@ -298,6 +298,8 @@ describe('modify_user', () => {
 
   it('refuses to demote an operator unless the caller is an operator', async () => {
     const { context, collective } = await makeContext(caller({ id: 'u1', operator: false }));
+    // The caller must exist in the collective for the target to be visible.
+    await collective.add({ id: 'u1', name: 'U1', type: 'user', tools: {} });
     // Keep a second operator so the collective's last-operator invariant does not
     // mask the privilege guard being tested here.
     await collective.add({
@@ -323,6 +325,7 @@ describe('modify_user', () => {
 
   it('lets a non-operator rename a user without touching the operator flag', async () => {
     const { context, collective } = await makeContext(caller({ id: 'u1', operator: false }));
+    await collective.add({ id: 'u1', name: 'U1', type: 'user', tools: {} });
     await createUserTool.execute({ id: 'u2', name: 'U2' }, context);
     const result = await modifyUserTool.execute({ id: 'u2', name: 'U2 renamed' }, context);
     expect(result.status).toBe('success');
@@ -394,5 +397,44 @@ describe('modify_user', () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it('rejects a hidden target for a restricted caller and leaves it unchanged', async () => {
+    const { context, collective } = await makeContext(
+      caller({ id: 'restricted', operator: false }),
+    );
+    await collective.add({
+      id: 'restricted',
+      name: 'Restricted',
+      type: 'user',
+      tools: {},
+      contacts: ['friend'],
+    });
+    await collective.add({ id: 'friend', name: 'Friend', type: 'user', tools: {} });
+    await collective.add({ id: 'hidden-user', name: 'Hidden User', type: 'user', tools: {} });
+
+    const result = await modifyUserTool.execute({ id: 'hidden-user', name: 'Renamed' }, context);
+    expect(result).toEqual({ status: 'error', error: 'Participant not found: hidden-user' });
+    expect((collective.get('hidden-user') as UserConfig).name).toBe('Hidden User');
+  });
+
+  it('lets a restricted caller modify itself', async () => {
+    const { context, collective } = await makeContext(
+      caller({ id: 'restricted', operator: false }),
+    );
+    await collective.add({
+      id: 'restricted',
+      name: 'Restricted',
+      type: 'user',
+      tools: {},
+      contacts: ['friend'],
+    });
+
+    const result = await modifyUserTool.execute(
+      { id: 'restricted', name: 'Self Renamed' },
+      context,
+    );
+    expect(result.status).toBe('success');
+    expect((collective.get('restricted') as UserConfig).name).toBe('Self Renamed');
   });
 });

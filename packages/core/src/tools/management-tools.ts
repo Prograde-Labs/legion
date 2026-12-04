@@ -1138,8 +1138,9 @@ export const modifyAgentTool: Tool = {
         if (!validated.ok) throw new Error(validated.error);
       }
       const collective = requireCollective(context);
-      const existing = collective.get(id);
-      if (!existing) return { status: 'error', error: `Agent not found: ${id}` };
+      // Enforce target visibility: a restricted caller must not read or modify a
+      // participant outside its address book. Self is always visible.
+      const existing = requireVisibleParticipant(context, id);
       if (existing.type !== 'agent')
         return { status: 'error', error: `Participant ${id} is not an agent` };
 

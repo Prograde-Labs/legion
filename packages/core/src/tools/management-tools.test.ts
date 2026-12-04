@@ -2298,6 +2298,74 @@ describe('modify_agent', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('modify_agent rejects a hidden target for a restricted caller and leaves it unchanged', async () => {
+    const deps = await buildTestDeps({});
+    await deps.collective.add({
+      id: 'restricted-caller',
+      name: 'Restricted Caller',
+      type: 'agent',
+      systemPrompt: 's',
+      model: { model: 'm' },
+      tools: { modify_agent: 'auto' },
+      maxIterations: 20,
+      contacts: ['friend'],
+      status: 'active',
+    });
+    await deps.collective.add({
+      id: 'friend',
+      name: 'Friend',
+      type: 'agent',
+      systemPrompt: 's',
+      model: { model: 'm' },
+      tools: {},
+      maxIterations: 20,
+      status: 'active',
+    });
+    await deps.collective.add({
+      id: 'hidden-agent',
+      name: 'Hidden Agent',
+      type: 'agent',
+      systemPrompt: 's',
+      model: { model: 'm' },
+      tools: {},
+      maxIterations: 20,
+      status: 'active',
+    });
+
+    const result = await invokeManagementTool(
+      'modify_agent',
+      { id: 'hidden-agent', name: 'Renamed' },
+      deps,
+      'restricted-caller',
+    );
+    expect(result).toEqual({ status: 'error', error: 'Participant not found: hidden-agent' });
+    expect(deps.collective.get('hidden-agent')?.name).toBe('Hidden Agent');
+  });
+
+  it('modify_agent lets a restricted caller modify itself', async () => {
+    const deps = await buildTestDeps({});
+    await deps.collective.add({
+      id: 'restricted-caller',
+      name: 'Restricted Caller',
+      type: 'agent',
+      systemPrompt: 's',
+      model: { model: 'm' },
+      tools: { modify_agent: 'auto' },
+      maxIterations: 20,
+      contacts: ['friend'],
+      status: 'active',
+    });
+
+    const result = await invokeManagementTool(
+      'modify_agent',
+      { id: 'restricted-caller', name: 'Renamed' },
+      deps,
+      'restricted-caller',
+    );
+    expect((result as { status: string }).status).toBe('success');
+    expect(deps.collective.get('restricted-caller')?.name).toBe('Renamed');
+  });
 });
 
 describe('remove_tool_policy', () => {
