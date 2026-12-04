@@ -271,4 +271,32 @@ describe('ParticipantsView roster filters', () => {
     await flushPromises();
     expect(listArgs(fetchMock).at(-1)).toEqual({ status: 'all' });
   });
+
+  it('keeps the filter controls mounted while a filtered load returns no rows', async () => {
+    const { wrapper, fetchMock } = await mountParticipantsView({
+      narrow: false,
+      seed: false,
+      responder: (tool) => {
+        if (tool === 'list_tools')
+          return { tools: ['list_participants'], callerPolicy: { list_participants: 'auto' } };
+        if (tool === 'list_participants') return [];
+        return {};
+      },
+    });
+    await useToolAccess().refresh();
+    await flushPromises();
+    expect(wrapper.find('[data-test="participants-empty"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="participant-status-filter"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="participant-group-filter"]').exists()).toBe(true);
+
+    // Typing resolves to zero rows on the first keystroke; the input must stay
+    // mounted so the user can finish typing the group name.
+    await wrapper.find('[data-test="participant-group-filter"]').setValue('eng');
+    await flushPromises();
+    const groupInput = wrapper.find('[data-test="participant-group-filter"]');
+    expect(groupInput.exists()).toBe(true);
+    expect((groupInput.element as HTMLInputElement).value).toBe('eng');
+    expect(wrapper.find('[data-test="participants-empty"]').exists()).toBe(true);
+    expect(listArgs(fetchMock).at(-1)).toEqual({ status: 'active', groups: ['eng'] });
+  });
 });

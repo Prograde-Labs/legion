@@ -140,13 +140,6 @@ function onRetired(): void {
         <div v-if="noAccess" data-test="participants-no-access" class="p-4 text-sm text-faint">
           You do not have access to participants.
         </div>
-        <div
-          v-else-if="!loading && loadAttempted && participants.length === 0"
-          data-test="participants-empty"
-          class="p-4 text-sm text-faint"
-        >
-          No participants yet.
-        </div>
         <div v-else class="flex min-h-0 flex-1 flex-col">
           <div class="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2 text-xs">
             <label class="flex items-center gap-1">
@@ -168,7 +161,14 @@ function onRetired(): void {
               class="rounded border border-line bg-surface px-2 py-0.5"
             />
           </div>
-          <ParticipantsList class="min-h-0 flex-1" @select="select" />
+          <div
+            v-if="!loading && loadAttempted && participants.length === 0"
+            data-test="participants-empty"
+            class="p-4 text-sm text-faint"
+          >
+            No participants yet.
+          </div>
+          <ParticipantsList v-else class="min-h-0 flex-1" @select="select" />
         </div>
       </template>
     </div>
