@@ -35,6 +35,12 @@ export interface BaseParticipant {
    * a default base, not a sandbox.
    */
   workspaceRoot?: string;
+  /** Group tags this participant belongs to. */
+  groups?: string[];
+  /** Participant IDs this participant may reach. */
+  contacts?: string[];
+  /** Group names this participant may reach. */
+  contactGroups?: string[];
 }
 
 export interface AgentConfig extends BaseParticipant {
