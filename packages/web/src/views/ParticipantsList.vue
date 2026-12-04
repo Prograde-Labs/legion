@@ -62,7 +62,7 @@ function isRestricted(p: BaseParticipant): boolean {
         <span
           v-if="isRestricted(p)"
           data-test="restricted-badge"
-          class="rounded bg-warn-soft px-1.5 py-0.5 text-[10px] text-warn"
+          class="rounded bg-warning/10 px-1.5 py-0.5 text-[10px] text-warning"
         >
           restricted
         </span>

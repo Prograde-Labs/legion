@@ -389,6 +389,35 @@ describe('UserEditor', () => {
     expect(wrapper.text()).toContain('Operator: yes (read-only)');
   });
 
+  it('uses an unfiltered roster for operator gating when the shared store excludes the caller', async () => {
+    useParticipants().__setParticipantsForTests([]);
+    seedAuth('operator');
+    const fetchMock = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      if (body.tool === 'list_participants')
+        return toolResponse('list_participants', [
+          { id: 'operator', name: 'Operator', type: 'user', status: 'active', operator: true },
+          { id: 'alice', name: 'Alice', type: 'user', status: 'active', operator: false },
+        ]);
+      if (body.tool === 'get_participant') return toolResponse('get_participant', USER);
+      if (body.tool === 'list_tools')
+        return toolResponse('list_tools', { tools: ['communicate'], callerPolicy: {} });
+      return toolResponse(body.tool, {});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const wrapper = mount(UserEditor, { props: { participantId: 'alice' } });
+    await waitLoaded(wrapper);
+    // The shared store is empty (as it would be under an active-only filter that
+    // excludes a retired caller), but the editor fetched the full roster itself.
+    expect(wrapper.find('input[name="operator"]').exists()).toBe(true);
+    // ...so the operator may also set another user's password.
+    expect(wrapper.find('input[name="new-password"]').exists()).toBe(true);
+    const call = fetchMock.mock.calls.find(
+      ([, init]) => JSON.parse(String(init?.body)).tool === 'list_participants',
+    );
+    expect(JSON.parse(String(call![1]?.body)).args).toEqual({ status: 'all' });
+  });
+
   it('does not send the operator flag but sends the tools map for a non-operator', async () => {
     seedParticipants(false);
     const fetchMock = stubFetch({ ...USER, operator: true });

@@ -10,7 +10,12 @@ import ToolPolicyEditor, {
 } from '../components/participants/ToolPolicyEditor.vue';
 import ApprovalAuthorityEditor from '../components/common/ApprovalAuthorityEditor.vue';
 import ParticipantDirectoryFields from '../components/participants/ParticipantDirectoryFields.vue';
-import { normalizeToolPolicy, type JSONSchema, type ToolPolicy } from '@legion-collective/types';
+import {
+  normalizeToolPolicy,
+  type BaseParticipant,
+  type JSONSchema,
+  type ToolPolicy,
+} from '@legion-collective/types';
 
 const props = defineProps<{ participantId: string | 'new' }>();
 
@@ -32,8 +37,11 @@ const canSetAuthority = computed(() => toolAccess.can('set_approval_authority') 
 const canRetire = computed(() => toolAccess.can('retire_agent') === 'auto');
 // Only an operator may change the operator flag; hide the control otherwise and
 // omit the field from the write so a non-operator cannot demote an operator.
-// `operator` comes from list_participants (user entries only).
-const self = computed(() => participants.value.find((p) => p.id === auth.participantId.value));
+// `operator` comes from list_participants (user entries only). Use an
+// unfiltered roster fetched here rather than the shared store: ParticipantsView
+// loads that store with active/group filters, which can exclude the caller.
+const roster = ref<BaseParticipant[]>([]);
+const self = computed(() => roster.value.find((p) => p.id === auth.participantId.value));
 const callerIsOperator = computed(() => self.value?.operator === true);
 
 const name = ref('');
@@ -71,12 +79,23 @@ function overridesToToolsMap(list: ToolOverride[]): Record<string, ToolPolicy> {
   );
 }
 
+async function loadRoster(): Promise<void> {
+  try {
+    const result = await execute<BaseParticipant[]>('list_participants', { status: 'all' });
+    // Older/partial stubs may return a non-array; fall back to the shared store.
+    roster.value = Array.isArray(result) ? result : participants.value;
+  } catch {
+    roster.value = participants.value;
+  }
+}
+
 async function load(): Promise<void> {
   error.value = null;
   newPassword.value = '';
   confirmPassword.value = '';
   // Drop the previous participant's argument schemas so a switch cannot show stale ones.
   toolParameters.value = {};
+  await loadRoster();
   if (props.participantId === 'new') {
     loaded.value = null;
     name.value = '';
@@ -172,7 +191,7 @@ const isProtected = computed(() => Boolean(loaded.value?.['protected']));
 const loadedOperator = computed(() => Boolean(loaded.value?.['operator']));
 const isLastActiveOperator = computed(() => {
   if (!loadedOperator.value) return false;
-  const activeOperators = participants.value.filter(
+  const activeOperators = roster.value.filter(
     (p) => p.type === 'user' && (p as { operator?: boolean }).operator && p.status === 'active',
   );
   return activeOperators.length <= 1;
@@ -337,7 +356,7 @@ async function retire(): Promise<void> {
       :contacts="contacts"
       :contact-groups="contactGroups"
       :restricted="restricted"
-      :roster="participants"
+      :roster="roster"
       @update:groups="groups = $event"
       @update:contacts="contacts = $event"
       @update:contact-groups="contactGroups = $event"
