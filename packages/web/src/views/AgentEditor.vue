@@ -8,6 +8,8 @@ import ToolPolicyEditor, {
   type ToolOverride,
 } from '../components/participants/ToolPolicyEditor.vue';
 import MiddlewareEditor from '../components/participants/MiddlewareEditor.vue';
+import ParticipantDirectoryFields from '../components/participants/ParticipantDirectoryFields.vue';
+import { useParticipants } from '../composables/useParticipants.js';
 import type {
   MiddlewareDefinitionInfo,
   SkillInfo,
@@ -54,6 +56,11 @@ const maxIterations = ref(20);
 const workspaceRoot = ref('');
 const overrides = ref<ToolOverride[]>([]);
 const availableTools = ref<string[]>([]);
+const { participants } = useParticipants();
+const groups = ref<string[]>([]);
+const contacts = ref<string[]>([]);
+const contactGroups = ref<string[]>([]);
+const restricted = ref(false);
 const toolParameters = ref<Record<string, JSONSchema>>({});
 const modelOptions = ref<{ provider: string; model: { id: string; name?: string } }[]>([]);
 const middleware = ref<MiddlewareInstanceConfig[]>([]);
@@ -110,6 +117,10 @@ async function load(): Promise<void> {
     systemPrompt.value = '';
     maxIterations.value = 20;
     workspaceRoot.value = '';
+    groups.value = [];
+    contacts.value = [];
+    contactGroups.value = [];
+    restricted.value = false;
   } else {
     try {
       const p = await execute<Record<string, unknown>>('get_participant', {
@@ -122,6 +133,12 @@ async function load(): Promise<void> {
       systemPrompt.value = String(p['systemPrompt'] ?? '');
       maxIterations.value = Number(p['maxIterations'] ?? 20);
       workspaceRoot.value = String(p['workspaceRoot'] ?? '');
+      groups.value = Array.isArray(p['groups']) ? (p['groups'] as string[]) : [];
+      contacts.value = Array.isArray(p['contacts']) ? (p['contacts'] as string[]) : [];
+      contactGroups.value = Array.isArray(p['contactGroups'])
+        ? (p['contactGroups'] as string[])
+        : [];
+      restricted.value = p['contacts'] !== undefined || p['contactGroups'] !== undefined;
       const toolsMap = (p['tools'] ?? {}) as Record<string, ToolPolicy>;
       overrides.value = Object.entries(toolsMap).flatMap(([tool, value]) => {
         const normalized = normalizeToolPolicy(value);
@@ -212,6 +229,14 @@ async function save(): Promise<void> {
   busy.value = true;
   error.value = null;
   try {
+    // Directory: restricted agents carry explicit contact lists; an unrestricted
+    // existing agent sends nulls to clear the restriction, and a new unrestricted
+    // agent omits them so the defaults apply.
+    const directory = restricted.value
+      ? { contacts: contacts.value, contactGroups: contactGroups.value }
+      : props.participantId === 'new'
+        ? {}
+        : { contacts: null, contactGroups: null };
     if (props.participantId === 'new') {
       const result = await execute<{ id: string }>('create_agent', {
         id: slugify(name.value),
@@ -221,6 +246,8 @@ async function save(): Promise<void> {
         tools: overridesToToolsMap(overrides.value),
         maxIterations: maxIterations.value,
         workspaceRoot: workspaceRoot.value,
+        groups: groups.value,
+        ...directory,
       });
       // modify_agent/create_agent have no middleware parameter — middleware goes
       // through set_participant_middleware (final-review B2 fix; same two-phase
@@ -243,6 +270,8 @@ async function save(): Promise<void> {
         tools: overridesToToolsMap(overrides.value),
         maxIterations: maxIterations.value,
         workspaceRoot: workspaceRoot.value,
+        groups: groups.value,
+        ...directory,
       });
       if (canSetMiddleware.value) {
         await execute('set_participant_middleware', {
@@ -386,6 +415,17 @@ const groupedModels = computed(() => {
         Empty inherits the collective root.
       </span>
     </label>
+    <ParticipantDirectoryFields
+      :groups="groups"
+      :contacts="contacts"
+      :contact-groups="contactGroups"
+      :restricted="restricted"
+      :roster="participants"
+      @update:groups="groups = $event"
+      @update:contacts="contacts = $event"
+      @update:contact-groups="contactGroups = $event"
+      @update:restricted="restricted = $event"
+    />
     <div v-if="availableTools.length" class="flex flex-col gap-1">
       <span class="text-xs text-faint">Tool policies</span>
       <ToolPolicyEditor
