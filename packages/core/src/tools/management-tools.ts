@@ -224,6 +224,24 @@ export const createAgentTool: Tool = {
           'Base directory for file tools and default process execution. Absolute or ' +
           'relative to the collective workspace root. Omit to inherit the collective root.',
       },
+      groups: {
+        type: 'array',
+        items: { type: 'string' },
+        nullable: true,
+        description: 'Group tags. Omit or pass null for no groups.',
+      },
+      contacts: {
+        type: 'array',
+        items: { type: 'string' },
+        nullable: true,
+        description: 'Participant IDs this participant may reach. Omit or pass null to stay open.',
+      },
+      contactGroups: {
+        type: 'array',
+        items: { type: 'string' },
+        nullable: true,
+        description: 'Group names this participant may reach. Omit or pass null for none.',
+      },
     },
     required: ['id', 'name', 'systemPrompt', 'model'],
   } as JSONSchema,
@@ -257,6 +275,18 @@ export const createAgentTool: Tool = {
         participantRoot = workspaceRoot.trim();
       }
       const collective = requireCollective(context);
+      const raw = args as Record<string, unknown>;
+      const groups =
+        raw.groups === undefined || raw.groups === null ? undefined : parseGroups(raw.groups);
+      const contacts =
+        raw.contacts === undefined || raw.contacts === null
+          ? undefined
+          : parseContacts(raw.contacts);
+      const contactGroups =
+        raw.contactGroups === undefined || raw.contactGroups === null
+          ? undefined
+          : parseGroups(raw.contactGroups, 'contactGroups');
+      if (contacts !== undefined) validateContactIds(collective, contacts, [id]);
       const validatedMiddleware =
         middleware === undefined
           ? undefined
@@ -270,6 +300,9 @@ export const createAgentTool: Tool = {
         model: sanitizeModelConfig(model),
         maxIterations: maxIterations ?? 20,
         ...(participantRoot === undefined ? {} : { workspaceRoot: participantRoot }),
+        ...(groups === undefined ? {} : { groups }),
+        ...(contacts === undefined ? {} : { contacts }),
+        ...(contactGroups === undefined ? {} : { contactGroups }),
         status: 'active',
         ...(validatedMiddleware === undefined
           ? {}
@@ -1064,6 +1097,28 @@ export const modifyAgentTool: Tool = {
           'relative to the collective workspace root. Omit to keep the existing value; ' +
           'pass an empty string (or null) to inherit the collective default.',
       },
+      groups: {
+        type: 'array',
+        items: { type: 'string' },
+        nullable: true,
+        description: 'Group tags. Omit to keep; pass null to clear; pass an array to replace.',
+      },
+      contacts: {
+        type: 'array',
+        items: { type: 'string' },
+        nullable: true,
+        description:
+          'Participant IDs this participant may reach. Omit to keep; pass null to clear; ' +
+          'pass an array to replace.',
+      },
+      contactGroups: {
+        type: 'array',
+        items: { type: 'string' },
+        nullable: true,
+        description:
+          'Group names this participant may reach. Omit to keep; pass null to clear; ' +
+          'pass an array to replace.',
+      },
     },
     required: ['id'],
   } as JSONSchema,
@@ -1088,6 +1143,7 @@ export const modifyAgentTool: Tool = {
       if (existing.type !== 'agent')
         return { status: 'error', error: `Participant ${id} is not an agent` };
 
+      const raw = args as Record<string, unknown>;
       const agent = existing as AgentConfig;
       const updatedModel: ModelConfig =
         typeof model === 'string'
@@ -1117,6 +1173,17 @@ export const modifyAgentTool: Tool = {
           patch.workspaceRoot = workspaceRoot.trim();
         }
       }
+      if (Object.hasOwn(raw, 'groups')) {
+        patch.groups = raw.groups === null ? undefined : parseGroups(raw.groups);
+      }
+      if (Object.hasOwn(raw, 'contacts')) {
+        patch.contacts = raw.contacts === null ? undefined : parseContacts(raw.contacts);
+      }
+      if (Object.hasOwn(raw, 'contactGroups')) {
+        patch.contactGroups =
+          raw.contactGroups === null ? undefined : parseGroups(raw.contactGroups, 'contactGroups');
+      }
+      if (patch.contacts !== undefined) validateContactIds(collective, patch.contacts);
       await collective.update(id, patch);
 
       return { status: 'success', data: collective.getOrThrow(id) };

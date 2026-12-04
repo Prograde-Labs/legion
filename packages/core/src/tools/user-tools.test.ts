@@ -54,6 +54,24 @@ describe('create_user', () => {
     expect(user?.tools).toEqual(SUBSCRIPTION_TOOLS);
   });
 
+  it('create_user accepts directory fields', async () => {
+    const { context, collective } = await makeContext();
+    const result = await createUserTool.execute(
+      {
+        id: 'dir-user',
+        name: 'Dir User',
+        groups: ['eng'],
+        contacts: ['dir-user'],
+        contactGroups: ['ops'],
+      },
+      context,
+    );
+    expect(result.status).toBe('success');
+    expect(collective.get('dir-user')?.groups).toEqual(['eng']);
+    expect(collective.get('dir-user')?.contacts).toEqual(['dir-user']);
+    expect(collective.get('dir-user')?.contactGroups).toEqual(['ops']);
+  });
+
   it('merges subscription tools with explicitly supplied tool policies', async () => {
     const { context, collective } = await makeContext();
     const result = await createUserTool.execute(
@@ -232,6 +250,27 @@ describe('modify_user', () => {
       ...SUBSCRIPTION_TOOLS,
       communicate: 'auto',
     });
+  });
+
+  it('modify_user clears directory fields with null', async () => {
+    const { context, collective } = await makeContext();
+    await collective.add({
+      id: 'dir-user',
+      name: 'Dir User',
+      type: 'user',
+      tools: {},
+      groups: ['eng'],
+      contacts: ['operator'],
+      contactGroups: ['ops'],
+    });
+    const result = await modifyUserTool.execute(
+      { id: 'dir-user', contacts: null, contactGroups: null },
+      context,
+    );
+    expect(result.status).toBe('success');
+    expect(collective.get('dir-user')?.contacts).toBeUndefined();
+    expect(collective.get('dir-user')?.contactGroups).toBeUndefined();
+    expect(collective.get('dir-user')?.groups).toEqual(['eng']);
   });
 
   it('rejects non-user participants', async () => {

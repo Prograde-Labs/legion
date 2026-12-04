@@ -326,6 +326,45 @@ describe('management tools', () => {
     expect(collective.get('bad-middleware-agent')).toBeUndefined();
   });
 
+  it('create_agent accepts groups, contacts, and contactGroups', async () => {
+    const { context, collective } = await makeContext();
+    const result = await createAgentTool.execute(
+      {
+        id: 'agent-dir',
+        name: 'Dir',
+        systemPrompt: '',
+        model: { model: 'm' },
+        tools: {},
+        groups: ['eng'],
+        contacts: ['agent-dir'],
+        contactGroups: ['ops'],
+      },
+      context,
+    );
+    expect(result.status).toBe('success');
+    expect(collective.get('agent-dir')?.groups).toEqual(['eng']);
+    expect(collective.get('agent-dir')?.contacts).toEqual(['agent-dir']);
+    expect(collective.get('agent-dir')?.contactGroups).toEqual(['ops']);
+  });
+
+  it('create_agent rejects an unknown contact id', async () => {
+    const { context, collective } = await makeContext();
+    const result = await createAgentTool.execute(
+      {
+        id: 'agent-bad',
+        name: 'Bad',
+        systemPrompt: '',
+        model: { model: 'm' },
+        tools: {},
+        contacts: ['nobody'],
+      },
+      context,
+    );
+    expect(result.status).toBe('error');
+    expect(result.error).toContain('Unknown participant id in contacts: nobody');
+    expect(collective.get('agent-bad')).toBeUndefined();
+  });
+
   it('list_participants returns the roster', async () => {
     const { context } = await makeContext();
     const result = await listParticipantsTool.execute({}, context);
@@ -2068,6 +2107,30 @@ describe('modify_agent', () => {
     expect(p.maxIterations).toBe(10);
     expect(p.tools['communicate']).toBe('requires_approval');
     expect(p.tools['list_participants']).toBeUndefined(); // replaced, not merged
+  });
+
+  it('modify_agent clears directory fields with null and keeps omitted ones', async () => {
+    const { context, collective } = await makeContext();
+    await collective.add({
+      id: 'agent-dir',
+      name: 'Dir',
+      type: 'agent',
+      tools: {},
+      systemPrompt: '',
+      model: { model: 'm' },
+      maxIterations: 20,
+      groups: ['eng'],
+      contacts: ['operator'],
+      contactGroups: ['ops'],
+    });
+    const result = await modifyAgentTool.execute(
+      { id: 'agent-dir', contacts: null, groups: ['ops'] },
+      context,
+    );
+    expect(result.status).toBe('success');
+    expect(collective.get('agent-dir')?.groups).toEqual(['ops']);
+    expect(collective.get('agent-dir')?.contacts).toBeUndefined();
+    expect(collective.get('agent-dir')?.contactGroups).toEqual(['ops']);
   });
 
   it('modify_agent lets a non-operator replace tools', async () => {
