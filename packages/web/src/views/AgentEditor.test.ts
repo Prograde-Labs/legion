@@ -326,6 +326,101 @@ describe('AgentEditor', () => {
     });
   });
 
+  it('loads and saves participant directory fields', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        if (body.tool === 'get_participant')
+          return toolResponse('get_participant', {
+            ...AGENT,
+            groups: ['eng'],
+            contacts: ['operator'],
+            contactGroups: ['ops'],
+          });
+        if (body.tool === 'list_tools')
+          return toolResponse('list_tools', {
+            tools: ['communicate'],
+            callerPolicy: {},
+            parameters: {},
+          });
+        if (body.tool === 'list_models')
+          return toolResponse('list_models', [
+            { provider: 'openai', model: { id: 'gpt-4o', name: 'GPT-4o' } },
+          ]);
+        if (body.tool === 'list_middleware')
+          return toolResponse('list_middleware', { definitions: [] });
+        if (body.tool === 'modify_agent') return toolResponse('modify_agent', { id: 'agent-a' });
+        return toolResponse(body.tool, {});
+      }),
+    );
+    mockCan(() => 'auto');
+    useParticipants().__setParticipantsForTests([
+      { id: 'agent-a', name: 'Agent A', type: 'agent', tools: {} },
+    ] as never);
+    const wrapper = mount(AgentEditor, { props: { participantId: 'agent-a' } });
+    await flushPromises();
+
+    expect((wrapper.find('[data-test="groups-input"]').element as HTMLInputElement).value).toBe(
+      'eng',
+    );
+    expect(
+      (wrapper.find('[data-test="contact-groups-input"]').element as HTMLInputElement).value,
+    ).toBe('ops');
+
+    await wrapper.find('[data-test="agent-save"]').trigger('click');
+    await flushPromises();
+    const call = (vi.mocked(fetch).mock.calls as Array<[string, RequestInit]>).find(
+      ([, init]) => JSON.parse(String(init.body)).tool === 'modify_agent',
+    );
+    const args = JSON.parse(String(call?.[1].body)).args;
+    expect(args.groups).toEqual(['eng']);
+    expect(args.contacts).toEqual(['operator']);
+    expect(args.contactGroups).toEqual(['ops']);
+  });
+
+  it('clears directory fields to open when the restriction toggle is off', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        if (body.tool === 'get_participant')
+          return toolResponse('get_participant', {
+            ...AGENT,
+            contacts: ['operator'],
+            contactGroups: ['ops'],
+          });
+        if (body.tool === 'list_tools')
+          return toolResponse('list_tools', {
+            tools: ['communicate'],
+            callerPolicy: {},
+            parameters: {},
+          });
+        if (body.tool === 'list_models')
+          return toolResponse('list_models', [
+            { provider: 'openai', model: { id: 'gpt-4o', name: 'GPT-4o' } },
+          ]);
+        if (body.tool === 'list_middleware')
+          return toolResponse('list_middleware', { definitions: [] });
+        return toolResponse(body.tool, {});
+      }),
+    );
+    mockCan(() => 'auto');
+    useParticipants().__setParticipantsForTests([]);
+    const wrapper = mount(AgentEditor, { props: { participantId: 'agent-a' } });
+    await flushPromises();
+
+    await wrapper.find('[data-test="restrict-toggle"]').setValue(false);
+    await wrapper.find('[data-test="agent-save"]').trigger('click');
+    await flushPromises();
+    const call = (vi.mocked(fetch).mock.calls as Array<[string, RequestInit]>).find(
+      ([, init]) => JSON.parse(String(init.body)).tool === 'modify_agent',
+    );
+    const args = JSON.parse(String(call?.[1].body)).args;
+    expect(args.contacts).toBeNull();
+    expect(args.contactGroups).toBeNull();
+  });
+
   it('save on new calls create_agent', async () => {
     const fetchMock = stubFetch();
     vi.stubGlobal('fetch', fetchMock);

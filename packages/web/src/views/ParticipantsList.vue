@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import type { BaseParticipant } from '@legion-collective/types';
 import { useParticipants } from '../composables/useParticipants.js';
 import { useToolAccess } from '../composables/useToolAccess.js';
 import TypeBadge from '../components/common/TypeBadge.vue';
@@ -21,6 +22,14 @@ const filtered = computed(() => {
 
 function modelLabel(p: { type: string; model?: { model?: string } }): string {
   return p.type === 'agent' ? (p.model?.model ?? '') : '';
+}
+
+function groupsOf(p: BaseParticipant): string[] {
+  return (p as BaseParticipant & { groups?: string[] }).groups ?? [];
+}
+
+function isRestricted(p: BaseParticipant): boolean {
+  return (p as BaseParticipant & { restricted?: boolean }).restricted === true;
 }
 </script>
 
@@ -50,6 +59,21 @@ function modelLabel(p: { type: string; model?: { model?: string } }): string {
           }}</span>
         </span>
         <span data-test="type-badge"><TypeBadge :type="p.type" /></span>
+        <span
+          v-if="isRestricted(p)"
+          data-test="restricted-badge"
+          class="rounded bg-warning/10 px-1.5 py-0.5 text-[10px] text-warning"
+        >
+          restricted
+        </span>
+        <span
+          v-for="group in groupsOf(p)"
+          :key="group"
+          data-test="group-badge"
+          class="rounded bg-surface px-1.5 py-0.5 text-[10px] text-muted"
+        >
+          {{ group }}
+        </span>
       </button>
     </div>
     <button

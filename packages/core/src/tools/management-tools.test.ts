@@ -26,6 +26,10 @@ import {
   queryUsageTool,
   listModelsTool,
   setParticipantMiddlewareTool,
+  getParticipantGroupsTool,
+  setParticipantGroupsTool,
+  getParticipantContactsTool,
+  setParticipantContactsTool,
   managementTools,
 } from './management-tools.js';
 import type {
@@ -322,6 +326,45 @@ describe('management tools', () => {
     expect(collective.get('bad-middleware-agent')).toBeUndefined();
   });
 
+  it('create_agent accepts groups, contacts, and contactGroups', async () => {
+    const { context, collective } = await makeContext();
+    const result = await createAgentTool.execute(
+      {
+        id: 'agent-dir',
+        name: 'Dir',
+        systemPrompt: '',
+        model: { model: 'm' },
+        tools: {},
+        groups: ['eng'],
+        contacts: ['agent-dir'],
+        contactGroups: ['ops'],
+      },
+      context,
+    );
+    expect(result.status).toBe('success');
+    expect(collective.get('agent-dir')?.groups).toEqual(['eng']);
+    expect(collective.get('agent-dir')?.contacts).toEqual(['agent-dir']);
+    expect(collective.get('agent-dir')?.contactGroups).toEqual(['ops']);
+  });
+
+  it('create_agent rejects an unknown contact id', async () => {
+    const { context, collective } = await makeContext();
+    const result = await createAgentTool.execute(
+      {
+        id: 'agent-bad',
+        name: 'Bad',
+        systemPrompt: '',
+        model: { model: 'm' },
+        tools: {},
+        contacts: ['nobody'],
+      },
+      context,
+    );
+    expect(result.status).toBe('error');
+    expect(result.error).toContain('Unknown participant id in contacts: nobody');
+    expect(collective.get('agent-bad')).toBeUndefined();
+  });
+
   it('list_participants returns the roster', async () => {
     const { context } = await makeContext();
     const result = await listParticipantsTool.execute({}, context);
@@ -394,6 +437,135 @@ describe('management tools', () => {
     expect(collective.get('listed-agent')?.middleware?.[0].config).toEqual({
       nested: { value: 1 },
     });
+  });
+
+  it('list_participants defaults to active participants', async () => {
+    const { context, collective } = await makeContext();
+    await collective.add({
+      id: 'retired-x',
+      name: 'Retired X',
+      type: 'user',
+      tools: {},
+      status: 'retired',
+    });
+    const result = await listParticipantsTool.execute({}, context);
+    const ids = (result.data as Array<{ id: string }>).map((p) => p.id);
+    expect(ids).toContain('operator');
+    expect(ids).not.toContain('retired-x');
+  });
+
+  it('list_participants can include retired participants', async () => {
+    const { context, collective } = await makeContext();
+    await collective.add({
+      id: 'retired-x',
+      name: 'Retired X',
+      type: 'user',
+      tools: {},
+      status: 'retired',
+    });
+    const retired = await listParticipantsTool.execute({ status: 'retired' }, context);
+    expect((retired.data as Array<{ id: string }>).map((p) => p.id)).toEqual(['retired-x']);
+    const all = await listParticipantsTool.execute({ status: 'all' }, context);
+    expect((all.data as Array<{ id: string }>).map((p) => p.id)).toContain('retired-x');
+  });
+
+  it('list_participants applies an OR group filter and exposes groups/restricted', async () => {
+    const { context, collective } = await makeContext();
+    await collective.add({
+      id: 'eng-agent',
+      name: 'Eng',
+      type: 'user',
+      tools: {},
+      groups: ['eng'],
+    });
+    await collective.add({
+      id: 'ops-agent',
+      name: 'Ops',
+      type: 'user',
+      tools: {},
+      groups: ['ops'],
+    });
+    const result = await listParticipantsTool.execute({ groups: ['eng', 'ops'] }, context);
+    const rows = result.data as Array<{ id: string; groups: string[]; restricted: boolean }>;
+    expect(rows.map((p) => p.id).sort()).toEqual(['eng-agent', 'ops-agent']);
+    expect(rows.find((p) => p.id === 'eng-agent')?.groups).toEqual(['eng']);
+    expect(rows.find((p) => p.id === 'eng-agent')?.restricted).toBe(false);
+  });
+
+  it('list_participants filters a restricted caller to its contacts', async () => {
+    const { context, collective } = await makeContext();
+    await collective.add({
+      id: 'viewer',
+      name: 'Viewer',
+      type: 'user',
+      tools: {},
+      contacts: ['friend'],
+    });
+    await collective.add({ id: 'friend', name: 'Friend', type: 'user', tools: {} });
+    await collective.add({ id: 'stranger', name: 'Stranger', type: 'user', tools: {} });
+    const viewer = collective.getOrThrow('viewer');
+    const result = await listParticipantsTool.execute({}, {
+      ...context,
+      participant: viewer,
+    } as ToolContext);
+    const ids = (result.data as Array<{ id: string }>).map((p) => p.id).sort();
+    expect(ids).toEqual(['friend', 'viewer']);
+  });
+
+  it('get_participant hides a non-contact from a restricted caller', async () => {
+    const { context, collective } = await makeContext();
+    await collective.add({
+      id: 'viewer',
+      name: 'Viewer',
+      type: 'user',
+      tools: {},
+      contacts: ['friend'],
+    });
+    await collective.add({ id: 'friend', name: 'Friend', type: 'user', tools: {} });
+    await collective.add({ id: 'stranger', name: 'Stranger', type: 'user', tools: {} });
+    const viewer = collective.getOrThrow('viewer');
+    const restrictedContext = { ...context, participant: viewer } as ToolContext;
+
+    const hidden = await getParticipantTool.execute({ id: 'stranger' }, restrictedContext);
+    expect(hidden).toEqual({ status: 'error', error: 'Participant not found: stranger' });
+
+    const visible = await getParticipantTool.execute({ id: 'friend' }, restrictedContext);
+    expect(visible.status).toBe('success');
+  });
+
+  it('get_participant allows a retired direct contact but not a retired group member', async () => {
+    const { context, collective } = await makeContext();
+    await collective.add({
+      id: 'viewer',
+      name: 'Viewer',
+      type: 'user',
+      tools: {},
+      contacts: ['retired-friend'],
+      contactGroups: ['eng'],
+    });
+    await collective.add({
+      id: 'retired-friend',
+      name: 'Retired Friend',
+      type: 'user',
+      tools: {},
+      status: 'retired',
+    });
+    await collective.add({
+      id: 'retired-member',
+      name: 'Retired Member',
+      type: 'user',
+      tools: {},
+      groups: ['eng'],
+      status: 'retired',
+    });
+    const viewer = collective.getOrThrow('viewer');
+    const restrictedContext = { ...context, participant: viewer } as ToolContext;
+
+    const direct = await getParticipantTool.execute({ id: 'retired-friend' }, restrictedContext);
+    expect(direct.status).toBe('success');
+
+    const member = await getParticipantTool.execute({ id: 'retired-member' }, restrictedContext);
+    expect(member).toEqual({ status: 'error', error: 'Participant not found: retired-member' });
   });
 
   it('retire_agent retires an agent', async () => {
@@ -1937,6 +2109,30 @@ describe('modify_agent', () => {
     expect(p.tools['list_participants']).toBeUndefined(); // replaced, not merged
   });
 
+  it('modify_agent clears directory fields with null and keeps omitted ones', async () => {
+    const { context, collective } = await makeContext();
+    await collective.add({
+      id: 'agent-dir',
+      name: 'Dir',
+      type: 'agent',
+      tools: {},
+      systemPrompt: '',
+      model: { model: 'm' },
+      maxIterations: 20,
+      groups: ['eng'],
+      contacts: ['operator'],
+      contactGroups: ['ops'],
+    });
+    const result = await modifyAgentTool.execute(
+      { id: 'agent-dir', contacts: null, groups: ['ops'] },
+      context,
+    );
+    expect(result.status).toBe('success');
+    expect(collective.get('agent-dir')?.groups).toEqual(['ops']);
+    expect(collective.get('agent-dir')?.contacts).toBeUndefined();
+    expect(collective.get('agent-dir')?.contactGroups).toEqual(['ops']);
+  });
+
   it('modify_agent lets a non-operator replace tools', async () => {
     const deps = await buildTestDeps({});
     await deps.collective.add({
@@ -2101,6 +2297,74 @@ describe('modify_agent', () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it('modify_agent rejects a hidden target for a restricted caller and leaves it unchanged', async () => {
+    const deps = await buildTestDeps({});
+    await deps.collective.add({
+      id: 'restricted-caller',
+      name: 'Restricted Caller',
+      type: 'agent',
+      systemPrompt: 's',
+      model: { model: 'm' },
+      tools: { modify_agent: 'auto' },
+      maxIterations: 20,
+      contacts: ['friend'],
+      status: 'active',
+    });
+    await deps.collective.add({
+      id: 'friend',
+      name: 'Friend',
+      type: 'agent',
+      systemPrompt: 's',
+      model: { model: 'm' },
+      tools: {},
+      maxIterations: 20,
+      status: 'active',
+    });
+    await deps.collective.add({
+      id: 'hidden-agent',
+      name: 'Hidden Agent',
+      type: 'agent',
+      systemPrompt: 's',
+      model: { model: 'm' },
+      tools: {},
+      maxIterations: 20,
+      status: 'active',
+    });
+
+    const result = await invokeManagementTool(
+      'modify_agent',
+      { id: 'hidden-agent', name: 'Renamed' },
+      deps,
+      'restricted-caller',
+    );
+    expect(result).toEqual({ status: 'error', error: 'Participant not found: hidden-agent' });
+    expect(deps.collective.get('hidden-agent')?.name).toBe('Hidden Agent');
+  });
+
+  it('modify_agent lets a restricted caller modify itself', async () => {
+    const deps = await buildTestDeps({});
+    await deps.collective.add({
+      id: 'restricted-caller',
+      name: 'Restricted Caller',
+      type: 'agent',
+      systemPrompt: 's',
+      model: { model: 'm' },
+      tools: { modify_agent: 'auto' },
+      maxIterations: 20,
+      contacts: ['friend'],
+      status: 'active',
+    });
+
+    const result = await invokeManagementTool(
+      'modify_agent',
+      { id: 'restricted-caller', name: 'Renamed' },
+      deps,
+      'restricted-caller',
+    );
+    expect((result as { status: string }).status).toBe('success');
+    expect(deps.collective.get('restricted-caller')?.name).toBe('Renamed');
   });
 });
 
@@ -2687,5 +2951,105 @@ describe('list_models tool', () => {
     const result = await listModelsTool.execute({}, context);
     expect(result.status).toBe('success');
     expect((result as { data: unknown }).data).toEqual([]);
+  });
+});
+
+describe('participant directory management tools', () => {
+  it('sets and gets group tags with full replacement', async () => {
+    const { context, collective } = await makeContext();
+    await collective.add({ id: 'alice', name: 'Alice', type: 'user', tools: {} });
+
+    const set = await setParticipantGroupsTool.execute(
+      { participantId: 'alice', groups: [' eng ', 'eng', 'ops'] },
+      context,
+    );
+    expect(set).toEqual({
+      status: 'success',
+      data: { participantId: 'alice', groups: ['eng', 'ops'] },
+    });
+    expect(collective.get('alice')?.groups).toEqual(['eng', 'ops']);
+
+    const got = await getParticipantGroupsTool.execute({ participantId: 'alice' }, context);
+    expect(got).toEqual({
+      status: 'success',
+      data: { participantId: 'alice', groups: ['eng', 'ops'] },
+    });
+  });
+
+  it('sets contacts and clears them back to open', async () => {
+    const { context, collective } = await makeContext();
+    await collective.add({ id: 'alice', name: 'Alice', type: 'user', tools: {} });
+
+    const set = await setParticipantContactsTool.execute(
+      { participantId: 'alice', contacts: ['operator'], contactGroups: ['eng'] },
+      context,
+    );
+    expect(set.status).toBe('success');
+    expect(collective.get('alice')?.contacts).toEqual(['operator']);
+    expect(collective.get('alice')?.contactGroups).toEqual(['eng']);
+
+    const cleared = await setParticipantContactsTool.execute(
+      { participantId: 'alice', contacts: null, contactGroups: null },
+      context,
+    );
+    expect(cleared.status).toBe('success');
+    expect(collective.get('alice')?.contacts).toBeUndefined();
+    expect(collective.get('alice')?.contactGroups).toBeUndefined();
+
+    const got = await getParticipantContactsTool.execute({ participantId: 'alice' }, context);
+    expect(got).toEqual({
+      status: 'success',
+      data: { participantId: 'alice', restricted: false, contacts: [], contactGroups: [] },
+    });
+  });
+
+  it('omitting a field keeps the existing value', async () => {
+    const { context, collective } = await makeContext();
+    await collective.add({
+      id: 'alice',
+      name: 'Alice',
+      type: 'user',
+      tools: {},
+      contacts: ['operator'],
+    });
+    await setParticipantContactsTool.execute(
+      { participantId: 'alice', contactGroups: ['eng'] },
+      context,
+    );
+    expect(collective.get('alice')?.contacts).toEqual(['operator']);
+    expect(collective.get('alice')?.contactGroups).toEqual(['eng']);
+  });
+
+  it('rejects an unknown contact id', async () => {
+    const { context, collective } = await makeContext();
+    await collective.add({ id: 'alice', name: 'Alice', type: 'user', tools: {} });
+    const result = await setParticipantContactsTool.execute(
+      { participantId: 'alice', contacts: ['nobody'] },
+      context,
+    );
+    expect(result.status).toBe('error');
+    expect(result.error).toContain('Unknown participant id in contacts: nobody');
+    expect(collective.get('alice')?.contacts).toBeUndefined();
+  });
+
+  it('hides a target outside the caller contacts', async () => {
+    const { context, collective } = await makeContext();
+    await collective.add({
+      id: 'viewer',
+      name: 'Viewer',
+      type: 'user',
+      tools: {},
+      contacts: ['friend'],
+    });
+    await collective.add({ id: 'friend', name: 'Friend', type: 'user', tools: {} });
+    await collective.add({ id: 'stranger', name: 'Stranger', type: 'user', tools: {} });
+    const viewer = collective.getOrThrow('viewer');
+    const restrictedContext = { ...context, participant: viewer } as ToolContext;
+
+    const result = await setParticipantGroupsTool.execute(
+      { participantId: 'stranger', groups: ['eng'] },
+      restrictedContext,
+    );
+    expect(result).toEqual({ status: 'error', error: 'Participant not found: stranger' });
   });
 });

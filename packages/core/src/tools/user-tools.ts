@@ -2,6 +2,12 @@ import type { ToolPolicy, ToolResult, UserConfig } from '@legion-collective/type
 import type { Tool, ToolContext } from './Tool.js';
 import { validateToolsMap } from '../auth/validateToolPolicy.js';
 import { workspaceRootError } from '../collective/workspace-root.js';
+import {
+  parseContacts,
+  parseGroups,
+  validateContactIds,
+  visibleIds,
+} from '../collective/directory.js';
 import { pairTool } from './pair-tool.js';
 
 /**
@@ -61,6 +67,24 @@ export const createUserTool: Tool = {
           'Base directory for file tools and default process execution. Absolute or ' +
           'relative to the collective workspace root. Omit to inherit the collective root.',
       },
+      groups: {
+        type: 'array',
+        items: { type: 'string' },
+        nullable: true,
+        description: 'Group tags. Omit or pass null for no groups.',
+      },
+      contacts: {
+        type: 'array',
+        items: { type: 'string' },
+        nullable: true,
+        description: 'Participant IDs this user may reach. Omit or pass null to stay open.',
+      },
+      contactGroups: {
+        type: 'array',
+        items: { type: 'string' },
+        nullable: true,
+        description: 'Group names this user may reach. Omit or pass null for none.',
+      },
     },
     required: ['id', 'name'],
   },
@@ -89,6 +113,19 @@ export const createUserTool: Tool = {
       participantRoot = workspaceRoot.trim();
     }
     try {
+      const raw = args as Record<string, unknown>;
+      const collective = requireCollective(context);
+      const groups =
+        raw.groups === undefined || raw.groups === null ? undefined : parseGroups(raw.groups);
+      const contacts =
+        raw.contacts === undefined || raw.contacts === null
+          ? undefined
+          : parseContacts(raw.contacts);
+      const contactGroups =
+        raw.contactGroups === undefined || raw.contactGroups === null
+          ? undefined
+          : parseGroups(raw.contactGroups, 'contactGroups');
+      if (contacts !== undefined) validateContactIds(collective, contacts, [id]);
       const config: UserConfig = {
         id,
         name,
@@ -97,10 +134,13 @@ export const createUserTool: Tool = {
         // boot are live immediately; explicit policies override the defaults.
         tools: { ...defaultUserSubscriptionTools(), ...(tools ?? {}) },
         ...(participantRoot === undefined ? {} : { workspaceRoot: participantRoot }),
+        ...(groups === undefined ? {} : { groups }),
+        ...(contacts === undefined ? {} : { contacts }),
+        ...(contactGroups === undefined ? {} : { contactGroups }),
         status: 'active',
         ...(operator === undefined ? {} : { operator }),
       };
-      await requireCollective(context).add(config);
+      await collective.add(config);
       return { status: 'success', data: { id } };
     } catch (err) {
       return toError(err);
@@ -134,6 +174,28 @@ export const modifyUserTool: Tool = {
           'relative to the collective workspace root. Omit to keep the existing value; ' +
           'pass an empty string (or null) to inherit the collective default.',
       },
+      groups: {
+        type: 'array',
+        items: { type: 'string' },
+        nullable: true,
+        description: 'Group tags. Omit to keep; pass null to clear; pass an array to replace.',
+      },
+      contacts: {
+        type: 'array',
+        items: { type: 'string' },
+        nullable: true,
+        description:
+          'Participant IDs this user may reach. Omit to keep; pass null to clear; ' +
+          'pass an array to replace.',
+      },
+      contactGroups: {
+        type: 'array',
+        items: { type: 'string' },
+        nullable: true,
+        description:
+          'Group names this user may reach. Omit to keep; pass null to clear; ' +
+          'pass an array to replace.',
+      },
     },
     required: ['id'],
   },
@@ -154,10 +216,16 @@ export const modifyUserTool: Tool = {
     }
     try {
       const collective = requireCollective(context);
+      // Enforce target visibility: a restricted caller must not read or modify a
+      // participant outside its address book. Self is always visible.
+      if (!visibleIds(collective, context.participant.id).has(id)) {
+        return { status: 'error', error: `Participant not found: ${id}` };
+      }
       const existing = collective.get(id);
       if (!existing) return { status: 'error', error: `User not found: ${id}` };
       if (existing.type !== 'user')
         return { status: 'error', error: `Participant ${id} is not a user` };
+      const raw = args as Record<string, unknown>;
       const patch: Partial<UserConfig> = {};
       if (name !== undefined) patch.name = name;
       if (operator !== undefined) patch.operator = operator;
@@ -174,6 +242,17 @@ export const modifyUserTool: Tool = {
           patch.workspaceRoot = workspaceRoot.trim();
         }
       }
+      if (Object.hasOwn(raw, 'groups')) {
+        patch.groups = raw.groups === null ? undefined : parseGroups(raw.groups);
+      }
+      if (Object.hasOwn(raw, 'contacts')) {
+        patch.contacts = raw.contacts === null ? undefined : parseContacts(raw.contacts);
+      }
+      if (Object.hasOwn(raw, 'contactGroups')) {
+        patch.contactGroups =
+          raw.contactGroups === null ? undefined : parseGroups(raw.contactGroups, 'contactGroups');
+      }
+      if (patch.contacts !== undefined) validateContactIds(collective, patch.contacts);
       await collective.update(id, patch);
       return { status: 'success', data: collective.getOrThrow(id) };
     } catch (err) {

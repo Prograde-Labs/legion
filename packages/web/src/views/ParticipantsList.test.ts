@@ -87,4 +87,27 @@ describe('ParticipantsList', () => {
     expect(wrapper.find('[data-test="new-agent"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="new-user"]').exists()).toBe(false);
   });
+
+  it('shows group tags and a restricted badge', () => {
+    useParticipants().__setParticipantsForTests([
+      {
+        id: 'agent-a',
+        name: 'Agent A',
+        type: 'agent',
+        status: 'active',
+        tools: {},
+        groups: ['eng', 'ops'],
+        restricted: true,
+        model: { model: 'gpt-4o' },
+        systemPrompt: 'x',
+        maxIterations: 20,
+      },
+    ] as never);
+    const wrapper = mount(ParticipantsList);
+    expect(wrapper.find('[data-test="restricted-badge"]').exists()).toBe(true);
+    expect(wrapper.findAll('[data-test="group-badge"]').map((n) => n.text())).toEqual([
+      'eng',
+      'ops',
+    ]);
+  });
 });

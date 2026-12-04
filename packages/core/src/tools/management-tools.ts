@@ -10,6 +10,7 @@ import type {
   JSONValue,
   MiddlewareInstanceConfig,
   ToolScope,
+  ParticipantConfig,
 } from '@legion-collective/types';
 import { normalizeToolPolicy } from '@legion-collective/types';
 import { validateToolPolicy, validateToolsMap } from '../auth/validateToolPolicy.js';
@@ -29,10 +30,26 @@ import {
 import { UsageQuery } from '../usage/UsageQuery.js';
 import type { GroupBy, UsageFilter } from '../usage/usage-types.js';
 import { workspaceRootError } from '../collective/workspace-root.js';
+import {
+  isRestricted,
+  parseContacts,
+  parseGroups,
+  parseStatusFilter,
+  validateContactIds,
+  visibleIds,
+} from '../collective/directory.js';
 
 function requireCollective(context: ToolContext): NonNullable<ToolContext['collective']> {
   if (!context.collective) throw new Error('collective unavailable in context');
   return context.collective;
+}
+
+function requireVisibleParticipant(context: ToolContext, participantId: string): ParticipantConfig {
+  const collective = requireCollective(context);
+  if (!visibleIds(collective, context.participant.id).has(participantId)) {
+    throw new Error(`Participant not found: ${participantId}`);
+  }
+  return collective.getOrThrow(participantId);
 }
 
 function sanitizeModelConfig(model: ModelConfig): ModelConfig {
@@ -207,6 +224,24 @@ export const createAgentTool: Tool = {
           'Base directory for file tools and default process execution. Absolute or ' +
           'relative to the collective workspace root. Omit to inherit the collective root.',
       },
+      groups: {
+        type: 'array',
+        items: { type: 'string' },
+        nullable: true,
+        description: 'Group tags. Omit or pass null for no groups.',
+      },
+      contacts: {
+        type: 'array',
+        items: { type: 'string' },
+        nullable: true,
+        description: 'Participant IDs this participant may reach. Omit or pass null to stay open.',
+      },
+      contactGroups: {
+        type: 'array',
+        items: { type: 'string' },
+        nullable: true,
+        description: 'Group names this participant may reach. Omit or pass null for none.',
+      },
     },
     required: ['id', 'name', 'systemPrompt', 'model'],
   } as JSONSchema,
@@ -240,6 +275,18 @@ export const createAgentTool: Tool = {
         participantRoot = workspaceRoot.trim();
       }
       const collective = requireCollective(context);
+      const raw = args as Record<string, unknown>;
+      const groups =
+        raw.groups === undefined || raw.groups === null ? undefined : parseGroups(raw.groups);
+      const contacts =
+        raw.contacts === undefined || raw.contacts === null
+          ? undefined
+          : parseContacts(raw.contacts);
+      const contactGroups =
+        raw.contactGroups === undefined || raw.contactGroups === null
+          ? undefined
+          : parseGroups(raw.contactGroups, 'contactGroups');
+      if (contacts !== undefined) validateContactIds(collective, contacts, [id]);
       const validatedMiddleware =
         middleware === undefined
           ? undefined
@@ -253,6 +300,9 @@ export const createAgentTool: Tool = {
         model: sanitizeModelConfig(model),
         maxIterations: maxIterations ?? 20,
         ...(participantRoot === undefined ? {} : { workspaceRoot: participantRoot }),
+        ...(groups === undefined ? {} : { groups }),
+        ...(contacts === undefined ? {} : { contacts }),
+        ...(contactGroups === undefined ? {} : { contactGroups }),
         status: 'active',
         ...(validatedMiddleware === undefined
           ? {}
@@ -287,12 +337,38 @@ export const retireAgentTool: Tool = {
 
 export const listParticipantsTool: Tool = {
   name: 'list_participants',
-  description: 'List participants in the collective.',
-  parameters: { type: 'object', properties: {} },
-  async execute(_args, context): Promise<ToolResult> {
+  description: 'List participants visible to the caller, optionally filtered by status and groups.',
+  parameters: {
+    type: 'object',
+    properties: {
+      status: {
+        type: 'string',
+        enum: ['active', 'retired', 'all'],
+        description: "Status filter (default 'active').",
+      },
+      groups: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Only participants tagged with at least one of these groups (OR).',
+      },
+    },
+  } as JSONSchema,
+  async execute(args, context): Promise<ToolResult> {
     try {
-      const list = requireCollective(context)
+      const raw = (args ?? {}) as { status?: unknown; groups?: unknown };
+      const status = parseStatusFilter(raw.status);
+      const groupFilter = raw.groups === undefined ? undefined : parseGroups(raw.groups, 'groups');
+      const collective = requireCollective(context);
+      const visible = visibleIds(collective, context.participant.id);
+      const list = collective
         .list()
+        .filter((p) => visible.has(p.id))
+        .filter((p) => status === 'all' || (p.status ?? 'active') === status)
+        .filter(
+          (p) =>
+            groupFilter === undefined ||
+            (p.groups ?? []).some((group) => groupFilter.includes(group)),
+        )
         .map((p) => ({
           id: p.id,
           name: p.name,
@@ -300,6 +376,8 @@ export const listParticipantsTool: Tool = {
           status: p.status ?? 'active',
           middleware: structuredClone(p.middleware ?? []),
           middlewareRevision: p.middlewareRevision ?? 0,
+          groups: [...(p.groups ?? [])],
+          restricted: isRestricted(p),
           // Only user participants carry the operator flag; the roster is used by
           // the web UI to gate operator-only controls and last-operator checks.
           ...(p.type === 'user' ? { operator: p.operator === true } : {}),
@@ -324,11 +402,148 @@ export const getParticipantTool: Tool = {
   async execute(args, context): Promise<ToolResult> {
     const { id } = args as { id: string };
     try {
-      const participant = requireCollective(context).get(id);
+      const collective = requireCollective(context);
+      if (!visibleIds(collective, context.participant.id).has(id)) {
+        return { status: 'error', error: `Participant not found: ${id}` };
+      }
+      const participant = collective.get(id);
       if (!participant) {
         return { status: 'error', error: `Participant not found: ${id}` };
       }
       return { status: 'success', data: participant };
+    } catch (err) {
+      return { status: 'error', error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+};
+
+export const getParticipantGroupsTool: Tool = {
+  name: 'get_participant_groups',
+  description: "Get a participant's group tags.",
+  parameters: {
+    type: 'object',
+    properties: { participantId: { type: 'string' } },
+    required: ['participantId'],
+  } as JSONSchema,
+  async execute(args, context): Promise<ToolResult> {
+    const { participantId } = args as { participantId: string };
+    try {
+      const participant = requireVisibleParticipant(context, participantId);
+      return {
+        status: 'success',
+        data: { participantId, groups: [...(participant.groups ?? [])] },
+      };
+    } catch (err) {
+      return { status: 'error', error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+};
+
+export const setParticipantGroupsTool: Tool = {
+  name: 'set_participant_groups',
+  description: "Replace a participant's group tags.",
+  parameters: {
+    type: 'object',
+    properties: {
+      participantId: { type: 'string' },
+      groups: { type: 'array', items: { type: 'string' } },
+    },
+    required: ['participantId', 'groups'],
+  } as JSONSchema,
+  async execute(args, context): Promise<ToolResult> {
+    const { participantId, groups } = args as { participantId: string; groups: unknown };
+    try {
+      requireVisibleParticipant(context, participantId);
+      const normalized = parseGroups(groups);
+      await requireCollective(context).update(participantId, { groups: normalized });
+      return { status: 'success', data: { participantId, groups: normalized } };
+    } catch (err) {
+      return { status: 'error', error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+};
+
+export const getParticipantContactsTool: Tool = {
+  name: 'get_participant_contacts',
+  description: "Get a participant's outbound contacts and contact groups.",
+  parameters: {
+    type: 'object',
+    properties: { participantId: { type: 'string' } },
+    required: ['participantId'],
+  } as JSONSchema,
+  async execute(args, context): Promise<ToolResult> {
+    const { participantId } = args as { participantId: string };
+    try {
+      const participant = requireVisibleParticipant(context, participantId);
+      return {
+        status: 'success',
+        data: {
+          participantId,
+          restricted: isRestricted(participant),
+          contacts: [...(participant.contacts ?? [])],
+          contactGroups: [...(participant.contactGroups ?? [])],
+        },
+      };
+    } catch (err) {
+      return { status: 'error', error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+};
+
+export const setParticipantContactsTool: Tool = {
+  name: 'set_participant_contacts',
+  description:
+    "Replace a participant's outbound contacts. Omit a field to keep it, pass null to clear it, " +
+    'or pass an array to replace it. Clearing both makes the participant open.',
+  parameters: {
+    type: 'object',
+    properties: {
+      participantId: { type: 'string' },
+      contacts: {
+        type: 'array',
+        items: { type: 'string' },
+        nullable: true,
+        description: 'Participant IDs this participant may reach; null clears.',
+      },
+      contactGroups: {
+        type: 'array',
+        items: { type: 'string' },
+        nullable: true,
+        description: 'Group names this participant may reach; null clears.',
+      },
+    },
+    required: ['participantId'],
+  } as JSONSchema,
+  async execute(args, context): Promise<ToolResult> {
+    const raw = args as Record<string, unknown>;
+    const participantId = raw.participantId;
+    if (typeof participantId !== 'string') {
+      return { status: 'error', error: 'participantId must be a string' };
+    }
+    try {
+      requireVisibleParticipant(context, participantId);
+      const collective = requireCollective(context);
+      const patch: Partial<ParticipantConfig> = {};
+      if (Object.hasOwn(raw, 'contacts')) {
+        patch.contacts =
+          raw.contacts === null ? undefined : parseContacts(raw.contacts, 'contacts');
+      }
+      if (Object.hasOwn(raw, 'contactGroups')) {
+        patch.contactGroups =
+          raw.contactGroups === null ? undefined : parseGroups(raw.contactGroups, 'contactGroups');
+      }
+      if (patch.contacts !== undefined) validateContactIds(collective, patch.contacts);
+      await collective.update(participantId, patch);
+      const updated = collective.getOrThrow(participantId);
+      return {
+        status: 'success',
+        data: {
+          participantId,
+          restricted: isRestricted(updated),
+          contacts: [...(updated.contacts ?? [])],
+          contactGroups: [...(updated.contactGroups ?? [])],
+        },
+      };
     } catch (err) {
       return { status: 'error', error: err instanceof Error ? err.message : String(err) };
     }
@@ -882,6 +1097,28 @@ export const modifyAgentTool: Tool = {
           'relative to the collective workspace root. Omit to keep the existing value; ' +
           'pass an empty string (or null) to inherit the collective default.',
       },
+      groups: {
+        type: 'array',
+        items: { type: 'string' },
+        nullable: true,
+        description: 'Group tags. Omit to keep; pass null to clear; pass an array to replace.',
+      },
+      contacts: {
+        type: 'array',
+        items: { type: 'string' },
+        nullable: true,
+        description:
+          'Participant IDs this participant may reach. Omit to keep; pass null to clear; ' +
+          'pass an array to replace.',
+      },
+      contactGroups: {
+        type: 'array',
+        items: { type: 'string' },
+        nullable: true,
+        description:
+          'Group names this participant may reach. Omit to keep; pass null to clear; ' +
+          'pass an array to replace.',
+      },
     },
     required: ['id'],
   } as JSONSchema,
@@ -901,11 +1138,13 @@ export const modifyAgentTool: Tool = {
         if (!validated.ok) throw new Error(validated.error);
       }
       const collective = requireCollective(context);
-      const existing = collective.get(id);
-      if (!existing) return { status: 'error', error: `Agent not found: ${id}` };
+      // Enforce target visibility: a restricted caller must not read or modify a
+      // participant outside its address book. Self is always visible.
+      const existing = requireVisibleParticipant(context, id);
       if (existing.type !== 'agent')
         return { status: 'error', error: `Participant ${id} is not an agent` };
 
+      const raw = args as Record<string, unknown>;
       const agent = existing as AgentConfig;
       const updatedModel: ModelConfig =
         typeof model === 'string'
@@ -935,6 +1174,17 @@ export const modifyAgentTool: Tool = {
           patch.workspaceRoot = workspaceRoot.trim();
         }
       }
+      if (Object.hasOwn(raw, 'groups')) {
+        patch.groups = raw.groups === null ? undefined : parseGroups(raw.groups);
+      }
+      if (Object.hasOwn(raw, 'contacts')) {
+        patch.contacts = raw.contacts === null ? undefined : parseContacts(raw.contacts);
+      }
+      if (Object.hasOwn(raw, 'contactGroups')) {
+        patch.contactGroups =
+          raw.contactGroups === null ? undefined : parseGroups(raw.contactGroups, 'contactGroups');
+      }
+      if (patch.contacts !== undefined) validateContactIds(collective, patch.contacts);
       await collective.update(id, patch);
 
       return { status: 'success', data: collective.getOrThrow(id) };
@@ -1127,6 +1377,10 @@ export const managementTools: Tool[] = [
   retireAgentTool,
   listParticipantsTool,
   getParticipantTool,
+  getParticipantGroupsTool,
+  setParticipantGroupsTool,
+  getParticipantContactsTool,
+  setParticipantContactsTool,
   setToolPolicyTool,
   removeToolPolicyTool,
   setParticipantMiddlewareTool,

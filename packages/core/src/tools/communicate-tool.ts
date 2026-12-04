@@ -1,5 +1,6 @@
 import type { DetailLevel, ToolResult, LLMChunk } from '@legion-collective/types';
 import type { MessageRouterResult, StreamingTool, ToolContext } from './Tool.js';
+import { canCommunicate } from '../collective/directory.js';
 
 const DETAIL_LEVELS: readonly DetailLevel[] = ['minimal', 'standard', 'full'];
 const MAX_TIMEOUT_MS = 24 * 60 * 60 * 1000;
@@ -84,6 +85,16 @@ export const communicateTool: StreamingTool = {
     if (!timeoutMs.ok) return { status: 'error', error: timeoutMs.error };
     const model = parseModel(raw.model);
     if (!model.ok) return { status: 'error', error: model.error };
+
+    if (context.collective) {
+      const senderId = context.participant.id;
+      if (!canCommunicate(context.collective, senderId, to)) {
+        return { status: 'error', error: `Participant not found: ${to}` };
+      }
+      if (replyTo !== undefined && !canCommunicate(context.collective, senderId, replyTo)) {
+        return { status: 'error', error: `Participant not found: ${replyTo}` };
+      }
+    }
 
     if (!context.messageRouter) {
       return { status: 'error', error: 'communicate: messageRouter not available in context' };

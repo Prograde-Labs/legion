@@ -153,6 +153,29 @@ re-validating stored configs at boot.
 - Directory visibility filtered per participant, reusing the "hidden = absent" pattern.
 - Enforcement on `communicate` targets, not just UI filtering.
 
+**Landed** (2026-12-03, `main`):
+
+- `BaseParticipant` gains optional `groups`, `contacts`, and `contactGroups`; a
+  participant is restricted iff either contact list is present, so absent fields keep the
+  old open behavior.
+- `packages/core/src/collective/directory.ts` resolves the visible set: self + direct
+  contacts (active or retired) + active members of referenced groups.
+- `communicate` validates `to` and `replyTo`; `list_participants`, `get_participant`,
+  and `watch_participants` apply the same visibility. Non-contacts fail as
+  `Participant not found: <id>`.
+- `list_participants` and `watch_participants` accept `status` (default `active`) and
+  `groups` (OR) filters; retired group members are never visible.
+- Management tools `get_participant_groups`, `set_participant_groups`,
+  `get_participant_contacts`, and `set_participant_contacts` use full-replacement
+  semantics; `create_*`/`modify_*` accept the three fields.
+- Web editors and the participant roster show/edit groups, contacts, contact groups, and
+  restriction state, with status and group filters.
+- System routing (approval bubbling, `replyTo` delivery, service errors, connector
+  delivery) is unchanged.
+
+Deferred: removing the operator concept, inbound contact lists, add/remove convenience
+tools, first-class group entities, and conversation-level visibility filtering.
+
 ### #3 — EventBus removal, owned streams
 
 - Define a general owned-stream abstraction (beyond `AsyncQueue`).

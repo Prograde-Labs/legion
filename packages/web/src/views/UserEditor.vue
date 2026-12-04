@@ -9,7 +9,13 @@ import ToolPolicyEditor, {
   type ToolOverride,
 } from '../components/participants/ToolPolicyEditor.vue';
 import ApprovalAuthorityEditor from '../components/common/ApprovalAuthorityEditor.vue';
-import { normalizeToolPolicy, type JSONSchema, type ToolPolicy } from '@legion-collective/types';
+import ParticipantDirectoryFields from '../components/participants/ParticipantDirectoryFields.vue';
+import {
+  normalizeToolPolicy,
+  type BaseParticipant,
+  type JSONSchema,
+  type ToolPolicy,
+} from '@legion-collective/types';
 
 const props = defineProps<{ participantId: string | 'new' }>();
 
@@ -31,13 +37,20 @@ const canSetAuthority = computed(() => toolAccess.can('set_approval_authority') 
 const canRetire = computed(() => toolAccess.can('retire_agent') === 'auto');
 // Only an operator may change the operator flag; hide the control otherwise and
 // omit the field from the write so a non-operator cannot demote an operator.
-// `operator` comes from list_participants (user entries only).
-const self = computed(() => participants.value.find((p) => p.id === auth.participantId.value));
+// `operator` comes from list_participants (user entries only). Use an
+// unfiltered roster fetched here rather than the shared store: ParticipantsView
+// loads that store with active/group filters, which can exclude the caller.
+const roster = ref<BaseParticipant[]>([]);
+const self = computed(() => roster.value.find((p) => p.id === auth.participantId.value));
 const callerIsOperator = computed(() => self.value?.operator === true);
 
 const name = ref('');
 const workspaceRoot = ref('');
 const operator = ref(false);
+const groups = ref<string[]>([]);
+const contacts = ref<string[]>([]);
+const contactGroups = ref<string[]>([]);
+const restricted = ref(false);
 const overrides = ref<ToolOverride[]>([]);
 const availableTools = ref<string[]>([]);
 const toolParameters = ref<Record<string, JSONSchema>>({});
@@ -66,17 +79,32 @@ function overridesToToolsMap(list: ToolOverride[]): Record<string, ToolPolicy> {
   );
 }
 
+async function loadRoster(): Promise<void> {
+  try {
+    const result = await execute<BaseParticipant[]>('list_participants', { status: 'all' });
+    // Older/partial stubs may return a non-array; fall back to the shared store.
+    roster.value = Array.isArray(result) ? result : participants.value;
+  } catch {
+    roster.value = participants.value;
+  }
+}
+
 async function load(): Promise<void> {
   error.value = null;
   newPassword.value = '';
   confirmPassword.value = '';
   // Drop the previous participant's argument schemas so a switch cannot show stale ones.
   toolParameters.value = {};
+  await loadRoster();
   if (props.participantId === 'new') {
     loaded.value = null;
     name.value = '';
     workspaceRoot.value = '';
     operator.value = false;
+    groups.value = [];
+    contacts.value = [];
+    contactGroups.value = [];
+    restricted.value = false;
     overrides.value = [];
     authority.value = null;
     return;
@@ -89,6 +117,10 @@ async function load(): Promise<void> {
     name.value = String(p['name'] ?? '');
     workspaceRoot.value = String(p['workspaceRoot'] ?? '');
     operator.value = Boolean(p['operator']);
+    groups.value = Array.isArray(p['groups']) ? (p['groups'] as string[]) : [];
+    contacts.value = Array.isArray(p['contacts']) ? (p['contacts'] as string[]) : [];
+    contactGroups.value = Array.isArray(p['contactGroups']) ? (p['contactGroups'] as string[]) : [];
+    restricted.value = p['contacts'] !== undefined || p['contactGroups'] !== undefined;
     const toolsMap = (p['tools'] ?? {}) as Record<string, ToolPolicy>;
     overrides.value = Object.entries(toolsMap).flatMap(([tool, value]) => {
       const normalized = normalizeToolPolicy(value);
@@ -159,7 +191,7 @@ const isProtected = computed(() => Boolean(loaded.value?.['protected']));
 const loadedOperator = computed(() => Boolean(loaded.value?.['operator']));
 const isLastActiveOperator = computed(() => {
   if (!loadedOperator.value) return false;
-  const activeOperators = participants.value.filter(
+  const activeOperators = roster.value.filter(
     (p) => p.type === 'user' && (p as { operator?: boolean }).operator && p.status === 'active',
   );
   return activeOperators.length <= 1;
@@ -182,6 +214,14 @@ async function save(): Promise<void> {
     return;
   }
   try {
+    // Directory: restricted users carry explicit contact lists; an unrestricted
+    // existing user sends nulls to clear the restriction, and a new unrestricted
+    // user omits them so the defaults apply.
+    const directory = restricted.value
+      ? { contacts: contacts.value, contactGroups: contactGroups.value }
+      : props.participantId === 'new'
+        ? {}
+        : { contacts: null, contactGroups: null };
     if (props.participantId === 'new') {
       const id =
         name.value
@@ -193,6 +233,8 @@ async function save(): Promise<void> {
         name: name.value,
         workspaceRoot: workspaceRoot.value,
         tools: overridesToToolsMap(overrides.value),
+        groups: groups.value,
+        ...directory,
         ...(callerIsOperator.value ? { operator: operator.value } : {}),
       });
       if (
@@ -215,6 +257,8 @@ async function save(): Promise<void> {
         name: name.value,
         workspaceRoot: workspaceRoot.value,
         tools: overridesToToolsMap(overrides.value),
+        groups: groups.value,
+        ...directory,
         ...(callerIsOperator.value ? { operator: operator.value } : {}),
       });
       if (
@@ -307,6 +351,17 @@ async function retire(): Promise<void> {
         Empty inherits the collective root.
       </span>
     </label>
+    <ParticipantDirectoryFields
+      :groups="groups"
+      :contacts="contacts"
+      :contact-groups="contactGroups"
+      :restricted="restricted"
+      :roster="roster"
+      @update:groups="groups = $event"
+      @update:contacts="contacts = $event"
+      @update:contact-groups="contactGroups = $event"
+      @update:restricted="restricted = $event"
+    />
     <div v-if="identities.length" data-test="identities" class="flex flex-col gap-1 text-xs">
       <span class="text-faint">Identities (read-only)</span>
       <code v-for="i in identities" :key="i" class="font-mono text-muted">{{ i }}</code>

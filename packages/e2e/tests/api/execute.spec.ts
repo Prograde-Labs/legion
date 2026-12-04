@@ -142,9 +142,48 @@ test.describe('POST /api/execute — management tools', () => {
     const afterList = await api.execute<{ id: string; status: string }[]>(
       token,
       'list_participants',
+      {
+        status: 'all',
+      },
     );
     const retired = afterList.result.data!.find((p) => p.id === agent!.id);
     expect(retired!.status).toBe('retired');
+  });
+
+  test('contact lists restrict the directory and communicate targets', async ({ api }) => {
+    await api.execute(token, 'create_agent', {
+      id: 'e2e-hidden',
+      name: 'e2e-hidden',
+      systemPrompt: '',
+      model: { model: 'gpt-4o-mini' },
+      tools: {},
+    });
+    await api.execute(token, 'create_user', {
+      id: 'e2e-limited',
+      name: 'e2e-limited',
+      contacts: ['operator'],
+      tools: { communicate: 'auto', list_participants: 'auto' },
+    });
+    await api.execute(token, 'set_credential', {
+      participantId: 'e2e-limited',
+      secret: 'limited-pass-123',
+    });
+
+    const { token: limitedToken } = await api.login('e2e-limited', 'limited-pass-123');
+
+    const list = await api.execute<Array<{ id: string }>>(limitedToken, 'list_participants');
+    expect(list.result.status).toBe('success');
+    const ids = list.result.data!.map((p) => p.id);
+    expect(ids).toContain('e2e-limited');
+    expect(ids).toContain('operator');
+    expect(ids).not.toContain('e2e-hidden');
+
+    const comm = await api.execute(limitedToken, 'communicate', {
+      to: 'e2e-hidden',
+      message: 'hello',
+    });
+    expect(comm.result.status).toBe('error');
+    expect(comm.result.error).toBe('Participant not found: e2e-hidden');
   });
 
   test('no token returns 401', async ({ api }) => {

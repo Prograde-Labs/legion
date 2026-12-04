@@ -16,7 +16,11 @@ import { isStreamingTool } from './Tool.js';
 import type { MessageRouterPort, MessageRouterResult, ToolContext } from './Tool.js';
 import type { LLMChunk, ToolResult } from '@legion-collective/types';
 
-async function setup(dir: string) {
+async function setup(
+  dir: string,
+  agentA: Record<string, unknown> = {},
+  agentB: Record<string, unknown> = {},
+) {
   const storage = new FileStorage(dir);
   await storage.writeJson('collective/participants/agent-a.json', {
     id: 'agent-a',
@@ -25,6 +29,7 @@ async function setup(dir: string) {
     tools: { communicate: 'auto' },
     responses: [],
     status: 'active',
+    ...agentA,
   });
   await storage.writeJson('collective/participants/agent-b.json', {
     id: 'agent-b',
@@ -32,6 +37,15 @@ async function setup(dir: string) {
     type: 'mock',
     tools: {},
     responses: ['B replies'],
+    status: 'active',
+    ...agentB,
+  });
+  await storage.writeJson('collective/participants/agent-c.json', {
+    id: 'agent-c',
+    name: 'C',
+    type: 'mock',
+    tools: {},
+    responses: ['C replies'],
     status: 'active',
   });
   const collective = await Collective.load(storage);
@@ -265,6 +279,51 @@ describe('communicate tool', () => {
     expect(result.status).toBe('pending_approval');
     const data = result.data as { approvalRequests: { tool: string }[] };
     expect(data.approvalRequests[0].tool).toBe('write_file');
+  });
+
+  it('allows an open sender to reach any participant', async () => {
+    const { context } = await setup(dir);
+    const registry = new ToolRegistry();
+    registry.register(communicateTool);
+    const result = await registry.execute(
+      'communicate',
+      { to: 'agent-c', message: 'hi C' },
+      context,
+    );
+    expect(result.status).toBe('success');
+    expect((result.data as { response: string }).response).toBe('C replies');
+  });
+
+  it('denies a target outside the sender contact list', async () => {
+    const { context } = await setup(dir, { contacts: ['agent-b'] });
+    const registry = new ToolRegistry();
+    registry.register(communicateTool);
+    const result = await registry.execute(
+      'communicate',
+      { to: 'agent-c', message: 'hi C' },
+      context,
+    );
+    expect(result).toEqual({ status: 'error', error: 'Participant not found: agent-c' });
+  });
+
+  it('denies a replyTo outside the sender contact list', async () => {
+    const { context } = await setup(dir, { contacts: ['agent-b'] });
+    const registry = new ToolRegistry();
+    registry.register(communicateTool);
+    const result = await registry.execute(
+      'communicate',
+      { to: 'agent-b', message: 'hi', replyTo: 'agent-c' },
+      context,
+    );
+    expect(result).toEqual({ status: 'error', error: 'Participant not found: agent-c' });
+  });
+
+  it('denies a retired direct contact', async () => {
+    const { context } = await setup(dir, { contacts: ['agent-b'] }, { status: 'retired' });
+    const registry = new ToolRegistry();
+    registry.register(communicateTool);
+    const result = await registry.execute('communicate', { to: 'agent-b', message: 'hi' }, context);
+    expect(result).toEqual({ status: 'error', error: 'Participant not found: agent-b' });
   });
 });
 

@@ -87,4 +87,16 @@ describe('useParticipants', () => {
     expect(store.participants.value).toHaveLength(0);
     expect(store.loading.value).toBe(false);
   });
+
+  it('passes status and group filters to list_participants', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ result: { status: 'success', data: PARTICIPANTS } }), {
+        status: 200,
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    await useParticipants().load({ status: 'all', groups: ['eng'] });
+    const body = JSON.parse(String((fetchMock.mock.calls[0] as [string, RequestInit])[1].body));
+    expect(body.args).toEqual({ status: 'all', groups: ['eng'] });
+  });
 });
