@@ -9,6 +9,7 @@ import ToolPolicyEditor, {
   type ToolOverride,
 } from '../components/participants/ToolPolicyEditor.vue';
 import ApprovalAuthorityEditor from '../components/common/ApprovalAuthorityEditor.vue';
+import ParticipantDirectoryFields from '../components/participants/ParticipantDirectoryFields.vue';
 import { normalizeToolPolicy, type JSONSchema, type ToolPolicy } from '@legion-collective/types';
 
 const props = defineProps<{ participantId: string | 'new' }>();
@@ -38,6 +39,10 @@ const callerIsOperator = computed(() => self.value?.operator === true);
 const name = ref('');
 const workspaceRoot = ref('');
 const operator = ref(false);
+const groups = ref<string[]>([]);
+const contacts = ref<string[]>([]);
+const contactGroups = ref<string[]>([]);
+const restricted = ref(false);
 const overrides = ref<ToolOverride[]>([]);
 const availableTools = ref<string[]>([]);
 const toolParameters = ref<Record<string, JSONSchema>>({});
@@ -77,6 +82,10 @@ async function load(): Promise<void> {
     name.value = '';
     workspaceRoot.value = '';
     operator.value = false;
+    groups.value = [];
+    contacts.value = [];
+    contactGroups.value = [];
+    restricted.value = false;
     overrides.value = [];
     authority.value = null;
     return;
@@ -89,6 +98,10 @@ async function load(): Promise<void> {
     name.value = String(p['name'] ?? '');
     workspaceRoot.value = String(p['workspaceRoot'] ?? '');
     operator.value = Boolean(p['operator']);
+    groups.value = Array.isArray(p['groups']) ? (p['groups'] as string[]) : [];
+    contacts.value = Array.isArray(p['contacts']) ? (p['contacts'] as string[]) : [];
+    contactGroups.value = Array.isArray(p['contactGroups']) ? (p['contactGroups'] as string[]) : [];
+    restricted.value = p['contacts'] !== undefined || p['contactGroups'] !== undefined;
     const toolsMap = (p['tools'] ?? {}) as Record<string, ToolPolicy>;
     overrides.value = Object.entries(toolsMap).flatMap(([tool, value]) => {
       const normalized = normalizeToolPolicy(value);
@@ -182,6 +195,14 @@ async function save(): Promise<void> {
     return;
   }
   try {
+    // Directory: restricted users carry explicit contact lists; an unrestricted
+    // existing user sends nulls to clear the restriction, and a new unrestricted
+    // user omits them so the defaults apply.
+    const directory = restricted.value
+      ? { contacts: contacts.value, contactGroups: contactGroups.value }
+      : props.participantId === 'new'
+        ? {}
+        : { contacts: null, contactGroups: null };
     if (props.participantId === 'new') {
       const id =
         name.value
@@ -193,6 +214,8 @@ async function save(): Promise<void> {
         name: name.value,
         workspaceRoot: workspaceRoot.value,
         tools: overridesToToolsMap(overrides.value),
+        groups: groups.value,
+        ...directory,
         ...(callerIsOperator.value ? { operator: operator.value } : {}),
       });
       if (
@@ -215,6 +238,8 @@ async function save(): Promise<void> {
         name: name.value,
         workspaceRoot: workspaceRoot.value,
         tools: overridesToToolsMap(overrides.value),
+        groups: groups.value,
+        ...directory,
         ...(callerIsOperator.value ? { operator: operator.value } : {}),
       });
       if (
@@ -307,6 +332,17 @@ async function retire(): Promise<void> {
         Empty inherits the collective root.
       </span>
     </label>
+    <ParticipantDirectoryFields
+      :groups="groups"
+      :contacts="contacts"
+      :contact-groups="contactGroups"
+      :restricted="restricted"
+      :roster="participants"
+      @update:groups="groups = $event"
+      @update:contacts="contacts = $event"
+      @update:contact-groups="contactGroups = $event"
+      @update:restricted="restricted = $event"
+    />
     <div v-if="identities.length" data-test="identities" class="flex flex-col gap-1 text-xs">
       <span class="text-faint">Identities (read-only)</span>
       <code v-for="i in identities" :key="i" class="font-mono text-muted">{{ i }}</code>

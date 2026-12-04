@@ -574,4 +574,49 @@ describe('UserEditor', () => {
       });
     });
   });
+
+  it('loads and saves participant directory fields', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        if (body.tool === 'get_participant')
+          return toolResponse('get_participant', {
+            ...USER,
+            groups: ['eng'],
+            contacts: ['operator'],
+            contactGroups: ['ops'],
+          });
+        if (body.tool === 'list_tools')
+          return toolResponse('list_tools', {
+            tools: ['communicate'],
+            callerPolicy: {},
+            parameters: {},
+          });
+        if (body.tool === 'modify_user') return toolResponse('modify_user', { id: 'user-a' });
+        return toolResponse(body.tool, {});
+      }),
+    );
+    mockCan(() => 'auto');
+    useParticipants().__setParticipantsForTests([
+      { id: 'user-a', name: 'User A', type: 'user', tools: {} },
+    ] as never);
+    const wrapper = mount(UserEditor, { props: { participantId: 'user-a' } });
+    await flushPromises();
+
+    expect((wrapper.find('[data-test="groups-input"]').element as HTMLInputElement).value).toBe(
+      'eng',
+    );
+
+    // happy-dom does not dispatch submit on submit-button click; trigger the form directly.
+    await wrapper.find('form').trigger('submit');
+    await flushPromises();
+    const call = (vi.mocked(fetch).mock.calls as Array<[string, RequestInit]>).find(
+      ([, init]) => JSON.parse(String(init.body)).tool === 'modify_user',
+    );
+    const args = JSON.parse(String(call?.[1].body)).args;
+    expect(args.groups).toEqual(['eng']);
+    expect(args.contacts).toEqual(['operator']);
+    expect(args.contactGroups).toEqual(['ops']);
+  });
 });
