@@ -396,6 +396,135 @@ describe('management tools', () => {
     });
   });
 
+  it('list_participants defaults to active participants', async () => {
+    const { context, collective } = await makeContext();
+    await collective.add({
+      id: 'retired-x',
+      name: 'Retired X',
+      type: 'user',
+      tools: {},
+      status: 'retired',
+    });
+    const result = await listParticipantsTool.execute({}, context);
+    const ids = (result.data as Array<{ id: string }>).map((p) => p.id);
+    expect(ids).toContain('operator');
+    expect(ids).not.toContain('retired-x');
+  });
+
+  it('list_participants can include retired participants', async () => {
+    const { context, collective } = await makeContext();
+    await collective.add({
+      id: 'retired-x',
+      name: 'Retired X',
+      type: 'user',
+      tools: {},
+      status: 'retired',
+    });
+    const retired = await listParticipantsTool.execute({ status: 'retired' }, context);
+    expect((retired.data as Array<{ id: string }>).map((p) => p.id)).toEqual(['retired-x']);
+    const all = await listParticipantsTool.execute({ status: 'all' }, context);
+    expect((all.data as Array<{ id: string }>).map((p) => p.id)).toContain('retired-x');
+  });
+
+  it('list_participants applies an OR group filter and exposes groups/restricted', async () => {
+    const { context, collective } = await makeContext();
+    await collective.add({
+      id: 'eng-agent',
+      name: 'Eng',
+      type: 'user',
+      tools: {},
+      groups: ['eng'],
+    });
+    await collective.add({
+      id: 'ops-agent',
+      name: 'Ops',
+      type: 'user',
+      tools: {},
+      groups: ['ops'],
+    });
+    const result = await listParticipantsTool.execute({ groups: ['eng', 'ops'] }, context);
+    const rows = result.data as Array<{ id: string; groups: string[]; restricted: boolean }>;
+    expect(rows.map((p) => p.id).sort()).toEqual(['eng-agent', 'ops-agent']);
+    expect(rows.find((p) => p.id === 'eng-agent')?.groups).toEqual(['eng']);
+    expect(rows.find((p) => p.id === 'eng-agent')?.restricted).toBe(false);
+  });
+
+  it('list_participants filters a restricted caller to its contacts', async () => {
+    const { context, collective } = await makeContext();
+    await collective.add({
+      id: 'viewer',
+      name: 'Viewer',
+      type: 'user',
+      tools: {},
+      contacts: ['friend'],
+    });
+    await collective.add({ id: 'friend', name: 'Friend', type: 'user', tools: {} });
+    await collective.add({ id: 'stranger', name: 'Stranger', type: 'user', tools: {} });
+    const viewer = collective.getOrThrow('viewer');
+    const result = await listParticipantsTool.execute({}, {
+      ...context,
+      participant: viewer,
+    } as ToolContext);
+    const ids = (result.data as Array<{ id: string }>).map((p) => p.id).sort();
+    expect(ids).toEqual(['friend', 'viewer']);
+  });
+
+  it('get_participant hides a non-contact from a restricted caller', async () => {
+    const { context, collective } = await makeContext();
+    await collective.add({
+      id: 'viewer',
+      name: 'Viewer',
+      type: 'user',
+      tools: {},
+      contacts: ['friend'],
+    });
+    await collective.add({ id: 'friend', name: 'Friend', type: 'user', tools: {} });
+    await collective.add({ id: 'stranger', name: 'Stranger', type: 'user', tools: {} });
+    const viewer = collective.getOrThrow('viewer');
+    const restrictedContext = { ...context, participant: viewer } as ToolContext;
+
+    const hidden = await getParticipantTool.execute({ id: 'stranger' }, restrictedContext);
+    expect(hidden).toEqual({ status: 'error', error: 'Participant not found: stranger' });
+
+    const visible = await getParticipantTool.execute({ id: 'friend' }, restrictedContext);
+    expect(visible.status).toBe('success');
+  });
+
+  it('get_participant allows a retired direct contact but not a retired group member', async () => {
+    const { context, collective } = await makeContext();
+    await collective.add({
+      id: 'viewer',
+      name: 'Viewer',
+      type: 'user',
+      tools: {},
+      contacts: ['retired-friend'],
+      contactGroups: ['eng'],
+    });
+    await collective.add({
+      id: 'retired-friend',
+      name: 'Retired Friend',
+      type: 'user',
+      tools: {},
+      status: 'retired',
+    });
+    await collective.add({
+      id: 'retired-member',
+      name: 'Retired Member',
+      type: 'user',
+      tools: {},
+      groups: ['eng'],
+      status: 'retired',
+    });
+    const viewer = collective.getOrThrow('viewer');
+    const restrictedContext = { ...context, participant: viewer } as ToolContext;
+
+    const direct = await getParticipantTool.execute({ id: 'retired-friend' }, restrictedContext);
+    expect(direct.status).toBe('success');
+
+    const member = await getParticipantTool.execute({ id: 'retired-member' }, restrictedContext);
+    expect(member).toEqual({ status: 'error', error: 'Participant not found: retired-member' });
+  });
+
   it('retire_agent retires an agent', async () => {
     const { context, collective } = await makeContext();
     await createAgentTool.execute(

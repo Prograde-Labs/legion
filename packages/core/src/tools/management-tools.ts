@@ -29,6 +29,12 @@ import {
 import { UsageQuery } from '../usage/UsageQuery.js';
 import type { GroupBy, UsageFilter } from '../usage/usage-types.js';
 import { workspaceRootError } from '../collective/workspace-root.js';
+import {
+  isRestricted,
+  parseGroups,
+  parseStatusFilter,
+  visibleIds,
+} from '../collective/directory.js';
 
 function requireCollective(context: ToolContext): NonNullable<ToolContext['collective']> {
   if (!context.collective) throw new Error('collective unavailable in context');
@@ -287,12 +293,38 @@ export const retireAgentTool: Tool = {
 
 export const listParticipantsTool: Tool = {
   name: 'list_participants',
-  description: 'List participants in the collective.',
-  parameters: { type: 'object', properties: {} },
-  async execute(_args, context): Promise<ToolResult> {
+  description: 'List participants visible to the caller, optionally filtered by status and groups.',
+  parameters: {
+    type: 'object',
+    properties: {
+      status: {
+        type: 'string',
+        enum: ['active', 'retired', 'all'],
+        description: "Status filter (default 'active').",
+      },
+      groups: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Only participants tagged with at least one of these groups (OR).',
+      },
+    },
+  } as JSONSchema,
+  async execute(args, context): Promise<ToolResult> {
     try {
-      const list = requireCollective(context)
+      const raw = (args ?? {}) as { status?: unknown; groups?: unknown };
+      const status = parseStatusFilter(raw.status);
+      const groupFilter = raw.groups === undefined ? undefined : parseGroups(raw.groups, 'groups');
+      const collective = requireCollective(context);
+      const visible = visibleIds(collective, context.participant.id);
+      const list = collective
         .list()
+        .filter((p) => visible.has(p.id))
+        .filter((p) => status === 'all' || (p.status ?? 'active') === status)
+        .filter(
+          (p) =>
+            groupFilter === undefined ||
+            (p.groups ?? []).some((group) => groupFilter.includes(group)),
+        )
         .map((p) => ({
           id: p.id,
           name: p.name,
@@ -300,6 +332,8 @@ export const listParticipantsTool: Tool = {
           status: p.status ?? 'active',
           middleware: structuredClone(p.middleware ?? []),
           middlewareRevision: p.middlewareRevision ?? 0,
+          groups: [...(p.groups ?? [])],
+          restricted: isRestricted(p),
           // Only user participants carry the operator flag; the roster is used by
           // the web UI to gate operator-only controls and last-operator checks.
           ...(p.type === 'user' ? { operator: p.operator === true } : {}),
@@ -324,7 +358,11 @@ export const getParticipantTool: Tool = {
   async execute(args, context): Promise<ToolResult> {
     const { id } = args as { id: string };
     try {
-      const participant = requireCollective(context).get(id);
+      const collective = requireCollective(context);
+      if (!visibleIds(collective, context.participant.id).has(id)) {
+        return { status: 'error', error: `Participant not found: ${id}` };
+      }
+      const participant = collective.get(id);
       if (!participant) {
         return { status: 'error', error: `Participant not found: ${id}` };
       }
