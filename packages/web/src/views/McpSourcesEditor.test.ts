@@ -122,7 +122,9 @@ describe('McpSourcesEditor', () => {
     });
     expect(window.confirm).not.toHaveBeenCalled();
     const actions = wrapper.get('[data-test="mcp-actions"]');
-    await vi.waitFor(() => expect(actions.get('[role="status"]').text()).toContain('Saved 1 source'));
+    await vi.waitFor(() =>
+      expect(actions.get('[role="status"]').text()).toContain('Saved 1 source'),
+    );
     expect(actions.get('[role="status"]').text()).toContain('Restart');
   });
 
