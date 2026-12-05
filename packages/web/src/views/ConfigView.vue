@@ -162,9 +162,9 @@ async function deleteProvider(name: string) {
 </script>
 
 <template>
-  <div class="flex min-h-0 min-w-0 flex-1 flex-col bg-bg md:flex-row">
+  <div class="flex h-full min-w-0 flex-col bg-bg md:flex-row">
     <div
-      class="shrink-0 border-b border-line bg-surface p-3 md:w-56 md:border-r md:border-b-0 md:p-4"
+      class="shrink-0 border-b border-line bg-surface p-3 md:w-56 md:overflow-y-auto md:border-r md:border-b-0 md:p-4"
     >
       <h1 class="mb-3 text-sm font-semibold text-ink">Configuration</h1>
       <nav aria-label="Configuration sections" class="grid grid-cols-3 gap-1 md:grid-cols-1">
