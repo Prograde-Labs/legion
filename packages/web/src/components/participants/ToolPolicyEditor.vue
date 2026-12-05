@@ -1,14 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type { ArgScope, JSONSchema, ToolScope } from '@legion-collective/types';
-
-export interface ToolOverride {
-  tool: string;
-  source: string;
-  enabled: boolean;
-  requireApproval: boolean;
-  scope?: ToolScope;
-}
+import type { ToolOverride } from './tool-overrides.js';
 
 const props = defineProps<{
   overrides: ToolOverride[];
@@ -23,14 +16,35 @@ const emit = defineEmits<{
 }>();
 
 const expanded = ref<Record<string, boolean>>({});
+const query = ref('');
+const policy = ref('all');
+const pageSize = 30;
+const visibleCount = ref(pageSize);
 
-// Build a unified list: every available tool, with its current state
 const rows = computed(() => {
   const overrideMap = new Map(props.overrides.map((o) => [o.tool, o]));
-  return props.availableTools.map((tool) => ({
+  const tools = new Set([
+    ...props.availableTools,
+    ...props.overrides.filter((o) => o.enabled).map((o) => o.tool),
+  ]);
+  return [...tools].map((tool) => ({
     tool,
     override: overrideMap.get(tool) ?? null,
   }));
+});
+
+const matchingRows = computed(() => {
+  const search = query.value.trim().toLowerCase();
+  return rows.value.filter(({ tool, override }) => {
+    const state = !override?.enabled ? 'hidden' : override.requireApproval ? 'approval' : 'auto';
+    return (
+      tool.toLowerCase().includes(search) && (policy.value === 'all' || state === policy.value)
+    );
+  });
+});
+
+watch([query, policy], () => {
+  visibleCount.value = pageSize;
 });
 
 function setEnabled(tool: string, enabled: boolean) {
@@ -312,16 +326,39 @@ function scopeError(tool: string, arg: string, rule: ArgScope): string | null {
 </script>
 
 <template>
-  <div class="space-y-1 p-5">
-    <p class="text-[10px] uppercase tracking-widest text-muted font-semibold mb-3">Tool access</p>
+  <div class="space-y-2">
+    <div class="grid gap-2 sm:grid-cols-[1fr_auto]">
+      <label class="flex flex-col gap-1 text-xs text-muted">
+        Search tool policies
+        <input
+          v-model="query"
+          type="search"
+          placeholder="Search by tool name…"
+          class="rounded border border-line bg-surface px-3 py-1.5 text-sm text-ink"
+        />
+      </label>
+      <label class="flex flex-col gap-1 text-xs text-muted">
+        Policy
+        <select
+          v-model="policy"
+          class="rounded border border-line bg-surface px-3 py-1.5 text-sm text-ink"
+        >
+          <option value="all">All tools</option>
+          <option value="auto">Automatic</option>
+          <option value="approval">Requires approval</option>
+          <option value="hidden">Hidden</option>
+        </select>
+      </label>
+    </div>
     <div
-      v-for="{ tool, override } in rows"
+      v-for="{ tool, override } in matchingRows.slice(0, visibleCount)"
       :key="tool"
       data-tool-row
       class="flex items-center gap-2 py-1.5 border-b border-line flex-wrap"
     >
       <input
         type="checkbox"
+        :aria-label="`Allow ${tool}`"
         :checked="override?.enabled ?? false"
         :disabled="readonly"
         @change="setEnabled(tool, !override?.enabled)"
@@ -333,6 +370,7 @@ function scopeError(tool: string, arg: string, rule: ArgScope): string | null {
       <button
         v-if="override?.enabled"
         type="button"
+        :aria-pressed="override.requireApproval"
         :disabled="readonly"
         @click="toggleApproval(tool)"
         :class="[
@@ -507,8 +545,16 @@ function scopeError(tool: string, arg: string, rule: ArgScope): string | null {
         </p>
       </div>
     </div>
-    <p v-if="availableTools.length === 0" class="text-[10px] text-faint italic py-2">
-      No tools registered.
+    <p v-if="!matchingRows.length" class="py-2 text-xs text-muted" role="status">
+      {{ rows.length ? 'No tools match these filters.' : 'No tools registered.' }}
     </p>
+    <button
+      v-if="visibleCount < matchingRows.length"
+      type="button"
+      class="rounded border border-line px-3 py-1.5 text-xs text-muted hover:text-ink"
+      @click="visibleCount += pageSize"
+    >
+      Show more tools ({{ matchingRows.length - visibleCount }} remaining)
+    </button>
   </div>
 </template>

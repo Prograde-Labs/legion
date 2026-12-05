@@ -112,9 +112,10 @@ describe('ParticipantsView mobile single-pane layout', () => {
     const { wrapper } = await mountParticipantsView({ narrow: true });
     await wrapper.find('[data-test="participant-row"]').trigger('click');
     expect(wrapper.find('[data-test="participant-detail-pane"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="participants-list-pane"]').exists()).toBe(false);
+    const list = wrapper.get<HTMLElement>('[data-test="participants-list-pane"]');
+    expect(list.element.style.display).toBe('none');
     await wrapper.find('[data-test="mobile-back"]').trigger('click');
-    expect(wrapper.find('[data-test="participants-list-pane"]').exists()).toBe(true);
+    expect(list.element.style.display).toBe('');
     expect(wrapper.find('[data-test="participant-detail-pane"]').exists()).toBe(false);
   });
 
@@ -209,8 +210,10 @@ describe('ParticipantsView empty and access states', () => {
     await useToolAccess().refresh();
     await flushPromises();
     await wrapper.find('[data-test="view-map"]').trigger('click');
-    await vi.waitFor(() => expect(wrapper.find('[data-test="topo-svg"]').exists()).toBe(true));
-    await vi.waitFor(() => expect(wrapper.findAll('[data-test="topo-node"]')).toHaveLength(1));
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Collective structure'));
+    await vi.waitFor(() =>
+      expect(wrapper.get('[data-test="topology-mcp"]').text()).toBe('filesystem'),
+    );
   });
 
   it('does not show the empty message while the roster is populated', async () => {

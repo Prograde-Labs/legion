@@ -5,17 +5,16 @@ import { useAuth } from '../composables/useAuth.js';
 import { useToolAccess } from '../composables/useToolAccess.js';
 import { useParticipants } from '../composables/useParticipants.js';
 import { friendlyToolError } from '../composables/friendlyToolError.js';
-import ToolPolicyEditor, {
+import ToolPolicyEditor from '../components/participants/ToolPolicyEditor.vue';
+import {
+  toToolOverrides,
+  toToolPolicies,
   type ToolOverride,
-} from '../components/participants/ToolPolicyEditor.vue';
+} from '../components/participants/tool-overrides.js';
 import ApprovalAuthorityEditor from '../components/common/ApprovalAuthorityEditor.vue';
 import ParticipantDirectoryFields from '../components/participants/ParticipantDirectoryFields.vue';
-import {
-  normalizeToolPolicy,
-  type BaseParticipant,
-  type JSONSchema,
-  type ToolPolicy,
-} from '@legion-collective/types';
+import ParticipantEditorLayout from '../components/participants/ParticipantEditorLayout.vue';
+import type { BaseParticipant, JSONSchema, ToolPolicy } from '@legion-collective/types';
 
 const props = defineProps<{ participantId: string | 'new' }>();
 
@@ -64,20 +63,8 @@ const loaded = ref<Record<string, unknown> | null>(null);
 const error = ref<string | null>(null);
 const busy = ref(false);
 const confirmingRetire = ref(false);
-
-function overridesToToolsMap(list: ToolOverride[]): Record<string, ToolPolicy> {
-  return Object.fromEntries(
-    list
-      .filter((o) => o.enabled)
-      .map((o) => {
-        const policy = o.requireApproval ? 'requires_approval' : 'auto';
-        return [
-          o.tool,
-          o.scope && Object.keys(o.scope).length > 0 ? { policy, scope: o.scope } : policy,
-        ];
-      }),
-  );
-}
+const section = ref('Profile');
+const sections = ['Profile', 'Groups & contacts', 'Tool policies', 'Approval authority'];
 
 async function loadRoster(): Promise<void> {
   try {
@@ -89,13 +76,25 @@ async function loadRoster(): Promise<void> {
   }
 }
 
+async function loadToolCatalog(): Promise<void> {
+  try {
+    const data = await execute<{ tools: string[]; parameters?: Record<string, JSONSchema> }>(
+      'list_tools',
+      {},
+    );
+    availableTools.value = Array.isArray(data?.tools) ? data.tools : [];
+    toolParameters.value = data?.parameters ?? {};
+  } catch {
+    // The profile can still be edited if the tool catalog is unavailable.
+  }
+}
+
 async function load(): Promise<void> {
   error.value = null;
   newPassword.value = '';
   confirmPassword.value = '';
   // Drop the previous participant's argument schemas so a switch cannot show stale ones.
   toolParameters.value = {};
-  await loadRoster();
   if (props.participantId === 'new') {
     loaded.value = null;
     name.value = '';
@@ -107,8 +106,11 @@ async function load(): Promise<void> {
     restricted.value = false;
     overrides.value = [];
     authority.value = null;
+    void loadToolCatalog();
+    await loadRoster();
     return;
   }
+  await loadRoster();
   try {
     const p = await execute<Record<string, unknown>>('get_participant', {
       id: props.participantId,
@@ -121,20 +123,7 @@ async function load(): Promise<void> {
     contacts.value = Array.isArray(p['contacts']) ? (p['contacts'] as string[]) : [];
     contactGroups.value = Array.isArray(p['contactGroups']) ? (p['contactGroups'] as string[]) : [];
     restricted.value = p['contacts'] !== undefined || p['contactGroups'] !== undefined;
-    const toolsMap = (p['tools'] ?? {}) as Record<string, ToolPolicy>;
-    overrides.value = Object.entries(toolsMap).flatMap(([tool, value]) => {
-      const normalized = normalizeToolPolicy(value);
-      if (!normalized) return [];
-      return [
-        {
-          tool,
-          source: 'built-in',
-          enabled: true,
-          requireApproval: normalized.policy === 'requires_approval',
-          ...(normalized.scope ? { scope: normalized.scope } : {}),
-        },
-      ];
-    });
+    overrides.value = toToolOverrides((p['tools'] ?? {}) as Record<string, ToolPolicy>);
     // Keep the whole authority object (including `participants`) so saving it
     // round-trips instead of erasing the participant-approval axis.
     const a = p['approvalAuthority'] as {
@@ -145,23 +134,7 @@ async function load(): Promise<void> {
   } catch (err) {
     error.value = friendlyToolError(err);
   }
-  void execute<{
-    tools: string[];
-    callerPolicy: Record<string, unknown>;
-    parameters?: Record<string, JSONSchema>;
-  }>('list_tools', {})
-    .then((data) => {
-      const tools = Array.isArray(data?.tools) ? data.tools : [];
-      availableTools.value = tools;
-      toolParameters.value = data?.parameters ?? {};
-      overrides.value = [
-        ...overrides.value,
-        ...tools
-          .filter((t) => !overrides.value.some((o) => o.tool === t))
-          .map((t) => ({ tool: t, source: 'built-in', enabled: false, requireApproval: false })),
-      ];
-    })
-    .catch(() => {});
+  void loadToolCatalog();
 }
 
 watch(
@@ -232,7 +205,7 @@ async function save(): Promise<void> {
         id,
         name: name.value,
         workspaceRoot: workspaceRoot.value,
-        tools: overridesToToolsMap(overrides.value),
+        tools: toToolPolicies(overrides.value),
         groups: groups.value,
         ...directory,
         ...(callerIsOperator.value ? { operator: operator.value } : {}),
@@ -256,7 +229,7 @@ async function save(): Promise<void> {
         id: props.participantId,
         name: name.value,
         workspaceRoot: workspaceRoot.value,
-        tools: overridesToToolsMap(overrides.value),
+        tools: toToolPolicies(overrides.value),
         groups: groups.value,
         ...directory,
         ...(callerIsOperator.value ? { operator: operator.value } : {}),
@@ -316,112 +289,137 @@ async function retire(): Promise<void> {
 </script>
 
 <template>
-  <form class="mx-auto flex max-w-2xl flex-col gap-3 p-4 text-sm" @submit.prevent="save">
-    <div
-      v-if="error"
-      data-test="editor-error"
-      class="rounded border border-line px-2 py-1 text-xs text-danger"
+  <form class="flex min-h-0 flex-1 flex-col" @submit.prevent="save">
+    <ParticipantEditorLayout
+      v-model="section"
+      :title="participantId === 'new' ? 'New user' : name || 'User'"
+      :participant-id="participantId === 'new' ? undefined : participantId"
+      :sections="sections"
+      :error="error"
     >
-      {{ error }}
-    </div>
-    <label class="flex flex-col gap-1">
-      <span class="text-xs text-faint">Name</span>
-      <input
-        v-model="name"
-        name="name"
-        data-test="user-name"
-        class="rounded border border-line bg-surface px-2 py-1"
-      />
-    </label>
-    <label v-if="callerIsOperator" class="flex items-center gap-2 text-xs">
-      <input v-model="operator" type="checkbox" name="operator" data-test="operator" />
-      Operator
-    </label>
-    <p v-else class="text-xs text-muted">Operator: {{ operator ? 'yes (read-only)' : 'no' }}</p>
-    <label class="flex flex-col gap-1">
-      <span class="text-xs text-faint">Workspace root</span>
-      <input
-        v-model="workspaceRoot"
-        data-test="user-workspace-root"
-        placeholder="Inherit collective workspace root"
-        class="rounded border border-line bg-surface px-2 py-1"
-      />
-      <span class="text-xs text-muted">
-        Base directory for file and process tools. Absolute or relative to the collective root.
-        Empty inherits the collective root.
-      </span>
-    </label>
-    <ParticipantDirectoryFields
-      :groups="groups"
-      :contacts="contacts"
-      :contact-groups="contactGroups"
-      :restricted="restricted"
-      :roster="roster"
-      @update:groups="groups = $event"
-      @update:contacts="contacts = $event"
-      @update:contact-groups="contactGroups = $event"
-      @update:restricted="restricted = $event"
-    />
-    <div v-if="identities.length" data-test="identities" class="flex flex-col gap-1 text-xs">
-      <span class="text-faint">Identities (read-only)</span>
-      <code v-for="i in identities" :key="i" class="font-mono text-muted">{{ i }}</code>
-    </div>
-    <div v-if="availableTools.length" class="flex flex-col gap-1">
-      <span class="text-xs text-faint">Tool policies</span>
-      <ToolPolicyEditor
-        :available-tools="availableTools"
-        :parameters="toolParameters"
-        :overrides="overrides"
-        @update:overrides="overrides = $event"
-      />
-    </div>
-    <div class="flex flex-col gap-1 rounded-md border border-line p-2">
-      <span class="text-xs text-faint">Approval authority</span>
-      <ApprovalAuthorityEditor v-model="authority" :available-tools="availableTools" />
-      <p v-if="!canSetAuthority" data-test="authority-readonly" class="text-xs text-muted">
-        You do not have permission to change approval authority; the existing configuration is
-        preserved.
-      </p>
-    </div>
-    <div v-if="canSetCredentialForTarget" class="flex flex-col gap-1">
-      <span class="text-xs text-faint">Password (leave empty to keep unchanged)</span>
-      <input
-        v-model="newPassword"
-        type="password"
-        name="new-password"
-        autocomplete="new-password"
-        class="rounded border border-line bg-surface px-2 py-1"
-      />
-      <input
-        v-model="confirmPassword"
-        type="password"
-        name="confirm-password"
-        autocomplete="new-password"
-        class="rounded border border-line bg-surface px-2 py-1"
-      />
-      <span v-if="!passwordValid" class="text-xs text-danger">min 8 chars and must match</span>
-    </div>
-    <div class="flex items-center gap-2">
-      <button
-        v-if="canSave"
-        type="submit"
-        data-test="save"
-        :disabled="busy || !passwordValid"
-        class="rounded bg-accent-soft px-3 py-1 font-medium text-accent"
+      <section v-show="section === 'Profile'" aria-label="Profile" class="flex flex-col gap-4">
+        <label class="flex flex-col gap-1">
+          <span class="text-xs text-faint">Name</span>
+          <input
+            v-model="name"
+            name="name"
+            data-test="user-name"
+            class="rounded border border-line bg-surface px-2 py-1"
+          />
+        </label>
+        <label v-if="callerIsOperator" class="flex items-center gap-2 text-xs">
+          <input v-model="operator" type="checkbox" name="operator" data-test="operator" />
+          Operator
+        </label>
+        <p v-else class="text-xs text-muted">Operator: {{ operator ? 'yes (read-only)' : 'no' }}</p>
+        <label class="flex flex-col gap-1">
+          <span class="text-xs text-faint">Workspace root</span>
+          <input
+            v-model="workspaceRoot"
+            data-test="user-workspace-root"
+            placeholder="Inherit collective workspace root"
+            class="rounded border border-line bg-surface px-2 py-1"
+          />
+          <span class="text-xs text-muted">
+            Base directory for file and process tools. Absolute or relative to the collective root.
+            Empty inherits the collective root.
+          </span>
+        </label>
+        <div v-if="identities.length" data-test="identities" class="flex flex-col gap-1 text-xs">
+          <span class="text-faint">Identities (read-only)</span>
+          <code v-for="i in identities" :key="i" class="break-all font-mono text-muted">{{
+            i
+          }}</code>
+        </div>
+        <fieldset v-if="canSetCredentialForTarget" class="space-y-2 rounded border border-line p-3">
+          <legend class="px-1 text-xs font-medium text-ink">Password</legend>
+          <p class="text-xs text-muted">Leave both fields empty to keep the password unchanged.</p>
+          <label class="flex flex-col gap-1">
+            <span class="text-xs text-faint">New password</span>
+            <input
+              v-model="newPassword"
+              type="password"
+              name="new-password"
+              autocomplete="new-password"
+              class="rounded border border-line bg-surface px-2 py-1"
+            />
+          </label>
+          <label class="flex flex-col gap-1">
+            <span class="text-xs text-faint">Confirm password</span>
+            <input
+              v-model="confirmPassword"
+              type="password"
+              name="confirm-password"
+              autocomplete="new-password"
+              class="rounded border border-line bg-surface px-2 py-1"
+            />
+          </label>
+          <p v-if="!passwordValid" class="text-xs text-danger">
+            Passwords must match and be at least 8 characters.
+          </p>
+        </fieldset>
+      </section>
+      <section
+        v-show="section === 'Groups & contacts'"
+        aria-label="Groups and contacts"
+        class="space-y-3"
       >
-        Save
-      </button>
-      <button
-        v-if="canRetire && participantId !== 'new' && !isProtected"
-        type="button"
-        data-test="retire"
-        :disabled="busy || retireDisabled"
-        :title="retireTitle"
-        class="rounded border border-line px-3 py-1 text-danger disabled:opacity-50"
-        @click="retire"
+        <p class="text-sm text-muted">Manage group membership and who this user can contact.</p>
+        <ParticipantDirectoryFields
+          v-model:groups="groups"
+          v-model:contacts="contacts"
+          v-model:contact-groups="contactGroups"
+          v-model:restricted="restricted"
+          :roster="roster"
+        />
+      </section>
+      <section v-show="section === 'Tool policies'" aria-label="Tool policies">
+        <ToolPolicyEditor
+          v-if="availableTools.length || overrides.length"
+          :available-tools="availableTools"
+          :parameters="toolParameters"
+          :overrides="overrides"
+          @update:overrides="overrides = $event"
+        />
+        <p v-else class="text-sm text-muted">No tools are available to configure.</p>
+      </section>
+      <section
+        v-show="section === 'Approval authority'"
+        aria-label="Approval authority"
+        class="space-y-3"
       >
-        {{ confirmingRetire ? 'Confirm retire' : 'Retire' }}
-      </button>
-    </div>
+        <p class="text-sm text-muted">Choose which tool requests this user can approve.</p>
+        <ApprovalAuthorityEditor
+          v-model="authority"
+          :available-tools="availableTools"
+          :readonly="!canSetAuthority"
+        />
+      </section>
+      <template #actions>
+        <button
+          v-if="canSave"
+          type="submit"
+          data-test="save"
+          :disabled="busy || !passwordValid"
+          class="rounded bg-accent-soft px-3 py-1 font-medium text-accent"
+        >
+          {{ participantId === 'new' ? 'Create user' : 'Save changes' }}
+        </button>
+        <p v-if="!passwordValid && section !== 'Profile'" class="text-xs text-danger">
+          Check the password fields in Profile to save changes.
+        </p>
+        <button
+          v-if="canRetire && participantId !== 'new' && !isProtected"
+          type="button"
+          data-test="retire"
+          :disabled="busy || retireDisabled"
+          :title="retireTitle"
+          class="ml-auto rounded border border-line px-3 py-1 text-danger disabled:opacity-50"
+          @click="retire"
+        >
+          {{ confirmingRetire ? 'Confirm retire' : 'Retire' }}
+        </button>
+      </template>
+    </ParticipantEditorLayout>
   </form>
 </template>

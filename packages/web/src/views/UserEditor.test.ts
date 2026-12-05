@@ -141,9 +141,7 @@ describe('UserEditor', () => {
     expect((wrapper.find('[data-test="wildcard"]').element as HTMLInputElement).checked).toBe(
       false,
     );
-    expect(
-      (wrapper.find('[data-test="tool-communicate"]').element as HTMLInputElement).checked,
-    ).toBe(true);
+    expect(wrapper.get('ul[aria-label="Approvable tools"]').text()).toContain('communicate');
   });
 
   it('shows a friendly message when get_participant is denied', async () => {
@@ -250,13 +248,10 @@ describe('UserEditor', () => {
     vi.stubGlobal('fetch', fetchMock);
     const wrapper = mount(UserEditor, { props: { participantId: 'alice' } });
     await waitLoaded(wrapper);
-    await vi.waitFor(() =>
-      expect(wrapper.find('[data-test="tool-file_read"]').exists()).toBe(true),
-    );
-    expect(
-      (wrapper.find('[data-test="tool-communicate"]').element as HTMLInputElement).checked,
-    ).toBe(true);
-    await wrapper.find('[data-test="tool-file_read"]').setValue(true);
+    await flushPromises();
+    expect(wrapper.get('ul[aria-label="Approvable tools"]').text()).toContain('communicate');
+    await wrapper.get('input[aria-label="Approvable tools"]').setValue('file_read');
+    await wrapper.get('[role="option"]').trigger('click');
     await wrapper.find('form').trigger('submit');
     await vi.waitFor(() => {
       const call = fetchMock.mock.calls.find(
@@ -633,9 +628,7 @@ describe('UserEditor', () => {
     const wrapper = mount(UserEditor, { props: { participantId: 'user-a' } });
     await flushPromises();
 
-    expect((wrapper.find('[data-test="groups-input"]').element as HTMLInputElement).value).toBe(
-      'eng',
-    );
+    expect(wrapper.get('ul[aria-label="Group membership"]').text()).toContain('eng');
 
     // happy-dom does not dispatch submit on submit-button click; trigger the form directly.
     await wrapper.find('form').trigger('submit');

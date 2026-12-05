@@ -1,25 +1,30 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, ref, useId, watch } from 'vue';
 import { useLegionApi } from '../composables/useLegionApi.js';
 import { useAuth } from '../composables/useAuth.js';
 import { useToolAccess } from '../composables/useToolAccess.js';
 import { friendlyToolError } from '../composables/friendlyToolError.js';
-import ToolPolicyEditor, {
+import ToolPolicyEditor from '../components/participants/ToolPolicyEditor.vue';
+import {
+  toToolOverrides,
+  toToolPolicies,
   type ToolOverride,
-} from '../components/participants/ToolPolicyEditor.vue';
+} from '../components/participants/tool-overrides.js';
 import MiddlewareEditor from '../components/participants/MiddlewareEditor.vue';
 import ParticipantDirectoryFields from '../components/participants/ParticipantDirectoryFields.vue';
+import ParticipantEditorLayout from '../components/participants/ParticipantEditorLayout.vue';
 import { useParticipants } from '../composables/useParticipants.js';
 import type {
   MiddlewareDefinitionInfo,
   SkillInfo,
 } from '../components/participants/middleware-ui-types.js';
 import ApprovalAuthorityEditor from '../components/common/ApprovalAuthorityEditor.vue';
-import {
-  normalizeToolPolicy,
-  type JSONSchema,
-  type MiddlewareInstanceConfig,
-  type ToolPolicy,
+import SearchableCombobox from '../components/common/SearchableCombobox.vue';
+import type {
+  BaseParticipant,
+  JSONSchema,
+  MiddlewareInstanceConfig,
+  ToolPolicy,
 } from '@legion-collective/types';
 
 const props = defineProps<{ participantId: string | 'new' }>();
@@ -43,20 +48,22 @@ const canSave = computed(() => {
   // a caller who cannot change middleware can still save (it is preserved).
   if (canSetMiddleware.value && middlewareErrors.value.length > 0) return false;
   return props.participantId === 'new'
-    ? toolAccess.can('create_agent') === 'auto' && isModelSelectionValid()
-    : toolAccess.can('modify_agent') === 'auto' && isModelSelectionValid();
+    ? toolAccess.can('create_agent') === 'auto' && modelText.value.trim().length > 0
+    : toolAccess.can('modify_agent') === 'auto' && modelText.value.trim().length > 0;
 });
 const canRetire = computed(() => toolAccess.can('retire_agent') === 'auto');
 const canSetAuthority = computed(() => toolAccess.can('set_approval_authority') === 'auto');
 
 const name = ref('');
 const modelText = ref('');
+const modelInputId = useId();
 const systemPrompt = ref('');
 const maxIterations = ref(20);
 const workspaceRoot = ref('');
 const overrides = ref<ToolOverride[]>([]);
 const availableTools = ref<string[]>([]);
 const { participants } = useParticipants();
+const directoryRoster = ref<BaseParticipant[] | null>(null);
 const groups = ref<string[]>([]);
 const contacts = ref<string[]>([]);
 const contactGroups = ref<string[]>([]);
@@ -75,6 +82,14 @@ const loaded = ref<{ protected?: boolean } | null>(null);
 const error = ref<string | null>(null);
 const busy = ref(false);
 const confirmingRetire = ref(false);
+const section = ref('Profile');
+const sections = [
+  'Profile',
+  'Groups & contacts',
+  'Tool policies',
+  'Middleware',
+  'Approval authority',
+];
 
 function slugify(value: string): string {
   return (
@@ -85,22 +100,15 @@ function slugify(value: string): string {
   );
 }
 
-function overridesToToolsMap(list: ToolOverride[]): Record<string, ToolPolicy> {
-  return Object.fromEntries(
-    list
-      .filter((o) => o.enabled)
-      .map((o) => {
-        const policy = o.requireApproval ? 'requires_approval' : 'auto';
-        return [
-          o.tool,
-          o.scope && Object.keys(o.scope).length > 0 ? { policy, scope: o.scope } : policy,
-        ];
-      }),
-  );
-}
-
 async function load(): Promise<void> {
   error.value = null;
+  // Suggestions come from the authorized directory, independently of the
+  // status and group filters applied to the roster beside this editor.
+  void execute<BaseParticipant[]>('list_participants', { status: 'all' })
+    .then((roster) => {
+      if (Array.isArray(roster)) directoryRoster.value = roster;
+    })
+    .catch(() => {});
   // Reset lists owned by this editor so switching participants cannot show the
   // previous participant's skills/keys or a stale middleware validation error.
   middlewareErrors.value = [];
@@ -139,20 +147,7 @@ async function load(): Promise<void> {
         ? (p['contactGroups'] as string[])
         : [];
       restricted.value = p['contacts'] !== undefined || p['contactGroups'] !== undefined;
-      const toolsMap = (p['tools'] ?? {}) as Record<string, ToolPolicy>;
-      overrides.value = Object.entries(toolsMap).flatMap(([tool, value]) => {
-        const normalized = normalizeToolPolicy(value);
-        if (!normalized) return [];
-        return [
-          {
-            tool,
-            source: 'built-in',
-            enabled: true,
-            requireApproval: normalized.policy === 'requires_approval',
-            ...(normalized.scope ? { scope: normalized.scope } : {}),
-          },
-        ];
-      });
+      overrides.value = toToolOverrides((p['tools'] ?? {}) as Record<string, ToolPolicy>);
       middleware.value = (p['middleware'] as MiddlewareInstanceConfig[]) ?? [];
       // Approval authority carries both tool approvals and participant approvals;
       // keep `participants` so saving authority round-trips it instead of erasing it.
@@ -243,7 +238,7 @@ async function save(): Promise<void> {
         name: name.value,
         systemPrompt: systemPrompt.value,
         model: { model: modelText.value },
-        tools: overridesToToolsMap(overrides.value),
+        tools: toToolPolicies(overrides.value),
         maxIterations: maxIterations.value,
         workspaceRoot: workspaceRoot.value,
         groups: groups.value,
@@ -267,7 +262,7 @@ async function save(): Promise<void> {
         name: name.value,
         systemPrompt: systemPrompt.value,
         model: { model: modelText.value },
-        tools: overridesToToolsMap(overrides.value),
+        tools: toToolPolicies(overrides.value),
         maxIterations: maxIterations.value,
         workspaceRoot: workspaceRoot.value,
         groups: groups.value,
@@ -320,123 +315,123 @@ async function retire(): Promise<void> {
   }
 }
 
-// When the provider list is known, only a listed id (or the synthetic "current"
-// group for an unknown existing model) is a valid save target. Empty options
-// mean discovery failed/unavailable, so fall back to the free-text input.
-function isModelSelectionValid(): boolean {
-  if (modelText.value.trim().length === 0) return false;
-  if (modelOptions.value.length === 0) return true;
-  return groupedModels.value.some(([, models]) => models.some((m) => m.id === modelText.value));
-}
-
-const groupedModels = computed(() => {
-  const groups = new Map<string, { id: string; label: string }[]>();
-  for (const entry of modelOptions.value) {
-    const id = entry.model.id;
-    const list = groups.get(entry.provider) ?? [];
-    list.push({ id, label: entry.model.name ?? id });
-    groups.set(entry.provider, list);
+const catalog = computed(() => {
+  const models = new Map<string, { label: string; providers: Set<string> }>();
+  for (const { provider, model } of modelOptions.value) {
+    const entry = models.get(model.id) ?? {
+      label: model.name ?? model.id,
+      providers: new Set<string>(),
+    };
+    entry.providers.add(provider);
+    models.set(model.id, entry);
   }
-  // Keep an unknown existing model selectable rather than silently dropping it.
-  if (
-    modelText.value &&
-    ![...groups.values()].some((list) => list.some((m) => m.id === modelText.value))
-  ) {
-    groups.set('current', [{ id: modelText.value, label: modelText.value }]);
-  }
-  return [...groups.entries()];
+  return [...models].map(([value, { label, providers }]) => ({
+    value,
+    label,
+    detail: [value, ...providers].join(' · '),
+  }));
+});
+const modelChoices = computed(() => {
+  const value = modelText.value;
+  // An existing ID can outlive the provider catalog.
+  if (!value || catalog.value.some((option) => option.value === value)) return catalog.value;
+  return [{ value, label: value, detail: 'Current model' }, ...catalog.value];
 });
 </script>
 
 <template>
-  <div class="mx-auto flex max-w-2xl flex-col gap-3 p-4 text-sm">
-    <div
-      v-if="error"
-      data-test="editor-error"
-      class="rounded border border-line px-2 py-1 text-xs text-danger"
+  <ParticipantEditorLayout
+    v-model="section"
+    :title="participantId === 'new' ? 'New agent' : name || 'Agent'"
+    :participant-id="participantId === 'new' ? undefined : participantId"
+    :sections="sections"
+    :error="error"
+  >
+    <section v-show="section === 'Profile'" aria-label="Profile" class="flex flex-col gap-4">
+      <label class="flex flex-col gap-1">
+        <span class="text-xs text-faint">Name</span>
+        <input
+          v-model="name"
+          data-test="agent-name"
+          class="rounded border border-line bg-surface px-2 py-1"
+        />
+      </label>
+      <div class="flex flex-col gap-1">
+        <label :for="modelInputId" class="text-xs text-faint">Model</label>
+        <SearchableCombobox
+          v-if="catalog.length"
+          v-model="modelText"
+          :id="modelInputId"
+          :options="modelChoices"
+          placeholder="Search models by name, ID, or provider…"
+          data-test="agent-model"
+        />
+        <input
+          v-else
+          v-model="modelText"
+          :id="modelInputId"
+          data-test="agent-model"
+          placeholder="Enter a model ID"
+          class="rounded border border-line bg-surface px-2 py-1"
+        />
+      </div>
+      <label class="flex flex-col gap-1">
+        <span class="text-xs text-faint">System prompt</span>
+        <textarea
+          v-model="systemPrompt"
+          data-test="agent-system-prompt"
+          rows="7"
+          class="rounded border border-line bg-surface px-2 py-1"
+          >{{ systemPrompt }}</textarea>
+      </label>
+      <label class="flex flex-col gap-1">
+        <span class="text-xs text-faint">Max iterations</span>
+        <input
+          v-model.number="maxIterations"
+          type="number"
+          data-test="agent-max-iterations"
+          class="rounded border border-line bg-surface px-2 py-1"
+        />
+      </label>
+      <label class="flex flex-col gap-1">
+        <span class="text-xs text-faint">Workspace root</span>
+        <input
+          v-model="workspaceRoot"
+          data-test="agent-workspace-root"
+          placeholder="Inherit collective workspace root"
+          class="rounded border border-line bg-surface px-2 py-1"
+        />
+        <span class="text-xs text-muted">
+          Base directory for file and process tools. Absolute or relative to the collective root.
+          Empty inherits the collective root.
+        </span>
+      </label>
+    </section>
+    <section
+      v-show="section === 'Groups & contacts'"
+      aria-label="Groups and contacts"
+      class="space-y-3"
     >
-      {{ error }}
-    </div>
-    <label class="flex flex-col gap-1">
-      <span class="text-xs text-faint">Name</span>
-      <input
-        v-model="name"
-        data-test="agent-name"
-        class="rounded border border-line bg-surface px-2 py-1"
+      <p class="text-sm text-muted">Manage group membership and who this agent can contact.</p>
+      <ParticipantDirectoryFields
+        v-model:groups="groups"
+        v-model:contacts="contacts"
+        v-model:contact-groups="contactGroups"
+        v-model:restricted="restricted"
+        :roster="directoryRoster ?? participants"
       />
-    </label>
-    <label class="flex flex-col gap-1">
-      <span class="text-xs text-faint">Model</span>
-      <select
-        v-if="groupedModels.length"
-        v-model="modelText"
-        data-test="agent-model"
-        class="rounded border border-line bg-surface px-2 py-1"
-      >
-        <optgroup v-for="[provider, models] in groupedModels" :key="provider" :label="provider">
-          <option v-for="m in models" :key="m.id" :value="m.id">{{ m.label }}</option>
-        </optgroup>
-      </select>
-      <input
-        v-else
-        v-model="modelText"
-        data-test="agent-model"
-        class="rounded border border-line bg-surface px-2 py-1"
-      />
-    </label>
-    <label class="flex flex-col gap-1">
-      <span class="text-xs text-faint">System prompt</span>
-      <textarea
-        v-model="systemPrompt"
-        data-test="agent-system-prompt"
-        rows="5"
-        class="rounded border border-line bg-surface px-2 py-1"
-        >{{ systemPrompt }}</textarea>
-    </label>
-    <label class="flex flex-col gap-1">
-      <span class="text-xs text-faint">Max iterations</span>
-      <input
-        v-model.number="maxIterations"
-        type="number"
-        data-test="agent-max-iterations"
-        class="rounded border border-line bg-surface px-2 py-1"
-      />
-    </label>
-    <label class="flex flex-col gap-1">
-      <span class="text-xs text-faint">Workspace root</span>
-      <input
-        v-model="workspaceRoot"
-        data-test="agent-workspace-root"
-        placeholder="Inherit collective workspace root"
-        class="rounded border border-line bg-surface px-2 py-1"
-      />
-      <span class="text-xs text-muted">
-        Base directory for file and process tools. Absolute or relative to the collective root.
-        Empty inherits the collective root.
-      </span>
-    </label>
-    <ParticipantDirectoryFields
-      :groups="groups"
-      :contacts="contacts"
-      :contact-groups="contactGroups"
-      :restricted="restricted"
-      :roster="participants"
-      @update:groups="groups = $event"
-      @update:contacts="contacts = $event"
-      @update:contact-groups="contactGroups = $event"
-      @update:restricted="restricted = $event"
-    />
-    <div v-if="availableTools.length" class="flex flex-col gap-1">
-      <span class="text-xs text-faint">Tool policies</span>
+    </section>
+    <section v-show="section === 'Tool policies'" aria-label="Tool policies">
       <ToolPolicyEditor
+        v-if="availableTools.length || overrides.length"
         :available-tools="availableTools"
         :parameters="toolParameters"
         :overrides="overrides"
         @update:overrides="overrides = $event"
       />
-    </div>
-    <div class="flex flex-col gap-1">
-      <span class="text-xs text-faint">Middleware</span>
+      <p v-else class="text-sm text-muted">No tools are available to configure.</p>
+    </section>
+    <section v-show="section === 'Middleware'" aria-label="Middleware" class="space-y-3">
       <MiddlewareEditor
         v-model="middleware"
         :definitions="middlewareDefinitions"
@@ -447,19 +442,29 @@ const groupedModels = computed(() => {
       <p v-if="!canSetMiddleware" data-test="middleware-readonly" class="text-xs text-muted">
         You do not have permission to change middleware; the existing configuration is preserved.
       </p>
-    </div>
-    <div class="flex flex-col gap-1 rounded-md border border-line p-2">
-      <span class="text-xs text-faint">Approval authority</span>
+    </section>
+    <section
+      v-show="section === 'Approval authority'"
+      aria-label="Approval authority"
+      class="space-y-3"
+    >
+      <p v-if="participantId !== 'new'" class="text-sm text-muted">
+        Choose which tool requests this agent can approve. These settings are saved separately.
+      </p>
       <ApprovalAuthorityEditor
         v-if="participantId !== 'new'"
         v-model="authorityModel"
         :available-tools="availableTools"
+        :readonly="!canSetAuthority"
       />
       <p v-else data-test="authority-new-note" class="text-xs text-muted">
         Save the agent first, then configure approval authority.
       </p>
+    </section>
+    <template #actions>
       <button
         v-if="canSetAuthority && participantId !== 'new'"
+        v-show="section === 'Approval authority'"
         type="button"
         data-test="authority-save"
         :disabled="busy"
@@ -468,28 +473,37 @@ const groupedModels = computed(() => {
       >
         Save authority
       </button>
-    </div>
-    <div class="flex items-center gap-2">
       <button
         v-if="canSave"
+        v-show="participantId === 'new' || section !== 'Approval authority'"
         type="button"
         data-test="agent-save"
         :disabled="busy"
         class="rounded bg-accent-soft px-3 py-1 font-medium text-accent"
         @click="save"
       >
-        Save
+        {{ participantId === 'new' ? 'Create agent' : 'Save changes' }}
       </button>
+      <p
+        v-if="
+          canSetMiddleware &&
+          middlewareErrors.length &&
+          (participantId === 'new' || section !== 'Approval authority')
+        "
+        class="text-xs text-danger"
+      >
+        Fix the validation errors in Middleware to save changes.
+      </p>
       <button
         v-if="canRetire && loaded && participantId !== 'new' && !loaded?.['protected']"
         type="button"
         data-test="agent-retire"
         :disabled="busy || participantId === auth.participantId.value"
-        class="rounded border border-line px-3 py-1 text-danger disabled:opacity-50"
+        class="ml-auto rounded border border-line px-3 py-1 text-danger disabled:opacity-50"
         @click="retire"
       >
         {{ confirmingRetire ? 'Confirm retire' : 'Retire' }}
       </button>
-    </div>
-  </div>
+    </template>
+  </ParticipantEditorLayout>
 </template>
