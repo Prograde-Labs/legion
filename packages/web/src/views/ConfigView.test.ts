@@ -355,20 +355,27 @@ describe('ConfigView theming', () => {
     wrapper.unmount();
   });
 
-  it('renders Providers and Model routing sections', () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockImplementation(() =>
-        Promise.resolve(
-          new Response(JSON.stringify({ result: { status: 'success', data: [] } }), {
-            status: 200,
-          }),
-        ),
-      ),
-    );
+  it('shows one section at a time and keeps the other editors mounted', async () => {
+    vi.stubGlobal('fetch', stubProviderFetch());
     const wrapper = mount(ConfigView, { global: { plugins: [router] } });
-    expect(wrapper.text()).toContain('Providers');
-    expect(wrapper.text()).toContain('Model routing');
+    const providers = wrapper.get('#config-providers');
+    const routing = wrapper.get('#config-routing');
+    const mcp = wrapper.get('#config-mcp');
+    const routingButton = wrapper.get('button[aria-controls="config-routing"]');
+    const draft = routing.element.querySelector('input');
+    expect(draft).not.toBeNull();
+    expect(providers.isVisible()).toBe(true);
+    expect(routing.isVisible()).toBe(false);
+    await routingButton.trigger('click');
+    expect(routingButton.attributes('aria-current')).toBe('true');
+    expect(routing.isVisible()).toBe(true);
+    expect(providers.isVisible()).toBe(false);
+    await wrapper.get('button[aria-controls="config-mcp"]').trigger('click');
+    expect(mcp.isVisible()).toBe(true);
+    expect(routing.isVisible()).toBe(false);
+    await routingButton.trigger('click');
+    expect(routing.element.querySelector('input')).toBe(draft);
+    await flushPromises();
     wrapper.unmount();
   });
 
