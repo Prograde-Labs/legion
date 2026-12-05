@@ -282,6 +282,23 @@ function stubProviderFetch(
 }
 
 describe('ConfigView provider errors', () => {
+  it('filters providers by name and type and can clear a search with no matches', async () => {
+    vi.stubGlobal('fetch', stubProviderFetch());
+    const wrapper = mount(ConfigView, { global: { plugins: [router] } });
+    await flushPromises();
+    const search = wrapper.get('input[aria-label="Search providers"]');
+    await search.setValue(' LOCAL ');
+    expect(wrapper.findAll('[data-test="provider-row"]')).toHaveLength(1);
+    await search.setValue('openai-compatible');
+    expect(wrapper.findAll('[data-test="provider-row"]')).toHaveLength(1);
+    await search.setValue('anthropic');
+    expect(wrapper.findAll('[data-test="provider-row"]')).toHaveLength(0);
+    expect(wrapper.text()).toContain('No providers match');
+    await wrapper.get('[data-test="clear-provider-search"]').trigger('click');
+    expect(wrapper.findAll('[data-test="provider-row"]')).toHaveLength(1);
+    wrapper.unmount();
+  });
+
   it('does not delete a provider without confirmation', async () => {
     vi.stubGlobal(
       'confirm',
@@ -411,10 +428,9 @@ describe('ConfigView theming', () => {
       ),
     );
     const wrapper = mount(ConfigView, { global: { plugins: [router] } });
-    await vi.waitFor(() => expect(wrapper.text()).toContain('Providers'));
+    await vi.waitFor(() => expect(wrapper.text()).toContain('No providers configured'));
     expect(wrapper.text()).not.toContain('+ Add provider');
-    // Read-only table header row (no providers) still renders.
-    expect(wrapper.text()).toContain('No providers configured');
+    expect(wrapper.text()).not.toContain('Add one to get started');
     wrapper.unmount();
   });
 });
