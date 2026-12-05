@@ -5,7 +5,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   },
   "workspaces": [
     "packages/types",
@@ -31,13 +31,16 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.0",
-    "@vitest/coverage-v8": "^5.0.1",
+    "@vitest/coverage-v8": "^5.0.3",
     "prettier": "^3.3.0",
     "tsx": "^4.23.0",
     "typescript": "^5.5.0",
-    "vitest": "^5.0.1"
+    "vitest": "^5.0.3"
   },
-  "dependencies": {
-    "@fastify/websocket": "^11.2.0"
+  "overrides": {
+    "js-beautify@2.0.3": {
+      "editorconfig": "^4.0.3",
+      "glob": "^14.0.7"
+    }
   }
 }

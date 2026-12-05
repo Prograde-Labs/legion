@@ -18,7 +18,7 @@ Legion is not a chat app you start and stop. It is a persistent process that ext
 ## Quick start
 
 ```bash
-# Prerequisites: Node.js >= 20
+# Prerequisites: Node.js 22.22.2+ (22.x), 24.15.0+ (24.x), or 26+
 
 npm install
 npm run build
@@ -170,6 +170,11 @@ export const service: LegionService = {
 Services get scoped storage, a `communicate()` method, and `callTool()` with auth enforcement.
 
 ## Development
+
+Running from the repository root uses the checked-in `.legion/` participant profiles.
+Configure the providers referenced by those profiles to try the demo collective.
+The assistant's selected skills are optional local installs; Legion discovers them
+under `.agents/skills/` in the workspace or your home directory.
 
 Run backend and frontend together with live reload — no build step required:
 
