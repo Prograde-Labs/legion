@@ -268,9 +268,7 @@ const PROVIDER = {
   priority: 10,
 };
 
-function stubProviderFetch(
-  handler: (tool: string) => Response = () => toolResponse('', []),
-): ReturnType<typeof vi.fn> {
+function stubProviderFetch(handler: (tool: string) => Response = () => toolResponse('', [])) {
   return vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body ?? '{}'));
     if (body.tool === 'list_providers')
