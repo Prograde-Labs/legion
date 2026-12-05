@@ -357,6 +357,12 @@ async function deleteProvider(name: string) {
             Model routing
           </h2>
           <p class="mb-4 text-sm text-muted">Set which providers Legion tries first for a model.</p>
+          <p v-if="providerLoadError" class="mb-3 text-sm text-danger" role="alert">
+            Could not load providers: {{ providerLoadError }}
+            <button type="button" class="ml-2 font-semibold underline" @click="loadProviders">
+              Retry
+            </button>
+          </p>
           <p v-if="loadingRouting" class="mb-3 text-sm text-muted" role="status">
             Loading model routing…
           </p>

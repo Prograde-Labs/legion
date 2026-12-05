@@ -14,6 +14,23 @@ beforeEach(() => {
 });
 
 describe('RoutingEditor', () => {
+  it('removes an empty rule from the editor after a successful save', async () => {
+    execute.mockResolvedValueOnce(undefined);
+    const wrapper = mount(RoutingEditor, {
+      props: {
+        scope: 'system',
+        routing: { models: { 'chat-model': ['local'] } },
+        providerNames: ['local'],
+      },
+    });
+    await wrapper.get('button[aria-label="Remove local from chat-model"]').trigger('click');
+    await wrapper.get('[data-test="routing-save"]').trigger('click');
+    expect(execute).toHaveBeenCalledWith('save_routing', {
+      scope: 'system',
+      routing: { models: {} },
+    });
+    expect(wrapper.find('[data-test="routing-row"]').exists()).toBe(false);
+  });
   it('filters by model ID without changing provider order or dropping hidden rules from save', async () => {
     execute.mockResolvedValueOnce(undefined);
     const wrapper = mount(RoutingEditor, {

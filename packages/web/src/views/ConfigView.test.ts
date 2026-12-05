@@ -415,6 +415,30 @@ describe('ConfigView theming', () => {
     wrapper.unmount();
   });
 
+  it('shows the provider load failure and retry within Model routing', async () => {
+    const fetchMock = stubProviderFetch();
+    let failProviders = true;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (failProviders && JSON.parse(String(init?.body)).tool === 'list_providers') {
+        failProviders = false;
+        throw new Error('provider list unavailable');
+      }
+      return fetchMock(url, init);
+    });
+    const wrapper = mount(ConfigView, { global: { plugins: [router] } });
+    await wrapper.get('button[aria-controls="config-routing"]').trigger('click');
+    const routing = wrapper.get('#config-routing');
+    await vi.waitFor(() =>
+      expect(routing.get('[role="alert"]').text()).toContain('provider list unavailable'),
+    );
+    await routing.get('[role="alert"] button').trigger('click');
+    await vi.waitFor(() =>
+      expect(wrapper.get('[data-test="provider-row"]').text()).toContain('local'),
+    );
+    expect(routing.find('[role="alert"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it('hides provider save/delete affordances without write access', async () => {
     mockCan((t) => (t === 'list_providers' || t === 'get_routing' ? 'auto' : 'hidden'));
     vi.stubGlobal(

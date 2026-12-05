@@ -88,13 +88,21 @@ async function save() {
   saving.value = true;
   error.value = null;
   try {
-    const models: Record<string, string[]> = {};
+    const models = new Map<string, string[]>();
+    const omitted = new Set<RoutingRow>();
     for (const row of rows.value) {
       if (row.model && row.providers.length > 0) {
-        models[row.model] = row.providers;
+        models.set(row.model, [...row.providers]);
+      } else {
+        omitted.add(row);
       }
     }
-    await execute('save_routing', { scope: props.scope, routing: { models } });
+    await execute('save_routing', {
+      scope: props.scope,
+      routing: { models: Object.fromEntries(models) },
+    });
+    // Keep rules added or filled while this save was in flight.
+    rows.value = rows.value.filter((row) => !omitted.has(row) || row.providers.length > 0);
     emit('saved');
   } catch (err) {
     error.value = friendlyToolError(err);
@@ -201,7 +209,7 @@ async function save() {
           {{
             availableProviders.get(row.model)?.length
               ? 'Choose a provider below.'
-              : 'Add a provider in Configuration to route this model.'
+              : 'No providers selected.'
           }}
         </p>
       </div>
