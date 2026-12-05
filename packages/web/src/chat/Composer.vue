@@ -9,6 +9,7 @@ const props = defineProps<{
   recipientId: string | null;
   branchLabel?: string;
   streaming?: boolean;
+  loadingSavedReply?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -22,6 +23,7 @@ const { isCoarse } = useCoarsePointer();
 
 const draft = ref('');
 const mentionQuery = ref<string | null>(null);
+const cannotSend = computed(() => props.streaming || props.loadingSavedReply);
 
 const agents = computed(() =>
   participants.value.filter(
@@ -84,7 +86,7 @@ function onKeydown(event: KeyboardEvent): void {
 
 async function send(): Promise<void> {
   const message = draft.value.trim();
-  if (!message || !props.recipientId) return;
+  if (!message || !props.recipientId || cannotSend.value) return;
   // ALL sends — draft and existing — hand off to Thread.send → the streaming
   // communicate POST (ChatView wires @stream-send). Composer never executes
   // communicate itself; for a draft the server-created conversation id
@@ -150,7 +152,7 @@ async function send(): Promise<void> {
         type="button"
         data-test="composer-send"
         class="rounded bg-accent px-3 py-1 text-xs font-medium text-on-accent disabled:opacity-50"
-        :disabled="!draft.trim() || streaming"
+        :disabled="!draft.trim() || cannotSend"
         @click="send()"
       >
         Send

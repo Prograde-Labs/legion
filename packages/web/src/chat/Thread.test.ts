@@ -26,7 +26,7 @@ vi.mock('../composables/useWebSocket.js', () => ({
 }));
 
 vi.mock('../composables/useAuth.js', () => ({
-  useAuth: () => ({ getToken: () => mocks.token }),
+  useAuth: () => ({ getToken: () => mocks.token, participantId: { value: 'user-1' } }),
 }));
 
 // Compact action is gated by Cluster A's tool-access gate (Task 2 cross-cluster
@@ -382,9 +382,21 @@ describe('Thread', () => {
     ).toHaveLength(0);
   });
 
-  it('send() issues the streaming communicate POST, streams tokens, reloads on done', async () => {
+  it('keeps the live reply in place until its saved message loads', async () => {
     // First fetch = initial load (get_conversation). Second = the streaming
     // communicate POST issued by send() → stream.start().
+    const savedReply = {
+      id: 'saved-reply',
+      role: 'assistant',
+      senderId: 'agent-a',
+      content: 'work done',
+      reasoning: 'plan',
+      status: 'active',
+    };
+    let finishLoad!: (response: Response) => void;
+    const reload = new Promise<Response>((resolve) => {
+      finishLoad = resolve;
+    });
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(
@@ -395,7 +407,8 @@ describe('Thread', () => {
       )
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ streamId: 's1', conversationId: 'c1' }), { status: 200 }),
-      );
+      )
+      .mockReturnValueOnce(reload);
     vi.stubGlobal('fetch', fetchMock);
     const wrapper = mount(Thread, { props: { conversationId: 'c1' } });
     await vi.waitFor(() => expect(wrapper.find('[data-test="msg"]').exists()).toBe(true));
@@ -420,20 +433,38 @@ describe('Thread', () => {
       },
     });
 
-    // Chunks stream in: typing indicator visible, then cleared + reload on done.
     mocks.streamChunkHandler?.({ type: 'iteration_start' });
+    mocks.streamChunkHandler?.({ type: 'reasoning_delta', delta: 'plan' });
     mocks.streamChunkHandler?.({ type: 'text_delta', delta: 'work' });
     await vi.waitFor(() =>
       expect(wrapper.find('[data-test="streaming-part"]').exists()).toBe(true),
     );
-    mocks.streamChunkHandler?.({ type: 'stream:done', result: null });
-    await vi.waitFor(() =>
-      expect(wrapper.find('[data-test="streaming-part"]').exists()).toBe(false),
-    );
-    // load() re-fetched after done (3rd call: get_conversation).
+    const liveRow = wrapper.get('[data-test="streaming-part"]');
+    const reasoning = liveRow.get<HTMLDetailsElement>('details[data-reasoning]').element;
+    reasoning.open = true;
+    mocks.streamChunkHandler?.({
+      type: 'stream:done',
+      result: { status: 'success', data: { conversationId: 'c1', storedMessageId: 'saved-reply' } },
+    });
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
-    // Exposed streaming state settled back to false.
-    await vi.waitFor(() => expect((wrapper.vm as { streaming?: boolean }).streaming).toBe(false));
+    expect(wrapper.vm).toMatchObject({ streaming: false, loadingSavedReply: true });
+    expect(wrapper.get('[data-test="streaming-part"]').text()).toContain('work');
+
+    finishLoad(
+      Response.json({
+        result: { status: 'success', data: { id: 'c1', messages: [...CHAIN, savedReply] } },
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(wrapper.find('[data-message-id="saved-reply"]').exists()).toBe(true),
+    );
+    const savedRow = wrapper.get('[data-message-id="saved-reply"]');
+    expect(savedRow.element).toBe(liveRow.element);
+    expect(savedRow.get('details[data-reasoning]').element).toBe(reasoning);
+    expect(reasoning.open).toBe(true);
+    expect(savedRow.text()).toContain('work done');
+    expect(wrapper.find('[data-test="streaming-part"]').exists()).toBe(false);
+    expect(wrapper.vm).toMatchObject({ loadingSavedReply: false });
   });
 
   it('keeps the deadline notice visible after the stream ends, until the next send', async () => {
@@ -464,6 +495,7 @@ describe('Thread', () => {
 
     const vm = wrapper.vm as unknown as {
       send: (to: string, message: string) => Promise<void>;
+      loadingSavedReply: boolean;
     };
     await vm.send('agent-a', 'do the thing');
 
@@ -488,6 +520,7 @@ describe('Thread', () => {
     expect(notice.text()).toContain('Stopped after 5s');
 
     // A fresh send() clears the previous deadline notice.
+    await vi.waitFor(() => expect(vm.loadingSavedReply).toBe(false));
     await vm.send('agent-a', 'try again');
     await vi.waitFor(() =>
       expect(wrapper.find('[data-test="stream-timeout"]').exists()).toBe(false),
@@ -534,7 +567,7 @@ describe('Thread', () => {
     expect(wrapper.find('[data-test="stream-error"]').exists()).toBe(false);
   });
 
-  it('renders the tool-call timeline during a streamed communicate call', async () => {
+  it('renders live tools with the same chips as saved tool calls', async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(
@@ -574,13 +607,16 @@ describe('Thread', () => {
       delta: '{"query":"legion"}',
     });
 
-    await vi.waitFor(() => expect(wrapper.find('[data-test="tool-timeline"]').exists()).toBe(true));
-    expect(wrapper.text()).toContain('search_notes');
-    expect(wrapper.find('[data-test="tool-args"]').text()).toContain('legion');
+    await vi.waitFor(() =>
+      expect(wrapper.find('[data-test="streaming-part"]').exists()).toBe(true),
+    );
+    const live = wrapper.get('[data-test="streaming-part"]');
+    expect(live.get('[data-test="tool-chip"]').text()).toContain('search_notes');
+    expect(live.get('[data-test="tool-args"]').text()).toContain('legion');
 
     mocks.streamChunkHandler?.({ type: 'stream:done', result: null });
     await vi.waitFor(() =>
-      expect(wrapper.find('[data-test="tool-timeline"]').exists()).toBe(false),
+      expect(wrapper.find('[data-test="streaming-part"]').exists()).toBe(false),
     );
   });
 
@@ -639,8 +675,9 @@ describe('Thread', () => {
       delta: '{"path":"a.md"}',
     });
 
-    await vi.waitFor(() => expect(wrapper.findAll('[data-test="tool-call"]')).toHaveLength(2));
-    const [first, second] = wrapper.findAll('[data-test="tool-call"]');
+    const liveCalls = '[data-test="streaming-part"] [data-test="tool-call"]';
+    await vi.waitFor(() => expect(wrapper.findAll(liveCalls)).toHaveLength(2));
+    const [first, second] = wrapper.findAll(liveCalls);
     expect(first.text()).toContain('search_notes');
     expect(first.text()).toContain('"query":"legion"');
     expect(first.text()).not.toContain('"path"');
@@ -674,10 +711,6 @@ describe('Thread', () => {
     mocks.streamChunkHandler?.({ type: 'reasoning_delta', delta: 'step 1 ' });
     mocks.streamChunkHandler?.({ type: 'reasoning_delta', delta: 'step 2' });
 
-    // Live reasoning accumulates in the streaming part's forced-open disclosure:
-    // streamingReasoning flows into MessagePart's reasoning prop, and the
-    // `streaming` flag renders ReasoningDisclosure's open (non-details) branch
-    // marked data-streaming-reasoning.
     await vi.waitFor(() =>
       expect(
         wrapper
@@ -757,7 +790,7 @@ describe('Thread', () => {
 
     const streaming = wrapper
       .findAllComponents(MessagePart)
-      .find((part) => part.props('message').id === 'streaming');
+      .find((part) => part.props('streaming'));
     expect(streaming?.props('message').senderId).toBe('agent-a');
   });
 
@@ -784,18 +817,32 @@ describe('Thread', () => {
     };
     expect(typeof vm.cancelStream).toBe('function');
     const pending = vm.send('agent-a', 'hello again');
-    await vi.waitFor(() => expect(vm.streaming).toBe(true));
+    expect(vm.streaming).toBe(true);
+    await pending;
     mocks.streamChunkHandler?.({ type: 'iteration_start' });
     mocks.streamChunkHandler?.({ type: 'stream:done', result: null });
-    await pending;
     await vi.waitFor(() => expect(vm.streaming).toBe(false));
   });
 
-  it('emits created with the server conversation id after a draft send completes', async () => {
+  it('keeps draft messages in place when the conversation is created', async () => {
     // Draft mount: conversationId null, so the only fetch is the streaming POST.
     const fetchMock = vi
       .fn()
-      .mockResolvedValue(new Response(JSON.stringify({ streamId: 's3' }), { status: 200 }));
+      .mockResolvedValueOnce(Response.json({ streamId: 's3' }))
+      .mockResolvedValueOnce(
+        Response.json({
+          result: {
+            status: 'success',
+            data: {
+              id: 'new-conv',
+              messages: [
+                { ...CHAIN[0], senderId: 'user-1', recipientId: 'agent-a', content: 'hello' },
+                { ...CHAIN[1], content: 'hi' },
+              ],
+            },
+          },
+        }),
+      );
     vi.stubGlobal('fetch', fetchMock);
     const wrapper = mount(Thread, { props: { conversationId: null } });
     await flushPromises();
@@ -810,13 +857,24 @@ describe('Thread', () => {
       args: { to: 'agent-a', message: 'hello', detail: 'full' },
     });
 
-    // Terminal chunk carries the full ToolResult; the created id is in its data.
+    mocks.streamChunkHandler?.({ type: 'text_delta', delta: 'hi' });
+    await flushPromises();
+    const liveMessages = wrapper.findAll('[data-test="msg"]').map((message) => message.element);
+    expect(liveMessages).toHaveLength(2);
+
+    // The same Thread stays mounted while ChatView replaces the draft route.
     mocks.streamChunkHandler?.({
       type: 'stream:done',
-      result: { status: 'success', data: { conversationId: 'new-conv' } },
+      result: { status: 'success', data: { conversationId: 'new-conv', storedMessageId: 'm2' } },
     });
     await flushPromises();
     expect(wrapper.emitted('created')?.[0]).toEqual(['new-conv']);
+    await wrapper.setProps({ conversationId: 'new-conv' });
+    await vi.waitFor(() => expect(wrapper.find('[data-message-id="m2"]').exists()).toBe(true));
+    const savedMessages = wrapper.findAll('[data-test="msg"]');
+    expect(savedMessages).toHaveLength(2);
+    expect(savedMessages[0].element).toBe(liveMessages[0]);
+    expect(savedMessages[1].element).toBe(liveMessages[1]);
   });
 
   it('does not emit created for an existing conversation', async () => {

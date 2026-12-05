@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
+import { computed, onUnmounted, ref, watch } from 'vue';
 import { useLegionApi } from '../composables/useLegionApi.js';
 import { useToolStream } from '../composables/useToolStream.js';
 import { useWebSocket } from '../composables/useWebSocket.js';
 import MessagePart from './MessagePart.vue';
-import ToolTimeline from './ToolTimeline.vue';
 import ForkControls from './ForkControls.vue';
 import MessageActions from './MessageActions.vue';
 import ApprovalCard from './ApprovalCard.vue';
@@ -44,35 +43,121 @@ interface ConversationResponse {
 }
 
 const messages = ref<MessageWithAlternates[]>([]);
-const loading = ref(false);
 const error = ref<string | null>(null);
-const streamingText = ref('');
-const streamingReasoning = ref('');
-const isStreaming = ref(false);
 const streamError = ref<string | null>(null);
-const toolCalls = ref<Array<{ key: number; index: number; name: string; args: string }>>([]);
 const streamTimedOut = ref<number | null>(null);
+const loadingSavedReply = ref(false);
 const tailEl = ref<HTMLElement | null>(null);
 let loadSeq = 0;
+let sendSeq = 0;
+let followTail = true;
+
+interface LiveTurn {
+  message: MessageData;
+  calls: Array<{ id: string; index: number; name: string; preview: string }>;
+  savedId?: string;
+}
+
+interface LiveRun {
+  conversationId: string | null;
+  outbound: MessageData;
+  detail: DetailLevel;
+  priorMessageIds: Set<string>;
+  turns: LiveTurn[];
+  finished: boolean;
+  replyId?: string;
+}
+
+const liveRun = ref<LiveRun | null>(null);
+// Keep Vue's row keys stable when temporary messages acquire persisted IDs.
+const savedRowKeys = new Map<string, string>();
+const currentTurn = computed(() => liveRun.value?.turns.at(-1));
+const savedRows = computed(() =>
+  messages.value.map((message) => ({
+    key: savedRowKeys.get(message.id) ?? message.id,
+    message,
+    live: false,
+    streaming: false,
+    calls: undefined as LiveTurn['calls'] | undefined,
+  })),
+);
+const rows = computed(() => {
+  const run = liveRun.value;
+  if (!run) return savedRows.value;
+  const saved = [...savedRows.value];
+  const draft = run.outbound.conversationId === '';
+  if (draft) {
+    saved.push({
+      key: run.outbound.id,
+      message: run.outbound,
+      live: true,
+      streaming: false,
+      calls: undefined,
+    });
+  }
+  for (const turn of run.turns) {
+    const calls = run.detail === 'minimal' ? [] : turn.calls;
+    if (turn.savedId || (!turn.message.content && !turn.message.reasoning && !calls.length)) {
+      continue;
+    }
+    saved.push({
+      key: turn.message.id,
+      message: turn.message,
+      live: true,
+      streaming: turn === currentTurn.value && !run.finished,
+      calls,
+    });
+  }
+  return saved;
+});
+
+function reconcileLiveRows(saved: MessageWithAlternates[], conversationId: string): void {
+  const run = liveRun.value;
+  if (!run || run.conversationId !== conversationId) return;
+
+  if (run.outbound.conversationId === '' && run.finished) {
+    const outbound = saved.find(
+      (message) =>
+        message.role === 'user' &&
+        message.senderId === run.outbound.senderId &&
+        message.recipientId === run.outbound.recipientId,
+    );
+    if (outbound) savedRowKeys.set(outbound.id, run.outbound.id);
+  }
+  for (const turn of run.turns) {
+    if (turn.savedId) continue;
+    const replyId = turn === currentTurn.value && run.finished ? run.replyId : undefined;
+    const callIds = new Set(turn.calls.map((call) => call.id));
+    const match = saved.find(
+      (message) =>
+        message.id === replyId ||
+        (message.senderId === turn.message.senderId &&
+          !run.priorMessageIds.has(message.id) &&
+          !savedRowKeys.has(message.id) &&
+          message.toolCalls?.some((call) => callIds.has(call.id))),
+    );
+    if (match) {
+      turn.savedId = match.id;
+      savedRowKeys.set(match.id, turn.message.id);
+    }
+  }
+  if (run.finished) liveRun.value = null;
+}
 
 async function load(): Promise<void> {
-  if (!props.conversationId) {
-    messages.value = [];
-    return;
-  }
-  loading.value = true;
+  const conversationId = props.conversationId;
+  if (!conversationId) return;
   error.value = null;
   const seq = ++loadSeq;
   try {
-    const data = await execute<ConversationResponse>('get_conversation', {
-      conversationId: props.conversationId,
-    });
+    const data = await execute<ConversationResponse>('get_conversation', { conversationId });
     if (seq !== loadSeq) return;
+    reconcileLiveRows(data.messages, conversationId);
     messages.value = data.messages;
   } catch (err) {
     if (seq === loadSeq) error.value = friendlyToolError(err);
   } finally {
-    if (seq === loadSeq) loading.value = false;
+    if (seq === loadSeq) loadingSavedReply.value = false;
   }
 }
 
@@ -208,7 +293,13 @@ const conversationStream = useToolStream(
   () => (props.conversationId ? { conversationId: props.conversationId } : {}),
   {
     onChunk: (chunk) => {
-      if (chunk.type === 'message:sent' || chunk.type === 'message:delivered') {
+      const run = liveRun.value;
+      // The reply can be announced before communicate returns its stored ID.
+      // Let the terminal refresh replace the preview in the same row.
+      const awaitingReplyId = run && !run.finished && currentTurn.value;
+      if (chunk.type === 'message:sent') {
+        if (!awaitingReplyId || chunk.data.senderId !== run.outbound.recipientId) void load();
+      } else if (chunk.type === 'message:delivered' && !awaitingReplyId) {
         void load();
       }
     },
@@ -256,17 +347,6 @@ watch(activityStream.error, (err) => {
   }
 });
 
-watch(isStreaming, (active) => {
-  if (active) {
-    thinking.value = false;
-    clearThinkingTimer();
-  }
-});
-
-// Live tokens: stream the communicate tool the carried-over way. Final-review
-// C1/I1 fix: ChatView drives sends through the exposed send(); conversationId
-// is required here or the backend creates a NEW conversation instead of
-// appending to the viewed one.
 let pendingArgs: {
   to: string;
   message: string;
@@ -280,93 +360,149 @@ let pendingArgs: {
 const stream = useToolStream('communicate', () => pendingArgs, {
   cancelOnUnmount: false,
   onChunk: (chunk: StreamChunk) => {
-    if (chunk.type === 'iteration_start') {
-      isStreaming.value = true;
-      streamError.value = null;
-      streamingText.value = '';
-      streamingReasoning.value = '';
-    } else if (chunk.type === 'message_snapshot') {
-      isStreaming.value = true;
-      streamingText.value = chunk.content;
-      streamingReasoning.value = chunk.reasoning ?? '';
+    const run = liveRun.value;
+    if (!run || run.finished) return;
+    if (chunk.type === 'call_timeout') {
+      streamTimedOut.value = chunk.timeoutMs;
+      return;
+    }
+    const previous = currentTurn.value;
+    if (chunk.type === 'iteration_start' || !previous) {
+      run.turns.push({
+        message: {
+          ...run.outbound,
+          id: `live-reply-${sendSeq}-${run.turns.length}`,
+          senderId: run.outbound.recipientId,
+          recipientId: run.outbound.senderId,
+          role: 'assistant',
+          content: '',
+        },
+        calls: [],
+      });
+      // Tool-result events can arrive before the turn is stored. The next
+      // iteration starts only after the preceding tool turn has been saved.
+      if (previous?.calls.length && !previous.savedId) void load();
+    }
+    const turn = currentTurn.value;
+    if (!turn) return;
+    if (chunk.type === 'message_snapshot') {
+      turn.message.content = chunk.content;
+      turn.message.reasoning = run.detail === 'full' ? chunk.reasoning : undefined;
     } else if (chunk.type === 'text_delta') {
-      isStreaming.value = true;
-      streamingText.value += chunk.delta;
-    } else if (chunk.type === 'reasoning_delta') {
-      isStreaming.value = true;
-      streamingReasoning.value += chunk.delta;
+      turn.message.content += chunk.delta;
+    } else if (chunk.type === 'reasoning_delta' && run.detail === 'full') {
+      turn.message.reasoning = (turn.message.reasoning ?? '') + chunk.delta;
     } else if (chunk.type === 'tool_call_start') {
-      toolCalls.value.push({
-        key: toolCalls.value.length,
+      turn.calls.push({
+        id: chunk.id,
         index: chunk.index,
         name: chunk.name,
-        args: '',
+        preview: '',
       });
-    } else if (chunk.type === 'tool_call_args_delta') {
-      // `chunk.index` is the provider's per-response index and restarts at 0
-      // each iteration, so resolve against the latest call for that index.
-      for (let i = toolCalls.value.length - 1; i >= 0; i--) {
-        const call = toolCalls.value[i];
-        if (call.index === chunk.index) {
-          call.args += chunk.delta;
-          break;
-        }
-      }
-    } else if (chunk.type === 'call_timeout') {
-      streamTimedOut.value = chunk.timeoutMs;
-    } else if (chunk.type === 'stream:done' || chunk.type === 'stream:error') {
-      isStreaming.value = false;
-      void load();
+    } else if (chunk.type === 'tool_call_args_delta' && run.detail === 'full') {
+      const call = turn.calls.find((call) => call.index === chunk.index);
+      if (call) call.preview += chunk.delta;
     }
   },
 });
 
-// stream:done / stream:error are lifecycle chunks consumed inside useToolStream
-// (they never reach onChunk), so surface its terminal state here: error ref on
-// failure; done watch resets isStreaming and reloads the thread so the sent
-// message + final reply render. Cleared on the next iteration_start above.
-watch(stream.done, (isDone) => {
-  if (isDone) {
-    isStreaming.value = false;
-    thinking.value = false;
-    clearThinkingTimer();
-    // Draft send (no conversationId prop): the communicate result carries the
-    // server-created conversation id — bubble it up so ChatView can replace the
-    // draft route with the real one.
-    const result = stream.result.value as { data?: { conversationId?: string } } | null;
-    const newConvId = result?.data?.conversationId;
-    if (newConvId && !props.conversationId) emit('created', newConvId);
+function finishRun(): void {
+  thinking.value = false;
+  clearThinkingTimer();
+  const run = liveRun.value;
+  if (!run) {
     void load();
+    return;
   }
+  const result = stream.result.value as {
+    data?: { conversationId?: string; storedMessageId?: string };
+  } | null;
+  run.finished = true;
+  run.replyId = result?.data?.storedMessageId;
+  if (run.conversationId) {
+    loadingSavedReply.value = true;
+    void load();
+  } else {
+    const conversationId = result?.data?.conversationId;
+    if (conversationId) {
+      loadingSavedReply.value = true;
+      run.conversationId = conversationId;
+      emit('created', conversationId);
+    } else {
+      liveRun.value = null;
+    }
+  }
+}
+
+watch(stream.done, (done) => {
+  if (done) finishRun();
 });
 watch(stream.error, (err) => {
-  if (err) {
-    streamError.value = friendlyToolError(err);
-    isStreaming.value = false;
-    thinking.value = false;
-    clearThinkingTimer();
-  }
+  if (!err || !liveRun.value) return;
+  streamError.value = friendlyToolError(err);
+  // A rejected Stop request leaves the original stream running.
+  if (!stream.active.value) finishRun();
 });
 
-// Step 3d + final-review C1/I1 fix: ChatView drives sends through the exposed
-// send() — it populates pendingArgs and starts the streaming communicate POST
-// (start() IS the send; Composer hands off instead of executing itself).
-// `streaming` covers both the POST window (stream.active) and the chunk window
-// (isStreaming) so Composer's Stop button is visible the whole time.
+const waitingForReply = computed(() => {
+  const run = liveRun.value;
+  if (!run || run.finished) return thinking.value;
+  const turn = currentTurn.value;
+  return (
+    !turn?.savedId &&
+    !turn?.message.content &&
+    !turn?.message.reasoning &&
+    (run.detail === 'minimal' || !turn?.calls.length)
+  );
+});
+const streaming = computed(
+  () => stream.active.value || Boolean(liveRun.value && !liveRun.value.finished),
+);
+
 defineExpose({
   cancelStream: (): Promise<void> => stream.cancel(),
   send: async (to: string, message: string, detail: DetailLevel = 'full'): Promise<void> => {
-    toolCalls.value = [];
+    if (streaming.value || loadingSavedReply.value) return;
+    followTail = true;
+    streamError.value = null;
     streamTimedOut.value = null;
+    thinking.value = false;
+    clearThinkingTimer();
+    liveRun.value = {
+      conversationId: props.conversationId,
+      outbound: {
+        id: `live-outbound-${++sendSeq}`,
+        parentId: null,
+        conversationId: props.conversationId ?? '',
+        senderId: auth.participantId.value ?? 'user',
+        recipientId: to,
+        role: 'user',
+        content: message,
+        timestamp: new Date().toISOString(),
+        status: 'active',
+      },
+      detail,
+      priorMessageIds: new Set(messages.value.map((message) => message.id)),
+      turns: [],
+      finished: false,
+    };
     pendingArgs = {
       to,
       message,
       conversationId: props.conversationId ?? undefined,
       detail,
     };
-    await stream.start();
+    try {
+      await stream.start();
+    } catch (err) {
+      if (!liveRun.value) return;
+      streamError.value = friendlyToolError(err);
+      finishRun();
+    }
   },
-  streaming: computed(() => stream.active.value || isStreaming.value),
+  streaming,
+  loadingSavedReply,
+  hasDraftMessage: computed(() => liveRun.value?.outbound.conversationId === ''),
   // Breadcrumb jump (dock sub-chat): scroll the main thread to a message by id.
   scrollToMessage: (messageId: string): void => {
     const target = tailEl.value?.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`);
@@ -390,21 +526,44 @@ defineExpose({
 
 watch(
   () => props.conversationId,
-  () => void load(),
+  (conversationId) => {
+    loadSeq++;
+    savedRowKeys.clear();
+    messages.value = [];
+    error.value = null;
+    if (liveRun.value?.conversationId !== conversationId) {
+      liveRun.value = null;
+      streamError.value = null;
+      streamTimedOut.value = null;
+      loadingSavedReply.value = false;
+      followTail = true;
+    }
+    void load();
+  },
   { immediate: true },
 );
 
-// Highlight scroll: when a highlight lands, the count watch tail scrolls it into
-// view (guarded so plain tail-scrolls stay unchanged); else plain bottom-scroll.
+function onScroll(): void {
+  const el = tailEl.value;
+  if (el) followTail = el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
+}
+
 watch(
-  () => messages.value.length,
-  async () => {
-    await nextTick();
-    if (tailEl.value) tailEl.value.scrollTop = tailEl.value.scrollHeight;
-    if (props.highlight?.replyMessageId) {
+  [
+    messages,
+    currentTurn,
+    () => currentTurn.value?.message.content,
+    () => currentTurn.value?.message.reasoning,
+    () => currentTurn.value?.calls.length,
+    waitingForReply,
+  ],
+  ([saved], [previous]) => {
+    if (followTail && tailEl.value) tailEl.value.scrollTop = tailEl.value.scrollHeight;
+    if (saved !== previous && props.highlight?.replyMessageId) {
       tailEl.value?.querySelector('[data-highlight="true"]')?.scrollIntoView({ block: 'center' });
     }
   },
+  { flush: 'post' },
 );
 </script>
 
@@ -465,24 +624,37 @@ watch(
         </button>
       </template>
     </div>
-    <div ref="tailEl" class="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+    <div ref="tailEl" class="min-h-0 flex-1 overflow-y-auto px-4 py-3" @scroll="onScroll">
       <div class="mx-auto flex max-w-3xl flex-col gap-4">
-        <div v-for="m in messages" :key="m.id" class="flex flex-col gap-2" :data-message-id="m.id">
+        <div
+          v-for="{ key, message, live, streaming, calls } in rows"
+          :key="key"
+          class="flex flex-col gap-2"
+          :data-message-id="message.id"
+          :data-test="live && message.role === 'assistant' ? 'streaming-part' : undefined"
+        >
           <div
             :data-highlight="
               highlight &&
-              (m.id === highlight.outboundMessageId || m.id === highlight.replyMessageId)
+              (message.id === highlight.outboundMessageId ||
+                message.id === highlight.replyMessageId)
                 ? 'true'
                 : undefined
             "
             :class="{
               'ring-1 ring-accent':
                 highlight &&
-                (m.id === highlight.outboundMessageId || m.id === highlight.replyMessageId),
+                (message.id === highlight.outboundMessageId ||
+                  message.id === highlight.replyMessageId),
             }"
           >
-            <MessagePart :message="m" @open="(tool, payload) => emit('open', tool, payload)">
-              <template v-if="conversationId" #actions="{ message: msg }">
+            <MessagePart
+              :message="message"
+              :streaming="streaming"
+              :live-calls="calls"
+              @open="(tool, payload) => emit('open', tool, payload)"
+            >
+              <template v-if="conversationId && !live" #actions="{ message: msg }">
                 <div class="mt-1 flex flex-wrap items-center gap-2">
                   <ForkControls :conversation-id="conversationId" :message="msg" @switched="load" />
                   <MessageActions
@@ -494,7 +666,7 @@ watch(
               </template>
             </MessagePart>
             <ApprovalCard
-              v-for="a in approvalsFor(m)"
+              v-for="a in approvalsFor(message)"
               :key="a.approvalId"
               :approval="a"
               @resolved="onResolved(a.approvalId)"
@@ -507,58 +679,14 @@ watch(
           :approval="a"
           @resolved="onResolved(a.approvalId)"
         />
-        <div v-if="thinking" data-test="thinking-indicator" class="px-1 text-xs text-faint">
+        <div
+          v-if="waitingForReply"
+          data-test="thinking-indicator"
+          role="status"
+          class="px-1 text-xs text-faint"
+        >
           Thinking…
         </div>
-        <div v-if="isStreaming" data-test="streaming-part" class="flex flex-col gap-2">
-          <!--
-            Draft send (no conversationId prop): persisting via load() waits for
-            the whole tool loop, so show the outbound user message immediately —
-            same shape the persisted copy will have — followed by the streaming
-            reply. The highlight prop drives the optimistic outbound's ring only;
-            after load() the persisted copy renders unhighlighted.
-          -->
-          <MessagePart
-            v-if="!props.conversationId && pendingArgs.message"
-            :message="{
-              id: 'streaming-outbound',
-              parentId: null,
-              conversationId: 'streaming',
-              senderId: auth?.participantId?.value ?? 'user',
-              recipientId: pendingArgs.to,
-              role: 'user',
-              content: pendingArgs.message,
-              timestamp: new Date().toISOString(),
-              status: 'active',
-            }"
-            :highlight="props.highlight?.outboundMessageId === 'streaming-outbound'"
-          />
-          <ToolTimeline :calls="toolCalls" :detail="pendingArgs.detail" />
-          <MessagePart
-            v-if="streamingReasoning || streamingText"
-            :message="{
-              id: 'streaming',
-              parentId: null,
-              conversationId: 'streaming',
-              senderId: pendingArgs.to || 'assistant',
-              recipientId: 'user',
-              role: 'assistant',
-              content: streamingText,
-              reasoning:
-                pendingArgs.detail === 'full' ? streamingReasoning || undefined : undefined,
-              timestamp: new Date().toISOString(),
-              status: 'active',
-            }"
-            :highlight="props.highlight?.replyMessageId === 'streaming'"
-            streaming
-          />
-        </div>
-        <!--
-          Deadline notice lives OUTSIDE the streaming block: `stream:done` is
-          consumed by useToolStream and ends the stream, so a notice nested in
-          `v-if="isStreaming"` would vanish in the same tick. It stays visible
-          after the partial reply until the next send() clears it.
-        -->
         <div
           v-if="streamTimedOut !== null"
           data-test="stream-timeout"

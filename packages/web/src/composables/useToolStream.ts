@@ -7,6 +7,7 @@ import type { StreamChunk } from '@legion-collective/types';
 export interface UseToolStreamOptions<TChunk extends StreamChunk> {
   onChunk?: (chunk: TChunk) => void;
   cancelOnUnmount?: boolean;
+  retainChunks?: boolean;
 }
 
 export interface UseToolStreamReturn<TChunk extends StreamChunk> {
@@ -142,7 +143,7 @@ export function useToolStream<TChunk extends StreamChunk = StreamChunk>(
         return;
       }
       const typed = chunk as TChunk;
-      chunks.value.push(typed);
+      if (options.retainChunks !== false) chunks.value.push(typed);
       options.onChunk?.(typed);
     });
     if (streamGeneration === generation && activeStreamId === body.streamId)

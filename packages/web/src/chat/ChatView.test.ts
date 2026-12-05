@@ -168,7 +168,7 @@ describe('ChatView draft flow', () => {
     const pickerInput = wrapper.find('[data-test="recipient-picker"] input');
     await pickerInput.trigger('focus'); // opens the option list
     await pickerInput.setValue('agent');
-    await wrapper.findAll('[data-test="recipient-picker"] [data-option]')[0].trigger('mousedown');
+    await wrapper.findAll('[data-test="recipient-picker"] [data-option]')[0].trigger('click');
     await wrapper.find('[data-test="composer"] textarea').setValue('hello');
     await wrapper
       .find('[data-test="composer"] textarea')
@@ -210,7 +210,7 @@ describe('ChatView draft flow', () => {
     const pickerInput = wrapper.find('[data-test="recipient-picker"] input');
     await pickerInput.trigger('focus'); // opens the option list
     await pickerInput.setValue('agent');
-    await wrapper.findAll('[data-test="recipient-picker"] [data-option]')[0].trigger('mousedown');
+    await wrapper.findAll('[data-test="recipient-picker"] [data-option]')[0].trigger('click');
     await wrapper.find('[data-test="composer"] textarea').setValue('hello');
     await wrapper
       .find('[data-test="composer"] textarea')

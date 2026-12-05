@@ -78,7 +78,7 @@ function stopApprovalsFallback(): void {
 watch(activity.error, (err) => {
   // The live stream recovered (error reset to null on restart): stop the
   // low-frequency polling so approvals are not fetched twice.
-  if (err) startApprovalsFallback();
+  if (err && isAuthenticated.value) startApprovalsFallback();
   else stopApprovalsFallback();
 });
 
@@ -89,6 +89,7 @@ watch(
   isAuthenticated,
   (authed) => {
     if (authed) void approvals.refresh().catch(() => {});
+    else stopApprovalsFallback();
   },
   { immediate: true },
 );
