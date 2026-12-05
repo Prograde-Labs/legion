@@ -12,8 +12,18 @@ const props = defineProps<{
 const emit = defineEmits<{ saved: [] }>();
 const { execute } = useLegionApi();
 
-const rows = ref<Array<{ model: string; providers: string[] }>>([]);
+interface RoutingRow {
+  model: string;
+  providers: string[];
+}
+
+const rows = ref<RoutingRow[]>([]);
 const error = ref<string | null>(null);
+const search = ref('');
+const visibleRows = computed(() => {
+  const query = search.value.trim().toLowerCase();
+  return rows.value.filter((row) => row.model.toLowerCase().includes(query));
+});
 
 watch(
   () => props.routing,
@@ -35,23 +45,22 @@ function addRow() {
   if (!id || rows.value.some((r) => r.model === id)) return;
   rows.value.push({ model: id, providers: [] });
   newModelId.value = '';
+  search.value = '';
 }
 
-function removeRow(index: number) {
-  rows.value.splice(index, 1);
+function removeRow(row: RoutingRow) {
+  rows.value.splice(rows.value.indexOf(row), 1);
 }
 
-function moveProviderUp(rowIndex: number, provIndex: number) {
+function moveProviderUp(providers: string[], provIndex: number) {
   if (provIndex === 0) return;
-  const providers = rows.value[rowIndex].providers;
   [providers[provIndex - 1], providers[provIndex]] = [
     providers[provIndex],
     providers[provIndex - 1],
   ];
 }
 
-function moveProviderDown(rowIndex: number, provIndex: number) {
-  const providers = rows.value[rowIndex].providers;
+function moveProviderDown(providers: string[], provIndex: number) {
   if (provIndex === providers.length - 1) return;
   [providers[provIndex], providers[provIndex + 1]] = [
     providers[provIndex + 1],
@@ -59,21 +68,21 @@ function moveProviderDown(rowIndex: number, provIndex: number) {
   ];
 }
 
-function addProvider(rowIndex: number, providerName: string) {
-  const providers = rows.value[rowIndex].providers;
-  if (!providers.includes(providerName)) {
+function addProvider(providers: string[], providerName: string) {
+  if (providerName && !providers.includes(providerName)) {
     providers.push(providerName);
   }
 }
 
-function removeProvider(rowIndex: number, provIndex: number) {
-  rows.value[rowIndex].providers.splice(provIndex, 1);
-}
-
-const availableForRow = computed(() => (rowIndex: number) => {
-  const used = rows.value[rowIndex].providers;
-  return props.providerNames.filter((p) => !used.includes(p));
-});
+const availableProviders = computed(
+  () =>
+    new Map(
+      rows.value.map((row) => [
+        row.model,
+        props.providerNames.filter((provider) => !row.providers.includes(provider)),
+      ]),
+    ),
+);
 
 async function save() {
   saving.value = true;
@@ -97,15 +106,62 @@ async function save() {
 
 <template>
   <div class="space-y-3">
+    <div class="flex flex-wrap gap-2">
+      <input
+        v-model="newModelId"
+        :aria-label="`Model ID for ${scope} routing`"
+        placeholder="Enter a model ID"
+        @keyup.enter="addRow"
+        class="min-w-0 flex-1 rounded border border-line bg-bg px-3 py-2 text-sm text-ink"
+      />
+      <button
+        @click="addRow"
+        :disabled="!newModelId.trim() || rows.some((row) => row.model === newModelId.trim())"
+        class="rounded border border-line px-3 py-2 text-xs text-accent disabled:opacity-50"
+      >
+        + Add model
+      </button>
+    </div>
+    <input
+      v-if="rows.length"
+      v-model="search"
+      type="search"
+      :aria-label="`Search ${scope} model rules`"
+      placeholder="Search by model ID…"
+      class="w-full rounded border border-line bg-bg px-3 py-2 text-sm text-ink"
+    />
+    <p v-if="!rows.length" class="rounded border border-dashed border-line p-3 text-sm text-muted">
+      No model rules configured.
+    </p>
     <div
-      v-for="(row, rowIndex) in rows"
+      v-else-if="!visibleRows.length"
+      class="rounded border border-dashed border-line p-3 text-sm text-muted"
+    >
+      No rules match your search.
+      <button
+        type="button"
+        data-test="clear-routing-search"
+        class="ml-1 text-accent underline"
+        @click="search = ''"
+      >
+        Clear search
+      </button>
+    </div>
+    <div
+      v-for="row in visibleRows"
       :key="row.model"
       data-test="routing-row"
       class="border border-line rounded p-3 space-y-2"
     >
-      <div class="flex items-center justify-between">
-        <span class="font-mono text-xs text-ink">{{ row.model }}</span>
-        <button @click="removeRow(rowIndex)" class="text-[10px] text-danger hover:brightness-110">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="min-w-0 break-all font-mono text-xs font-semibold text-ink">{{
+          row.model
+        }}</span>
+        <button
+          @click="removeRow(row)"
+          :aria-label="`Remove rule for ${row.model}`"
+          class="text-xs text-danger hover:underline"
+        >
           Remove
         </button>
       </div>
@@ -113,67 +169,69 @@ async function save() {
         <div v-for="(prov, provIndex) in row.providers" :key="prov" class="flex items-center gap-1">
           <span class="text-[10px] text-muted w-4">{{ provIndex + 1 }}.</span>
           <span
-            class="flex-1 text-[10px] font-mono bg-accent-soft border border-accent/20 text-accent px-2 py-0.5 rounded"
+            class="min-w-0 flex-1 break-all rounded border border-accent/20 bg-accent-soft px-2 py-1 font-mono text-xs text-accent"
           >
             {{ prov }}
           </span>
           <button
-            @click="moveProviderUp(rowIndex, provIndex)"
+            @click="moveProviderUp(row.providers, provIndex)"
+            :aria-label="`Move ${prov} up`"
             :disabled="provIndex === 0"
-            class="text-[10px] text-muted hover:text-ink disabled:opacity-30 px-1"
+            class="px-2 py-1 text-sm text-muted hover:text-ink disabled:opacity-30"
           >
             ↑
           </button>
           <button
-            @click="moveProviderDown(rowIndex, provIndex)"
+            @click="moveProviderDown(row.providers, provIndex)"
+            :aria-label="`Move ${prov} down`"
             :disabled="provIndex === row.providers.length - 1"
-            class="text-[10px] text-muted hover:text-ink disabled:opacity-30 px-1"
+            class="px-2 py-1 text-sm text-muted hover:text-ink disabled:opacity-30"
           >
             ↓
           </button>
           <button
-            @click="removeProvider(rowIndex, provIndex)"
-            class="text-[10px] text-danger hover:brightness-110 px-1"
+            @click="row.providers.splice(provIndex, 1)"
+            :aria-label="`Remove ${prov} from ${row.model}`"
+            class="px-2 py-1 text-sm text-danger hover:brightness-110"
           >
             ×
           </button>
         </div>
         <p v-if="row.providers.length === 0" class="text-[10px] text-faint italic">
-          No providers — add one below.
+          {{
+            availableProviders.get(row.model)?.length
+              ? 'Choose a provider below.'
+              : 'Add a provider in Configuration to route this model.'
+          }}
         </p>
       </div>
       <select
-        v-if="availableForRow(rowIndex).length > 0"
+        v-if="availableProviders.get(row.model)?.length"
+        :aria-label="`Add provider for ${row.model}`"
         @change="
           (e) => {
-            addProvider(rowIndex, (e.target as HTMLSelectElement).value);
+            addProvider(row.providers, (e.target as HTMLSelectElement).value);
             (e.target as HTMLSelectElement).value = '';
           }
         "
-        class="w-full bg-bg border border-line rounded px-2 py-1 text-[10px] text-muted"
+        class="w-full rounded border border-line bg-bg px-2 py-1.5 text-sm text-ink"
       >
         <option value="">+ Add provider…</option>
-        <option v-for="p in availableForRow(rowIndex)" :key="p" :value="p">{{ p }}</option>
+        <option v-for="p in availableProviders.get(row.model)" :key="p" :value="p">{{ p }}</option>
       </select>
     </div>
 
-    <div class="flex gap-2">
-      <input
-        v-model="newModelId"
-        placeholder="model-id (e.g. claude-sonnet-4-5)"
-        @keyup.enter="addRow"
-        class="flex-1 bg-bg border border-line rounded px-3 py-1.5 text-xs text-ink font-mono outline-none"
-      />
-      <button @click="addRow" class="text-xs px-3 py-1.5 border border-line text-accent rounded">
-        + Add model
-      </button>
-    </div>
-
-    <p v-if="error" data-test="routing-error" role="alert" class="text-xs text-danger">
-      {{ error }}
-    </p>
-
-    <div class="flex justify-end pt-2">
+    <div
+      class="sticky bottom-0 flex flex-wrap items-center justify-end gap-2 border-t border-line bg-surface py-2"
+    >
+      <p
+        v-if="error"
+        data-test="routing-error"
+        role="alert"
+        class="mr-auto min-w-0 break-words text-xs text-danger"
+      >
+        {{ error }}
+      </p>
       <button
         data-test="routing-save"
         @click="save"

@@ -35,7 +35,8 @@ const systemRouting = ref<RoutingConfig>({});
 const workspaceRouting = ref<RoutingConfig>({});
 const providerSlide = ref(false);
 const editingProvider = ref<ProviderConfig | null>(null);
-const loadError = ref<string | null>(null);
+const loadingRouting = ref(true);
+const routingLoadError = ref<string | null>(null);
 const deleteError = ref<string | null>(null);
 
 interface CodexStatus {
@@ -81,34 +82,32 @@ async function loadCodexInfo(list: ProviderConfig[], generation: number) {
   codexUsage.value = usage;
 }
 
-async function load() {
-  const generation = ++loadGeneration;
-  const list = await loadProviders(generation);
-  if (!list || generation !== loadGeneration) return;
+async function loadRouting() {
+  loadingRouting.value = true;
+  routingLoadError.value = null;
   try {
     const routing = await execute<{ system: RoutingConfig; workspace: RoutingConfig }>(
       'get_routing',
       {},
     );
-    if (generation !== loadGeneration) return;
     systemRouting.value = routing.system ?? {};
     workspaceRouting.value = routing.workspace ?? {};
-    loadError.value = null;
-    await loadCodexInfo(list, generation);
   } catch (err) {
-    if (generation !== loadGeneration) return;
-    loadError.value = friendlyToolError(err);
+    routingLoadError.value = friendlyToolError(err);
+  } finally {
+    loadingRouting.value = false;
   }
 }
 
-async function loadProviders(generation: number) {
+async function loadProviders() {
+  const generation = ++loadGeneration;
   loadingProviders.value = true;
   providerLoadError.value = null;
   try {
     const list = await execute<ProviderConfig[]>('list_providers', {});
     if (generation !== loadGeneration) return;
     providers.value = list;
-    return list;
+    void loadCodexInfo(list, generation);
   } catch (err) {
     if (generation === loadGeneration) providerLoadError.value = friendlyToolError(err);
   } finally {
@@ -116,7 +115,10 @@ async function loadProviders(generation: number) {
   }
 }
 
-onMounted(load);
+onMounted(() => {
+  void loadProviders();
+  void loadRouting();
+});
 
 function shortLabel(label: string): string {
   if (label === '5-hour') return '5h';
@@ -152,7 +154,7 @@ async function deleteProvider(name: string) {
   if (!window.confirm(`Delete provider “${name}”?`)) return;
   try {
     await execute('delete_provider', { name });
-    await load();
+    await loadProviders();
   } catch (err) {
     deleteError.value = friendlyToolError(err);
   }
@@ -190,13 +192,6 @@ async function deleteProvider(name: string) {
 
     <div class="min-h-0 min-w-0 flex-1 overflow-y-auto">
       <div class="mx-auto max-w-6xl space-y-4 p-4 md:p-6">
-        <div
-          v-if="loadError"
-          class="text-xs text-danger bg-danger/10 border border-danger/20 rounded p-3"
-        >
-          {{ loadError }}
-        </div>
-
         <!-- Providers section -->
         <section
           :hidden="activeSection !== 'providers'"
@@ -235,7 +230,9 @@ async function deleteProvider(name: string) {
             class="mb-3 rounded border border-danger/20 bg-danger/10 p-3 text-xs text-danger"
           >
             Could not load providers: {{ providerLoadError }}
-            <button type="button" class="ml-2 font-semibold underline" @click="load">Retry</button>
+            <button type="button" class="ml-2 font-semibold underline" @click="loadProviders">
+              Retry
+            </button>
           </p>
           <div
             v-if="deleteError"
@@ -359,33 +356,47 @@ async function deleteProvider(name: string) {
           <h2 id="config-routing-title" class="mb-3 text-lg font-semibold text-ink">
             Model routing
           </h2>
-          <div class="space-y-6">
-            <div>
-              <p class="text-[10px] text-muted mb-3">
-                System routing — stored in
-                <code class="font-mono text-ink">~/.config/legion/config.json</code>. Applies to all
-                workspaces.
+          <p class="mb-4 text-sm text-muted">Set which providers Legion tries first for a model.</p>
+          <p v-if="loadingRouting" class="mb-3 text-sm text-muted" role="status">
+            Loading model routing…
+          </p>
+          <p v-else-if="routingLoadError" class="mb-3 text-sm text-danger" role="alert">
+            Could not load model routing: {{ routingLoadError }}
+            <button type="button" class="ml-2 font-semibold underline" @click="loadRouting">
+              Retry
+            </button>
+          </p>
+          <div :hidden="loadingRouting || Boolean(routingLoadError)" class="space-y-4">
+            <section
+              class="min-w-0 rounded-lg border border-line bg-surface p-3 sm:p-4"
+              aria-label="System routing"
+            >
+              <h3 class="text-sm font-semibold text-ink">System routing</h3>
+              <p class="mb-3 text-xs text-muted">
+                Applies to all workspaces. Stored in
+                <code class="font-mono text-ink">~/.config/legion/config.json</code>.
               </p>
               <RoutingEditor
                 scope="system"
                 :routing="systemRouting"
                 :provider-names="providers.map((p) => p.name)"
-                @saved="load"
               />
-            </div>
-            <div class="border-t border-line pt-6">
-              <p class="text-[10px] text-muted mb-3">
-                Workspace routing — stored in
-                <code class="font-mono text-ink">.legion/config.local.json</code> — local only, not
-                tracked by git.
+            </section>
+            <section
+              class="min-w-0 rounded-lg border border-line bg-surface p-3 sm:p-4"
+              aria-label="Workspace routing"
+            >
+              <h3 class="text-sm font-semibold text-ink">Workspace routing</h3>
+              <p class="mb-3 text-xs text-muted">
+                Applies only to this workspace. Stored in
+                <code class="font-mono text-ink">.legion/config.local.json</code>.
               </p>
               <RoutingEditor
                 scope="workspace"
                 :routing="workspaceRouting"
                 :provider-names="providers.map((p) => p.name)"
-                @saved="load"
               />
-            </div>
+            </section>
           </div>
         </section>
 
@@ -406,6 +417,6 @@ async function deleteProvider(name: string) {
     :open="providerSlide"
     :provider="editingProvider"
     @close="providerSlide = false"
-    @saved="load"
+    @saved="loadProviders"
   />
 </template>

@@ -14,6 +14,29 @@ beforeEach(() => {
 });
 
 describe('RoutingEditor', () => {
+  it('filters by model ID without changing provider order or dropping hidden rules from save', async () => {
+    execute.mockResolvedValueOnce(undefined);
+    const wrapper = mount(RoutingEditor, {
+      props: {
+        scope: 'workspace',
+        routing: { models: { 'chat-model': ['first'], 'coding-model': ['first', 'second'] } },
+        providerNames: ['first', 'second'],
+      },
+    });
+    const search = wrapper.get('input[type="search"]');
+    await search.setValue(' CODING ');
+    expect(wrapper.findAll('[data-test="routing-row"]')).toHaveLength(1);
+    await wrapper.get('button[aria-label="Move second up"]').trigger('click');
+    await wrapper.get('[data-test="routing-save"]').trigger('click');
+    expect(execute).toHaveBeenCalledWith('save_routing', {
+      scope: 'workspace',
+      routing: { models: { 'chat-model': ['first'], 'coding-model': ['second', 'first'] } },
+    });
+    await search.setValue('missing');
+    expect(wrapper.text()).toContain('No rules match');
+    await wrapper.get('[data-test="clear-routing-search"]').trigger('click');
+    expect(wrapper.findAll('[data-test="routing-row"]')).toHaveLength(2);
+  });
   it('hydrates rows when the routing prop arrives after mount', async () => {
     const wrapper = mount(RoutingEditor, {
       props: { scope: 'system', routing: {}, providerNames: ['local'] },
