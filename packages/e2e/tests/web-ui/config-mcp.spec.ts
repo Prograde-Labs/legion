@@ -8,7 +8,10 @@ test.describe('Config — MCP sources', () => {
     const serverName = `e2e-mcp-${Date.now()}`;
 
     await page.goto('/#/config');
-    // The MCP section renders the existing list before any edit.
+    const mcpSection = page
+      .getByRole('navigation', { name: 'Configuration sections' })
+      .getByRole('button', { name: /^MCP sources/ });
+    await mcpSection.click();
     await expect(page.locator('[data-test="add-server"]')).toBeVisible({ timeout: 15_000 });
 
     // Add e2e-mcp (stdio, command: echo) and save.
@@ -16,14 +19,16 @@ test.describe('Config — MCP sources', () => {
     const card = page.locator('[data-test="mcp-card"]').last();
     await card.locator('input[name="name"]').fill(serverName);
     await card.locator('input[name="command"]').fill('echo');
+    page.once('dialog', (dialog) => dialog.accept());
     await page.locator('[data-test="mcp-save"]').click();
 
     const banner = page.locator('[data-test="mcp-saved"]');
-    await expect(banner).toBeVisible({ timeout: 15_000 });
+    await expect(banner).toContainText('Restart Legion', { timeout: 15_000 });
 
     // Reload and prove persistence via list_mcp_sources read-back. The config
     // view re-mounts to a fresh state, so re-assert the MCP section content.
     await page.reload();
+    await mcpSection.click();
     await expect(page.locator('[data-test="add-server"]')).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('[data-test="mcp-card"]', { hasText: serverName })).toBeVisible();
 
