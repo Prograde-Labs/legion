@@ -62,6 +62,16 @@ test.describe('Tool dock', () => {
     await expect(dock).toBeVisible();
     await expect(page.locator('[data-test="dock-tab"]').first()).toBeVisible();
     await expect(dock).toHaveAttribute('role', 'complementary');
+    await expect(dock.locator('[data-test="readable-result"]')).toContainText('operator');
+    const modelOutput = dock.locator('[data-test="model-output"]');
+    const outputText = modelOutput.locator('pre');
+    await expect(outputText).toBeHidden();
+    await modelOutput.getByText('Model output', { exact: true }).click();
+    await expect(outputText).toBeVisible();
+    const modelText = await outputText.textContent();
+    expect(JSON.parse(modelText!)).toMatchObject({ status: 'success', data: expect.anything() });
+    await expect(modelOutput.getByRole('button', { name: 'Copy model output' })).toBeVisible();
+    await modelOutput.getByText('Model output', { exact: true }).click();
     const width = (await dock.boundingBox())!.width;
     await page.getByRole('separator', { name: 'Resize chat details' }).press('ArrowLeft');
     expect((await dock.boundingBox())!.width).toBeGreaterThan(width);
@@ -88,6 +98,15 @@ test.describe('Tool dock', () => {
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole('button', { name: 'Close chat details' })).toBeFocused();
     await expect(dialog.locator('[data-test="panel-tool"]')).toContainText('list_participants');
+    const phoneOutput = dialog.locator('[data-test="model-output"]');
+    const phoneText = phoneOutput.locator('pre');
+    await expect(phoneText).toBeHidden();
+    await phoneOutput.getByText('Model output', { exact: true }).tap();
+    await expect(phoneText).toBeVisible();
+    expect(await phoneText.textContent()).toBe(modelText);
+    expect(await phoneText.evaluate((el) => el.scrollWidth)).toBeLessThanOrEqual(
+      await phoneText.evaluate((el) => el.clientWidth),
+    );
     await page.screenshot({ path: info.outputPath('phone-details.png') });
     await page.keyboard.press('Escape');
     await expect(dock).toBeHidden();
