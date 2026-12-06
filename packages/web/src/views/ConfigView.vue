@@ -164,26 +164,27 @@ async function deleteProvider(name: string) {
 <template>
   <div class="flex h-full min-w-0 flex-col bg-bg md:flex-row">
     <div
-      class="shrink-0 border-b border-line bg-surface p-3 md:w-56 md:overflow-y-auto md:border-r md:border-b-0 md:p-4"
+      class="shrink-0 border-b border-line md:w-72 md:overflow-y-auto md:border-r md:border-b-0 lg:w-80"
     >
-      <h1 class="mb-3 text-sm font-semibold text-ink">Configuration</h1>
-      <nav aria-label="Configuration sections" class="grid grid-cols-3 gap-1 md:grid-cols-1">
+      <h1 class="px-4 pt-4 pb-2 text-base font-semibold text-ink">Configuration</h1>
+      <nav
+        aria-label="Configuration sections"
+        class="grid grid-cols-3 md:grid-cols-1 md:divide-y md:divide-line md:border-t md:border-line"
+      >
         <button
           v-for="section in sections"
           :key="section.id"
           type="button"
           :aria-controls="`config-${section.id}`"
           :aria-current="activeSection === section.id ? 'true' : undefined"
-          class="rounded-md px-2 py-2 text-left text-xs font-medium focus-visible:outline-2 focus-visible:outline-accent md:px-3"
+          class="border-b-2 px-2 py-2 text-center text-sm font-medium text-ink hover:bg-surface-raised focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent md:border-b-0 md:border-l-2 md:px-4 md:py-3 md:text-left"
           :class="
-            activeSection === section.id
-              ? 'bg-accent-soft text-accent-strong'
-              : 'text-muted hover:bg-surface-raised hover:text-ink'
+            activeSection === section.id ? 'border-accent bg-surface-raised' : 'border-transparent'
           "
           @click="activeSection = section.id"
         >
           {{ section.label }}
-          <span class="mt-1 hidden text-xs font-normal text-muted md:block">
+          <span class="hidden text-xs font-normal text-muted md:block">
             {{ section.description }}
           </span>
         </button>
