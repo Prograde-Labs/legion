@@ -1,140 +1,77 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed } from 'vue';
 import type { BaseParticipant } from '@legion-collective/types';
+import TagPicker from '../common/TagPicker.vue';
 
-const props = defineProps<{
-  groups: string[];
-  contacts: string[];
-  contactGroups: string[];
-  restricted: boolean;
-  roster: BaseParticipant[];
-}>();
+const props = defineProps<{ roster: BaseParticipant[] }>();
+const groups = defineModel<string[]>('groups', { required: true });
+const contacts = defineModel<string[]>('contacts', { required: true });
+const contactGroups = defineModel<string[]>('contactGroups', { required: true });
+const restricted = defineModel<boolean>('restricted', { required: true });
 
-const emit = defineEmits<{
-  'update:groups': [value: string[]];
-  'update:contacts': [value: string[]];
-  'update:contactGroups': [value: string[]];
-  'update:restricted': [value: boolean];
-}>();
+const groupOptions = computed(() =>
+  [
+    ...new Set([
+      ...props.roster.flatMap((participant) => participant.groups ?? []),
+      ...groups.value,
+      ...contactGroups.value,
+    ]),
+  ]
+    .sort((a, b) => a.localeCompare(b))
+    .map((group) => ({ value: group, label: group })),
+);
 
-function splitList(value: string): string[] {
-  const seen = new Set<string>();
-  for (const part of value.split(',')) {
-    const trimmed = part.trim();
-    if (trimmed) seen.add(trimmed);
-  }
-  return [...seen];
-}
-
-const groupsText = computed({
-  get: () => props.groups.join(', '),
-  set: (value: string) => emit('update:groups', splitList(value)),
-});
-
-const contactGroupsText = computed({
-  get: () => props.contactGroups.join(', '),
-  set: (value: string) => emit('update:contactGroups', splitList(value)),
-});
-
-const rosterIds = computed(() => new Set(props.roster.map((p) => p.id)));
-const manualContact = ref('');
-
-function onRestrictChange(event: Event): void {
-  emit('update:restricted', (event.target as HTMLInputElement).checked);
-}
-
-function onContactChange(id: string, event: Event): void {
-  const next = new Set(props.contacts);
-  if ((event.target as HTMLInputElement).checked) next.add(id);
-  else next.delete(id);
-  emit('update:contacts', [...next]);
-}
-
-function addManualContact(): void {
-  const id = manualContact.value.trim();
-  if (!id) return;
-  emit('update:contacts', [...new Set([...props.contacts, id])]);
-  manualContact.value = '';
-}
-
-function removeContact(id: string): void {
-  emit(
-    'update:contacts',
-    props.contacts.filter((contact) => contact !== id),
-  );
-}
-
-const manualContacts = computed(() => props.contacts.filter((id) => !rosterIds.value.has(id)));
+const contactOptions = computed(() =>
+  props.roster
+    .map((participant) => ({
+      value: participant.id,
+      label: participant.name,
+      tagLabel:
+        participant.name === participant.id
+          ? participant.id
+          : `${participant.name} (${participant.id})`,
+      detail: `${participant.id} · ${participant.type}${participant.status === 'retired' ? ' · retired' : ''}`,
+    }))
+    .sort((a, b) => a.label.localeCompare(b.label) || a.value.localeCompare(b.value)),
+);
 </script>
 
 <template>
-  <div class="flex flex-col gap-2 rounded-md border border-line p-2">
-    <label class="flex items-center gap-2 text-xs">
-      <input
-        type="checkbox"
-        data-test="restrict-toggle"
-        :checked="restricted"
-        @change="onRestrictChange"
-      />
-      Restrict outbound contacts
-    </label>
-    <label class="flex flex-col gap-1">
-      <span class="text-xs text-faint">Groups (comma-separated)</span>
-      <input
-        v-model="groupsText"
-        data-test="groups-input"
-        class="rounded border border-line bg-surface px-2 py-1"
-      />
-    </label>
-    <template v-if="restricted">
-      <div class="flex flex-col gap-1">
-        <span class="text-xs text-faint">Contacts</span>
-        <label v-for="p in roster" :key="p.id" class="flex items-center gap-2 text-xs">
-          <input
-            type="checkbox"
-            :data-test="`contact-${p.id}`"
-            :checked="contacts.includes(p.id)"
-            @change="onContactChange(p.id, $event)"
-          />
-          {{ p.name }} <span class="text-faint">({{ p.id }})</span>
-        </label>
-        <div class="flex gap-1">
-          <input
-            v-model="manualContact"
-            data-test="contact-id-input"
-            placeholder="Participant id"
-            class="min-w-0 flex-1 rounded border border-line bg-surface px-2 py-1"
-          />
-          <button
-            type="button"
-            data-test="add-contact"
-            class="rounded border border-line px-2 py-1 text-xs"
-            @click="addManualContact"
-          >
-            Add
-          </button>
-        </div>
-        <div v-if="manualContacts.length" class="flex flex-wrap gap-1">
-          <button
-            v-for="id in manualContacts"
-            :key="id"
-            type="button"
-            data-test="manual-contact"
-            class="rounded bg-surface px-1.5 py-0.5 text-[10px] text-muted"
-            @click="removeContact(id)"
-          >
-            {{ id }} ×
-          </button>
-        </div>
-      </div>
-      <label class="flex flex-col gap-1">
-        <span class="text-xs text-faint">Contact groups (comma-separated)</span>
-        <input
-          v-model="contactGroupsText"
-          data-test="contact-groups-input"
-          class="rounded border border-line bg-surface px-2 py-1"
-        />
+  <div class="space-y-4 rounded-md border border-line p-3">
+    <TagPicker
+      v-model="groups"
+      :options="groupOptions"
+      label="Group membership"
+      placeholder="Find or create a group…"
+      create-label="Create group"
+      empty-text="No group memberships."
+    />
+    <div class="space-y-3 border-t border-line pt-3">
+      <label class="flex items-center gap-2 text-xs">
+        <input v-model="restricted" type="checkbox" data-test="restrict-toggle" />
+        Restrict outbound contacts
       </label>
-    </template>
+      <p v-if="!restricted" class="text-xs text-muted">No outbound contact restriction.</p>
+      <template v-else>
+        <p v-if="!contacts.length && !contactGroups.length" class="text-xs text-muted">
+          No outbound contacts are allowed by this rule.
+        </p>
+        <TagPicker
+          v-model="contacts"
+          :options="contactOptions"
+          label="Outbound participants"
+          placeholder="Search by name, ID, or type…"
+          create-label="Add participant ID"
+          case-sensitive-create
+        />
+        <TagPicker
+          v-model="contactGroups"
+          :options="groupOptions"
+          label="Outbound groups"
+          placeholder="Find or enter a group…"
+          create-label="Add group name"
+        />
+      </template>
+    </div>
   </div>
 </template>

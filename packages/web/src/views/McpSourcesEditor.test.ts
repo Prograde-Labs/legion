@@ -19,6 +19,13 @@ function stubFetch(servers: unknown = MCP): ReturnType<typeof vi.fn> {
         status: 200,
       });
     }
+    if (body.tool === 'save_mcp_sources') {
+      return new Response(
+        JSON.stringify({
+          result: { status: 'success', data: { saved: body.args.servers.length } },
+        }),
+      );
+    }
     return new Response(JSON.stringify({ result: { status: 'success', data: {} } }), {
       status: 200,
     });
@@ -43,7 +50,7 @@ describe('McpSourcesEditor', () => {
     const wrapper = mount(McpSourcesEditor);
     await vi.waitFor(() => expect(wrapper.findAll('[data-test="mcp-card"]').length).toBe(1));
     expect(wrapper.text()).toContain('fs');
-    expect(wrapper.text()).toContain('stdio');
+    expect(wrapper.text()).toContain('Local command');
   });
 
   it('warns that a config.local.json mcpServers override shadows saved changes (OQ3)', async () => {
@@ -66,7 +73,10 @@ describe('McpSourcesEditor', () => {
     await wrapper.find('[data-test="add-server"]').trigger('click');
     const cards = wrapper.findAll('[data-test="mcp-card"]');
     await cards[1].find('input[name="name"]').setValue('websearch');
-    await cards[1].find('input[name="url"]').setValue('http://localhost:3000/mcp');
+    expect(cards[1].find('input[name="url"]').exists()).toBe(false);
+    await cards[1].get('select[name="transport"]').setValue('http');
+    expect(cards[1].find('input[name="command"]').exists()).toBe(false);
+    await cards[1].get('input[name="url"]').setValue('http://localhost:3000/mcp');
     await wrapper.find('button[data-test="mcp-save"]').trigger('click');
     await vi.waitFor(() => {
       const saveCall = fetchMock.mock.calls.find(
@@ -111,6 +121,11 @@ describe('McpSourcesEditor', () => {
       expect(JSON.parse(String(saveCall![1]?.body)).args.servers).toEqual(urlOnly);
     });
     expect(window.confirm).not.toHaveBeenCalled();
+    const actions = wrapper.get('[data-test="mcp-actions"]');
+    await vi.waitFor(() =>
+      expect(actions.get('[role="status"]').text()).toContain('Saved 1 source'),
+    );
+    expect(actions.get('[role="status"]').text()).toContain('Restart');
   });
 
   it('client-side duplicate name check blocks save', async () => {
@@ -142,6 +157,7 @@ describe('McpSourcesEditor', () => {
     expect(wrapper.find('[data-test="mcp-remove"]').exists()).toBe(false);
     // Read-only rendering stays.
     expect(wrapper.text()).toContain('fs');
+    expect(wrapper.get('fieldset').attributes('disabled')).toBeDefined();
   });
 
   it('hides save but keeps read-only list without save access', async () => {

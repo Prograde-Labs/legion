@@ -1,9 +1,9 @@
-import { ref, onMounted, onUnmounted, watch } from 'vue';
+import { computed, ref, nextTick, onMounted, onUnmounted, watch } from 'vue';
 import type { Ref } from 'vue';
 import { useLegionApi } from './useLegionApi.js';
 import { useToolStream } from './useToolStream.js';
 import { useWebSocket } from './useWebSocket.js';
-import type { ProcessHandle } from '@legion-collective/types';
+import type { ProcessChunk, ProcessHandle } from '@legion-collective/types';
 
 export function useProcess(processId: string) {
   const { execute } = useLegionApi();
@@ -11,38 +11,121 @@ export function useProcess(processId: string) {
 
   const handle: Ref<ProcessHandle | null> = ref(null);
   const chunks: Ref<string[]> = ref([]);
+  type TerminalWriter = (bytes: Uint8Array, replay: boolean) => void;
+  const terminalBacklog: { bytes: Uint8Array; replay: boolean }[] = [];
+  let writeTerminal: TerminalWriter | undefined;
   const error: Ref<string | null> = ref(null);
+  const truncated = ref(false);
+  const connected = computed(() => Boolean(ws.getConnectionId()));
+  let cursor = 0;
+  let decoder = new TextDecoder();
+  let loaded = false;
+  let follow = false;
+  let disposed = false;
+  let starting = false;
+  let replayNeeded = false;
+  let streamConnection: string | null = null;
 
-  const procStream = useToolStream('watch_process', () => ({ processId }), {
-    onChunk: (chunk) => {
-      // Output resumed after a stream error: the error is no longer current.
-      error.value = null;
-      if (chunk.type === 'process:output') {
-        const c = chunk as { data?: string };
-        if (c.data) chunks.value.push(atob(c.data));
-      } else if (chunk.type === 'process:exited') {
-        const c = chunk as { exitCode?: number | null; signal?: string | null };
-        if (handle.value) {
-          handle.value = {
-            ...handle.value,
-            status: c.signal != null ? 'killed' : 'exited',
-            exitCode: c.exitCode ?? null,
-            exitedAt: new Date().toISOString(),
-          };
+  function subscribeTerminal(write: TerminalWriter): () => void {
+    writeTerminal = write;
+    for (const chunk of terminalBacklog) write(chunk.bytes, chunk.replay);
+    terminalBacklog.length = 0;
+    return () => {
+      if (writeTerminal === write) writeTerminal = undefined;
+    };
+  }
+
+  function appendOutput(data: string, offset = cursor, replay = false): void {
+    let bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
+    const end = offset + bytes.length;
+    if (end <= cursor) return;
+    if (offset > cursor) {
+      truncated.value = true;
+      decoder = new TextDecoder();
+      let start = 0;
+      while (start < bytes.length && (bytes[start]! & 0xc0) === 0x80) start++;
+      bytes = bytes.subarray(start);
+    } else if (offset < cursor) {
+      bytes = bytes.subarray(cursor - offset);
+    }
+    cursor = end;
+    if (!bytes.length) return;
+    if (handle.value?.tty) {
+      if (writeTerminal) writeTerminal(bytes, replay);
+      else terminalBacklog.push({ bytes, replay });
+      return;
+    }
+    const text = decoder.decode(bytes, { stream: true });
+    if (text) chunks.value.push(text);
+  }
+
+  function flushOutput(): void {
+    const text = decoder.decode();
+    if (text) chunks.value.push(text);
+  }
+
+  const procStream = useToolStream<ProcessChunk>(
+    'watch_process',
+    () => ({ processId, from: cursor }),
+    {
+      retainChunks: false,
+      cancelOnUnmount: false,
+      onChunk: (chunk) => {
+        if (disposed || replayNeeded) return;
+        error.value = null;
+        if (chunk.type === 'process:output') {
+          if (chunk.offset !== undefined && chunk.offset > cursor && !chunk.replay) {
+            // The socket may have evicted early frames before its stream handler was registered.
+            replayNeeded = true;
+            streamConnection = null;
+            void nextTick(ensureWatch);
+            return;
+          }
+          appendOutput(chunk.data, chunk.offset, chunk.replay);
+        } else if (chunk.type === 'process:exited') {
+          follow = false;
+          flushOutput();
+          if (handle.value) {
+            handle.value = {
+              ...handle.value,
+              status: chunk.status ?? 'exited',
+              exitCode: chunk.exitCode,
+              exitedAt: handle.value.exitedAt ?? new Date().toISOString(),
+            };
+          }
+        } else if (chunk.type === 'process:error') {
+          error.value = chunk.error;
         }
-      } else if (chunk.type === 'process:error') {
-        const c = chunk as { error?: string };
-        error.value = c.error ?? 'Unknown process error';
-      }
-    },
-  });
-
-  watch(
-    () => ws.getConnectionId(),
-    (id) => {
-      if (id && handle.value?.status === 'running') void procStream.start();
+      },
     },
   );
+
+  function cancelWatch(): void {
+    const cancellation = procStream.cancel();
+    procStream.detach();
+    void cancellation.catch(() => undefined);
+  }
+
+  async function ensureWatch(): Promise<void> {
+    const id = ws.getConnectionId();
+    if (!loaded || !follow || disposed || !id || starting || id === streamConnection) return;
+    streamConnection = id;
+    starting = true;
+    try {
+      if (replayNeeded) cancelWatch();
+      if (disposed || id !== ws.getConnectionId()) return;
+      replayNeeded = false;
+      await procStream.start();
+    } catch (e) {
+      if (!disposed) error.value = e instanceof Error ? e.message : String(e);
+    } finally {
+      starting = false;
+      if (disposed) cancelWatch();
+      else if (replayNeeded || streamConnection !== ws.getConnectionId()) void ensureWatch();
+    }
+  }
+
+  watch(() => ws.getConnectionId(), ensureWatch);
 
   // The transport reports stream failures on the stream object; surface them
   // alongside local execute failures so the view can show one error. A restart
@@ -56,41 +139,35 @@ export function useProcess(processId: string) {
 
   onMounted(async () => {
     try {
-      handle.value = await execute<ProcessHandle>('get_process', { id: processId });
+      const process = await execute<ProcessHandle>('get_process', { id: processId });
+      if (disposed) return;
+      handle.value = process;
+      follow = process.status === 'running' || process.status === 'starting';
     } catch (e) {
       error.value = e instanceof Error ? e.message : String(e);
       return;
     }
 
-    if (handle.value.status === 'running') {
-      try {
-        const tail = await execute<{ data: string; totalBytes: number; from: number }>(
-          'read_process_output',
-          { id: processId, bytes: 65536, decode: 'base64' },
-        );
-        if (tail.data) chunks.value.push(atob(tail.data));
-      } catch {
-        // non-fatal — live stream will provide output
-      }
-
-      const cid = ws.getConnectionId();
-      if (cid) void procStream.start();
-    } else {
-      // Historical: fetch tail from log file (may be large)
-      try {
-        const tail = await execute<{ data: string; totalBytes: number; from: number }>(
-          'read_process_output',
-          { id: processId, bytes: 65536, decode: 'base64' },
-        );
-        if (tail.data) chunks.value.push(atob(tail.data));
-      } catch {
-        // non-fatal
-      }
+    try {
+      const tail = await execute<{ data: string; from: number }>('read_process_output', {
+        id: processId,
+        bytes: 1024 * 1024,
+        decode: 'base64',
+      });
+      if (!disposed) appendOutput(tail.data, tail.from, true);
+    } catch (e) {
+      // A live watch can still supply the history if the snapshot read failed.
+      if (!disposed && !follow) error.value = e instanceof Error ? e.message : String(e);
     }
+    if (disposed) return;
+    loaded = true;
+    if (follow) void ensureWatch();
+    else flushOutput();
   });
 
   onUnmounted(() => {
-    void procStream.cancel();
+    disposed = true;
+    if (!starting) cancelWatch();
   });
 
   async function stop(): Promise<void> {
@@ -102,9 +179,24 @@ export function useProcess(processId: string) {
     await execute('write_process_input', { id: processId, data });
   }
 
+  async function resize(cols: number, rows: number): Promise<void> {
+    await execute('write_process_input', { id: processId, resize: { cols, rows } });
+  }
+
   async function del(): Promise<void> {
     await execute('delete_process', { id: processId });
   }
 
-  return { handle, chunks, error, stop, send, del };
+  return {
+    handle,
+    chunks,
+    subscribeTerminal,
+    truncated,
+    connected,
+    error,
+    stop,
+    send,
+    resize,
+    del,
+  };
 }

@@ -736,10 +736,14 @@ export class MiddlewareRunner {
       checkpoint.conversationId,
       undefined,
       async () => {
-        const authoritative = await this.loadAuthoritativeThread(checkpoint.conversationId);
+        const savedThread = await this.loadAuthoritativeThread(checkpoint.conversationId);
+        const authoritative = savedThread.atApprovalCheckpoint(checkpoint, approvalId);
         const participant = this.dependencies.collective?.get(checkpoint.participantId);
         const instance = participant?.middleware?.[checkpoint.nextHookIndex - 1];
-        if (!this.checkpointCurrent(checkpoint, thread, authoritative, participant, instance)) {
+        if (
+          !authoritative ||
+          !this.checkpointCurrent(checkpoint, thread, authoritative, participant, instance)
+        ) {
           if (claim.record.resumeResult === undefined) {
             await this.dependencies.pendingApprovals.recordResumeResult(approvalId, {
               status: 'error',
@@ -776,11 +780,15 @@ export class MiddlewareRunner {
             return abortResult(failure.error, checkpoint.persistedMessageId);
           }
         }
+        const savedCheckpoint =
+          checkpoint.branchDetached && checkpoint.message
+            ? { ...checkpoint, message: authoritative.data.messages[checkpoint.message.id] }
+            : checkpoint;
         const resumedCheckpoint =
           checkpoint.runtimeResume === undefined
-            ? checkpoint
+            ? savedCheckpoint
             : {
-                ...checkpoint,
+                ...savedCheckpoint,
                 runtimeResume: {
                   ...checkpoint.runtimeResume,
                   actions: cloneJsonSafe(actions, '$.runtimeResume.actions'),
@@ -855,7 +863,6 @@ export class MiddlewareRunner {
     instance: MiddlewareInstanceConfig | undefined,
   ): boolean {
     if (suppliedThread.id !== checkpoint.conversationId) return false;
-    if (thread.data.activeBranchHead !== checkpoint.observedHead) return false;
     if (!participant || (participant.status ?? 'active') !== 'active') return false;
     if ((participant.middlewareRevision ?? 0) !== checkpoint.middlewareRevision) return false;
     if (
@@ -878,7 +885,18 @@ export class MiddlewareRunner {
     if (checkpoint.phase === 'afterReceive' || checkpoint.phase === 'afterSend') {
       if (!checkpoint.message || !checkpoint.persistedMessageId) return false;
       const stored = thread.data.messages[checkpoint.persistedMessageId];
-      if (!stored || !isDeepStrictEqual(stored, checkpoint.message)) return false;
+      if (!stored) return false;
+      if (checkpoint.branchDetached) {
+        const { status: _status, supersededBy: _supersededBy, ...payload } = stored;
+        const {
+          status: _oldStatus,
+          supersededBy: _oldSupersededBy,
+          ...oldPayload
+        } = checkpoint.message;
+        if (!isDeepStrictEqual(payload, oldPayload)) return false;
+      } else if (!isDeepStrictEqual(stored, checkpoint.message)) {
+        return false;
+      }
     }
     if (checkpoint.phase === 'buildSystemPrompt') {
       if (!checkpoint.persistedMessageId || !thread.data.messages[checkpoint.persistedMessageId])
@@ -965,6 +983,7 @@ export class MiddlewareRunner {
       } else {
         let result: ToolResult;
         try {
+          if (thread.branchHead !== undefined) await this.refreshThread(thread);
           result = this.safeToolResult(
             await this.dependencies.toolRegistry.execute(request.tool, actionInput.args, {
               ...this.dependencies.buildToolContext(
@@ -1583,7 +1602,11 @@ export class MiddlewareRunner {
           : { stateOnSuccess: cloneJsonSafe(request.stateOnSuccess, '$.request.stateOnSuccess') }),
       },
       actions: cloneJsonSafe(actions, '$.actions'),
-      observedHead: input.thread.data.activeBranchHead,
+      observedHead: input.thread.observedHead,
+      ...(input.thread.branchHead === undefined
+        ? {}
+        : { branchHead: input.thread.branchHead, branchPath: input.thread.branchPath }),
+      ...(input.thread.continuesApprovalBranch ? { branchDetached: true } : {}),
       ...(phase === 'beforeSend' || phase === 'beforeReceive'
         ? {
             draft: cloneDraft(value as MessageDraft, '$.checkpoint.draft'),
@@ -1626,6 +1649,16 @@ export class MiddlewareRunner {
     const signal = input.signal ?? new AbortController().signal;
     if (signal.aborted) return { kind: 'cancelled', snapshots };
     try {
+      if (input.thread.branchHead !== undefined) {
+        await this.refreshThread(input.thread);
+        // Re-running a past reply must not compact the currently selected history.
+        if (
+          instance.type === 'builtin:auto-compaction' &&
+          request.tool === 'compact_conversation'
+        ) {
+          return { kind: 'continue', snapshots };
+        }
+      }
       requireNonEmptyString(request.requestId, 'requestId');
       requireNonEmptyString(request.tool, 'tool');
       cloneJsonSafe(request.arguments, '$.request.arguments');
@@ -1782,6 +1815,7 @@ export class MiddlewareRunner {
           result = this.safeToolFailure('error');
         } else {
           try {
+            if (input.thread.branchHead !== undefined) await this.refreshThread(input.thread);
             const rawResult = await this.dependencies.toolRegistry.execute(
               request.tool,
               actionInput.args,
@@ -2091,7 +2125,7 @@ export class MiddlewareRunner {
   private async refreshThread(thread: ConversationThread): Promise<void> {
     const stored = await this.dependencies.conversationStore.load(thread.id);
     if (!stored) throw new TypeError('Middleware conversation must exist in storage');
-    thread.data = stored;
+    thread.refreshFrom(stored);
   }
 
   private buildPhaseSnapshots(input: CommonInput): PhaseSnapshots {

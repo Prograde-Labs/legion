@@ -20,7 +20,7 @@ import type {
   PendingApproval,
   PendingApprovalRegistry,
 } from '../auth/PendingApprovalRegistry.js';
-import { ParticipantNotFoundError } from '../errors/LegionError.js';
+import { ConflictError, ParticipantNotFoundError } from '../errors/LegionError.js';
 import { resolveParticipantWorkspaceRoot } from '../collective/workspace-root.js';
 import type { RuntimeRegistry } from './RuntimeRegistry.js';
 import type { Runtime, RuntimeContext, RuntimeResult } from './Runtime.js';
@@ -1287,8 +1287,30 @@ export class MessageRouter implements MessageRouterPort {
     conversationId: string,
     participantId: string,
     toolContext: ToolContext,
+    approvalIds?: readonly string[],
   ): Promise<MessageRouterResult> {
-    const thread = await this.getThread(conversationId);
+    if (approvalIds?.length) {
+      const key = `approval:${JSON.stringify([conversationId, participantId])}`;
+      return this.withLock(key, () =>
+        // A recorded approval is committed work, independent of the caller disconnecting.
+        this.resumeTurn(
+          conversationId,
+          participantId,
+          { ...toolContext, signal: undefined },
+          approvalIds,
+        ),
+      );
+    }
+    return this.resumeTurn(conversationId, participantId, toolContext);
+  }
+
+  private async resumeTurn(
+    conversationId: string,
+    participantId: string,
+    toolContext: ToolContext,
+    approvalIds?: readonly string[],
+  ): Promise<MessageRouterResult> {
+    let thread = await this.getThread(conversationId);
     const participant = this.collective.get(participantId);
     if (!participant) {
       return {
@@ -1300,10 +1322,68 @@ export class MessageRouter implements MessageRouterPort {
 
     // Find the last user message addressed to this participant — that is the
     // 'incoming' message the participant was responding to when it paused.
-    const chain = thread.activeChain;
-    const lastIncoming = [...chain]
+    if (approvalIds?.length) {
+      const turn = Object.values(thread.data.messages).find(
+        (message) =>
+          message.role === 'assistant' &&
+          message.senderId === participantId &&
+          approvalIds.every((approvalId) =>
+            message.toolResults?.some(({ result }) => result.approvalId === approvalId),
+          ),
+      );
+      if (!turn) {
+        return {
+          conversationId,
+          status: 'error',
+          error: 'No saved tool turn matches this approval',
+        };
+      }
+      let tail = turn;
+      for (;;) {
+        const children = Object.values(thread.data.messages).filter(
+          (message) => message.parentId === tail.id,
+        );
+        if (
+          children.some(
+            (message) =>
+              (message.status === 'active' || message.status === 'superseded') &&
+              message.role === 'assistant' &&
+              message.senderId === participantId &&
+              !message.toolCalls?.length,
+          )
+        ) {
+          return { conversationId, status: 'success' };
+        }
+        const next = children.find(
+          (message) =>
+            message.status === 'active' && (message.internal || message.role === 'assistant'),
+        );
+        if (!next) break;
+        tail = next;
+      }
+      if (!turn.toolResults?.some(({ result }) => result.status === 'pending_approval')) {
+        const approvals = toolContext.pendingApprovalRegistry as
+          PendingApprovalRegistry | undefined;
+        const approvalId = approvals?.findOpenBranchCheckpoint(conversationId, tail.id);
+        if (approvalId) {
+          const pending = approvals?.get(approvalId);
+          return {
+            conversationId,
+            status: 'pending_approval',
+            ...(pending ? { approvalRequests: [pending] } : {}),
+          };
+        }
+      }
+      thread = thread.atBranch(tail.id, tail.id, true);
+    }
+    const lastIncoming = [...thread.activeChain]
       .reverse()
-      .find((m) => m.recipientId === participantId && m.role === 'user');
+      .find(
+        (m) =>
+          m.recipientId === participantId &&
+          m.role === 'user' &&
+          (!approvalIds?.length || !m.internal),
+      );
 
     if (!lastIncoming) {
       return {
@@ -1599,7 +1679,18 @@ export class MessageRouter implements MessageRouterPort {
           error: 'Approval continuation is unavailable',
         };
       }
-      const thread = new ConversationThread(stored, this.store);
+      const savedThread = new ConversationThread(stored, this.store);
+      const thread =
+        checkpoint.branchHead === undefined
+          ? savedThread
+          : savedThread.atApprovalCheckpoint(checkpoint, approvalId);
+      if (!thread) {
+        return {
+          conversationId: checkpoint.conversationId,
+          status: 'error',
+          error: 'Middleware approval checkpoint is stale',
+        };
+      }
       const runtime = this.registry.build(participant.type, participant.id);
       if (!runtime.resumeFromMiddleware) {
         return {
@@ -2157,7 +2248,18 @@ export class MessageRouter implements MessageRouterPort {
         error: 'Approval continuation is unavailable',
       };
     }
-    const thread = new ConversationThread(stored, this.store);
+    const savedThread = new ConversationThread(stored, this.store);
+    const thread =
+      checkpoint.branchHead === undefined
+        ? savedThread
+        : savedThread.atApprovalCheckpoint(checkpoint, approvalId);
+    if (!thread) {
+      return {
+        conversationId: checkpoint.conversationId,
+        status: 'error',
+        error: 'Middleware approval checkpoint is stale',
+      };
+    }
     const continueInbound = async (draft: MessageDraft, actions: MiddlewareActionResult[]) => {
       const sender = this.collective.get(draft.senderId);
       const recipient = this.collective.get(draft.recipientId);
@@ -2240,7 +2342,9 @@ export class MessageRouter implements MessageRouterPort {
     if (checkpoint.phase === 'beforeReceive') {
       return continueInbound(resumed.value as MessageDraft, resumed.actions);
     }
-    const message = checkpoint.message!;
+    const message = checkpoint.branchDetached
+      ? thread.data.messages[checkpoint.persistedMessageId!]
+      : checkpoint.message!;
     if (checkpoint.phase === 'afterSend') {
       const recipient = this.collective.get(message.recipientId);
       if (!recipient) {
@@ -2444,9 +2548,16 @@ export class MessageRouter implements MessageRouterPort {
     conversationId: string,
     participantId: string,
     toolContext: ToolContext,
+    messageId?: string,
   ): Promise<MessageRouterResult> {
     return this.withLock(conversationId, async () => {
-      const thread = await this.getThread(conversationId);
+      const stored = messageId === undefined ? undefined : await this.store.load(conversationId);
+      if (messageId !== undefined && !stored) {
+        return { conversationId, status: 'error', error: 'Conversation not found' };
+      }
+      let thread = stored
+        ? new ConversationThread(stored, this.store)
+        : await this.getThread(conversationId);
       const participant = this.collective.get(participantId);
       if (!participant) {
         return {
@@ -2454,6 +2565,20 @@ export class MessageRouter implements MessageRouterPort {
           status: 'error',
           error: new ParticipantNotFoundError(participantId).message,
         };
+      }
+
+      if (messageId !== undefined) {
+        const target = thread.data.messages[messageId];
+        const head =
+          target?.role === 'assistant' && target.senderId === participantId
+            ? target.parentId
+            : target?.role === 'user' && target.recipientId === participantId
+              ? target.id
+              : undefined;
+        if (target?.status !== 'active' || target.internal || !head) {
+          return { conversationId, status: 'error', error: 'Invalid message to re-run' };
+        }
+        thread = this.createAppendSafeThread(thread).atBranch(head);
       }
 
       const lastIncoming = [...thread.activeChain]
@@ -2611,7 +2736,8 @@ export class MessageRouter implements MessageRouterPort {
     },
   ): Promise<void> {
     await this.withLock(thread.id, async () => undefined);
-    const backgroundThread = this.createAppendSafeThread(thread);
+    const backgroundThread =
+      thread.branchHead === undefined ? this.createAppendSafeThread(thread) : thread;
     const backgroundContext: RuntimeContext = {
       ...runtimeContext,
       conversation: backgroundThread,
@@ -2633,16 +2759,33 @@ export class MessageRouter implements MessageRouterPort {
         completed.result.status === 'pending_approval' &&
         completed.result.approvalRequests?.length
       ) {
-        await this.dispatchApprovalRequests(
-          backgroundThread,
-          opts,
-          completed.result.approvalRequests,
-        );
+        // Keep a middleware approval notice on the visible branch until the
+        // checkpoint resumes at the regenerated branch.
+        const noticeThread =
+          backgroundThread.branchHead !== undefined && completed.result.checkpointId
+            ? backgroundThread.atBranch(
+                backgroundThread.observedHead,
+                backgroundThread.observedHead,
+              )
+            : backgroundThread;
+        // A compaction approval has its own durable continuation and event.
+        // Appending a notice to its parent would invalidate the required head.
+        const approvals = opts.context.pendingApprovalRegistry as
+          PendingApprovalRegistry | undefined;
+        const requests =
+          backgroundThread.branchHead === undefined
+            ? completed.result.approvalRequests
+            : completed.result.approvalRequests.filter(
+                ({ approvalId }) =>
+                  approvals?.getRecord(approvalId)?.continuation?.kind !== 'automation_compaction',
+              );
+        await this.dispatchApprovalRequests(noticeThread, opts, requests);
       }
       if (completed.message) {
         await this.deliverReplyTo(backgroundThread, completed.message, opts, depth);
       }
     } catch (err) {
+      if (backgroundThread.branchHead !== undefined && err instanceof ConflictError) return;
       const msg = err instanceof Error ? err.message : String(err);
       const completed = await this.completeResponseDetailed(
         {

@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach } from 'vitest';
-import { useDock, lookupPanel } from './registry.js';
+import { useDock, lookupPanel, toolCallTabId } from './registry.js';
 
 describe('panel registry', () => {
   it('falls back to ToolDetailPanel for unregistered tools', () => {
@@ -61,6 +61,101 @@ describe('useDock', () => {
     expect(dock.tabs.value).toHaveLength(1);
     expect(dock.activeId.value).toBe('tool-detail:a');
     expect(dock.width.value).toBe(500);
+  });
+
+  it('refreshes results on open or restored call tabs without changing selection', () => {
+    const dock = useDock();
+    dock.setConversation('c1');
+    const pending = { status: 'pending_approval' };
+    dock.open({
+      id: toolCallTabId('m1', 'tc'),
+      kind: 'tool-detail',
+      title: 'A',
+      icon: 'T',
+      payload: { tool: 'a', args: { keep: true }, messageId: 'm1', callId: 'tc', result: pending },
+    });
+    dock.open({ kind: 'tool-detail', title: 'B', icon: 'T', payload: { tool: 'b' } });
+    const completed = {
+      id: 'tc',
+      name: 'a',
+      result: { status: 'success' as const, content: 'ok' },
+    };
+
+    const messages = [{ id: 'm1', toolResults: [completed, { ...completed, id: 'unopened' }] }];
+    dock.refreshToolResults('another-conversation', messages);
+    expect(dock.tabs.value[0].payload['result']).toEqual(pending);
+    dock.refreshToolResults('c1', messages);
+
+    expect(dock.tabs.value).toHaveLength(2);
+    expect(dock.activeId.value).toBe('tool-detail:b');
+    expect(dock.tabs.value[0].payload).toEqual({
+      tool: 'a',
+      args: { keep: true },
+      messageId: 'm1',
+      callId: 'tc',
+      result: completed.result,
+    });
+    dock.setConversation('other');
+    dock.setConversation('c1');
+    expect(dock.tabs.value[0].payload['result']).toEqual(completed.result);
+    const payload = { tool: 'a', callId: 'tc', messageId: 'm1', result: completed.result };
+    dock.open({
+      id: toolCallTabId('m1', 'tc'),
+      kind: 'tool-detail',
+      title: 'A',
+      icon: 'T',
+      payload,
+    });
+    expect(dock.tabs.value).toHaveLength(2);
+    expect(dock.activeId.value).toBe(toolCallTabId('m1', 'tc'));
+  });
+
+  it('keeps results from separate turns distinct even when the provider repeats a call ID', () => {
+    const dock = useDock();
+    dock.setConversation('c1');
+    const legacy = { status: 'success', content: 'saved without a message ID' };
+    dock.open({
+      id: 'call:tc',
+      kind: 'tool-detail',
+      title: 'Legacy',
+      icon: 'T',
+      payload: { tool: 'a', result: legacy },
+    });
+    dock.open({
+      id: 'call:["second","tc"]',
+      kind: 'tool-detail',
+      title: 'Legacy with a composite-looking call ID',
+      icon: 'T',
+      payload: { tool: 'a', result: legacy },
+    });
+    const messages = ['first', 'second'].map((messageId) => {
+      const payload = { tool: 'a', messageId, callId: 'tc', args: { turn: messageId } };
+      dock.open({
+        id: toolCallTabId(messageId, 'tc'),
+        kind: 'tool-detail',
+        title: 'A',
+        icon: 'T',
+        payload,
+      });
+      return {
+        id: messageId,
+        toolResults: [
+          { id: 'tc', name: 'a', result: { status: 'success' as const, content: messageId } },
+        ],
+      };
+    });
+    dock.refreshToolResults('c1', messages);
+
+    expect(dock.tabs.value.map((tab) => tab.payload['result'])).toEqual([
+      legacy,
+      legacy,
+      messages[0].toolResults[0].result,
+      messages[1].toolResults[0].result,
+    ]);
+
+    // One copy of a call ID on the active branch doesn't identify a legacy tab.
+    dock.refreshToolResults('c1', messages.slice(1));
+    expect(dock.tabs.value[0].payload['result']).toEqual(legacy);
   });
 
   it('falls back to the first tab when the persisted activeId is stale', () => {

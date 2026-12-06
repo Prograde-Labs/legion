@@ -12,7 +12,7 @@ enableAutoUnmount(afterEach);
 const wsMocks = vi.hoisted(() => ({
   connectionId: null as { value: string | null } | null,
   streamChunkHandler: null as
-    ((chunk: { type: string; data?: Record<string, unknown> }) => void) | null,
+    ((chunk: { type: string; data?: Record<string, unknown>; error?: string }) => void) | null,
 }));
 
 // AppShell's global watch_activity stream reads getConnectionId and registers a
@@ -28,7 +28,7 @@ vi.mock('../composables/useWebSocket.js', async () => {
       onMessage: () => () => undefined,
       onStreamChunk: (
         _streamId: string,
-        handler: (chunk: { type: string; data?: Record<string, unknown> }) => void,
+        handler: (chunk: { type: string; data?: Record<string, unknown>; error?: string }) => void,
       ) => {
         wsMocks.streamChunkHandler = handler;
         return () => undefined;
@@ -193,6 +193,20 @@ describe('AppShell', () => {
 
     expect(refreshCalls()).toBeGreaterThan(before);
     expect(wrapper.findComponent({ name: 'NavBadge' }).props('count')).toBe(1);
+  });
+
+  it('does not start polling approvals when logout disconnects the activity stream', async () => {
+    await seedAuth();
+    await mountShellAt('/');
+    await flushPromises();
+    expect(wsMocks.streamChunkHandler).not.toBeNull();
+    executeFetch!.mockClear();
+
+    wsMocks.streamChunkHandler?.({ type: 'stream:error', error: 'WebSocket disconnected' });
+    useAuth().logout();
+    await flushPromises();
+
+    expect(executeFetch).not.toHaveBeenCalled();
   });
 
   it('falls back to polling approvals when watch_activity is hidden', async () => {

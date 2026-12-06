@@ -869,18 +869,28 @@ export const pruneMessageTool: Tool = {
 
 export const generateTool: Tool = {
   name: 'generate',
-  description: 'Trigger an agent response from the current active conversation branch.',
+  description: 'Trigger an agent response from the active branch or re-run a selected message.',
   parameters: {
     type: 'object',
-    properties: { conversationId: { type: 'string' }, agentId: { type: 'string' } },
+    properties: {
+      conversationId: { type: 'string' },
+      agentId: { type: 'string' },
+      messageId: {
+        type: 'string',
+        description: 'Optional user prompt to answer again or assistant reply to regenerate.',
+      },
+    },
     required: ['conversationId', 'agentId'],
   } as JSONSchema,
   async execute(args, context): Promise<ToolResult> {
-    const input = args as { conversationId?: unknown; agentId?: unknown };
+    const input = args as { conversationId?: unknown; agentId?: unknown; messageId?: unknown };
     if (typeof input.conversationId !== 'string' || typeof input.agentId !== 'string') {
       return { status: 'error', error: 'conversationId and agentId must be strings' };
     }
-    const { conversationId, agentId } = input;
+    const { conversationId, agentId, messageId } = input;
+    if (messageId !== undefined && (typeof messageId !== 'string' || !messageId)) {
+      return { status: 'error', error: 'messageId must be a non-empty string' };
+    }
     if (!context.messageRouter) {
       return { status: 'error', error: 'messageRouter unavailable in context' };
     }
@@ -890,7 +900,12 @@ export const generateTool: Tool = {
       if (participant.type !== 'agent') {
         return { status: 'error', error: `Participant ${agentId} is not an agent` };
       }
-      const result = await context.messageRouter.generate(conversationId, agentId, context);
+      const result = await context.messageRouter.generate(
+        conversationId,
+        agentId,
+        context,
+        messageId,
+      );
       if (result.status === 'error') {
         return { status: 'error', error: result.error ?? 'Generate failed' };
       }

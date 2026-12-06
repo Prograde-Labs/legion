@@ -86,7 +86,7 @@ describe('DockPanel', () => {
     expect(wrapper.find('[data-test="fake-panel"]').exists()).toBe(true);
   });
 
-  it('narrow viewport: dock container carries the fixed overlay classes', () => {
+  it('opens a modal on narrow screens and asks to close on Escape', async () => {
     const dock = useDock();
     dock.setConversation('c1');
     dock.open({
@@ -95,17 +95,22 @@ describe('DockPanel', () => {
       icon: '🔧',
       payload: { tool: 'mystery_tool' },
     });
-    const wrapper = mount(DockPanel);
-    const root = wrapper.find('[data-test="dock-root"]');
-    expect(root.classes().some((c) => c.startsWith('max-md:fixed'))).toBe(true);
+    const wrapper = mount(DockPanel, { attachTo: document.body, props: { overlay: true } });
+    const root = wrapper.get('dialog');
+    expect(root.attributes('aria-modal')).toBe('true');
+    expect(root.element.open).toBe(true);
+    await root.trigger('cancel');
+    expect(wrapper.emitted('close')).toHaveLength(1);
+    wrapper.unmount();
   });
 
-  it('uses a full-viewport width on narrow screens', () => {
+  it('shows a resizable complementary pane on wide screens', () => {
     const dock = useDock();
     dock.setConversation('c1');
     dock.open({ kind: 'tool-detail', title: 'A', icon: 'T', payload: { tool: 'a' } });
     const wrapper = mount(DockPanel);
-    expect(wrapper.find('[data-test="dock-root"]').classes()).toContain('max-md:!w-full');
+    expect(wrapper.get('[data-test="dock-root"]').attributes('role')).toBe('complementary');
+    expect(wrapper.find('[role="separator"]').exists()).toBe(true);
   });
 
   // Task 13: the chip payload carries { tool, args, result } — the NEW

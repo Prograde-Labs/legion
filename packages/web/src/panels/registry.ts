@@ -1,5 +1,6 @@
 import { ref, watch } from 'vue';
 import type { Component, Ref } from 'vue';
+import type { MessageData, ToolResult } from '@legion-collective/types';
 import ToolDetailPanel from './ToolDetailPanel.vue';
 import CommunicatePanel from './CommunicatePanel.vue';
 
@@ -34,6 +35,10 @@ export function registerPanel(toolName: string, entry: PanelEntry): void {
 
 export function lookupPanel(toolName: string): PanelEntry {
   return panels.get(toolName) ?? fallbackPanel;
+}
+
+export function toolCallTabId(messageId: string, callId: string): string {
+  return `turn-call:${JSON.stringify([messageId, callId])}`;
 }
 
 registerPanel('communicate', {
@@ -107,12 +112,32 @@ export function useDock() {
       `${tab.kind}:${String(tab.payload['tool'] ?? tab.payload['conversationId'] ?? 'tab')}`;
     const existing = tabs.value.find((t) => t.id === id);
     if (existing) {
-      activeId.value = id;
+      existing.payload = tab.payload;
+      activeId.value = existing.id;
     } else {
       tabs.value = [...tabs.value, { ...tab, id }];
       activeId.value = id;
     }
     isOpen.value = true;
+  }
+
+  function refreshToolResults(
+    id: string,
+    messages: Pick<MessageData, 'id' | 'toolResults'>[],
+  ): void {
+    if (conversationId.value !== id || tabs.value.length === 0) return;
+    const byTabId = new Map<string, ToolResult>();
+    for (const message of messages) {
+      for (const { id: callId, result } of message.toolResults ?? []) {
+        byTabId.set(toolCallTabId(message.id, callId), result);
+      }
+    }
+    if (!byTabId.size) return;
+    // Legacy tabs lack message IDs, so keep their snapshots instead of guessing a branch.
+    tabs.value = tabs.value.map((tab) => {
+      const result = byTabId.get(tab.id);
+      return result ? { ...tab, payload: { ...tab.payload, result } } : tab;
+    });
   }
 
   function close(id: string): void {
@@ -146,6 +171,7 @@ export function useDock() {
     reorder,
     width,
     setConversation,
+    refreshToolResults,
     __resetForTests(): void {
       tabs.value = [];
       activeId.value = null;

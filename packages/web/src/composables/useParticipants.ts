@@ -4,7 +4,7 @@ import type { BaseParticipant } from '@legion-collective/types';
 
 const participants = ref<BaseParticipant[]>([]);
 const loading = ref(false);
-/** Bumped on reset so an in-flight load cannot repopulate the store after logout. */
+/** Only the latest load may update the roster; reset also invalidates pending loads. */
 let generation = 0;
 
 export interface ParticipantFilters {
@@ -14,7 +14,7 @@ export interface ParticipantFilters {
 
 export function useParticipants() {
   async function load(filters: ParticipantFilters = {}): Promise<void> {
-    const requestGeneration = generation;
+    const requestGeneration = ++generation;
     loading.value = true;
     try {
       const { execute } = useLegionApi();
@@ -22,7 +22,7 @@ export function useParticipants() {
       if (filters.status !== undefined) args.status = filters.status;
       if (filters.groups !== undefined && filters.groups.length > 0) args.groups = filters.groups;
       const result = await execute<BaseParticipant[]>('list_participants', args);
-      if (requestGeneration !== generation) return; // reset while in flight — stale identity
+      if (requestGeneration !== generation) return;
       participants.value = result;
     } finally {
       if (requestGeneration === generation) loading.value = false;

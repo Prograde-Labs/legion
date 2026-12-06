@@ -210,11 +210,20 @@ describe('Composer', () => {
     expect(wrapper.find('[data-test="branch-indicator"]').text()).toContain('branch-x');
   });
 
-  it('always renders the send button', () => {
+  it('keeps Send and Stop in one action slot', async () => {
     const wrapper = mount(Composer, {
       props: { conversationId: 'c1', recipientId: 'agent-a' },
     });
-    expect(wrapper.find('[data-test="composer-send"]').exists()).toBe(true);
+    const send = wrapper.get('[data-test="composer-send"]').element;
+    await wrapper.setProps({ streaming: true, canStop: false });
+    expect(wrapper.find('[data-test="composer-send"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="composer-stop"]').element).toBe(send);
+    expect(wrapper.get('[data-test="composer-stop"]').text()).toBe('Sending…');
+    await wrapper.setProps({ canStop: true });
+    await wrapper.get('[data-test="composer-stop"]').trigger('click');
+    expect(wrapper.emitted('stop')).toHaveLength(1);
+    await wrapper.setProps({ stopping: true });
+    expect(wrapper.get('[data-test="composer-stop"]').text()).toBe('Stopping…');
   });
 
   it('sends on Enter with fine pointer', async () => {
@@ -226,6 +235,22 @@ describe('Composer', () => {
     await area.setValue('hi');
     await area.trigger('keydown', { key: 'Enter' });
     expect(wrapper.emitted('streamSend')).toBeTruthy();
+  });
+
+  it('leaves Enter to the input method while composing', async () => {
+    stubCoarsePointer(false);
+    const wrapper = mount(Composer, { props: { conversationId: 'c1', recipientId: 'agent-a' } });
+    const input = wrapper.get('textarea');
+    await input.setValue('変換');
+    const event = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    input.element.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(wrapper.emitted('streamSend')).toBeUndefined();
   });
 
   it('inserts newline on Enter with coarse pointer', async () => {

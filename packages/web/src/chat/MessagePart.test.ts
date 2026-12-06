@@ -26,12 +26,12 @@ describe('MessagePart', () => {
     expect(w.find('[data-test="bubble"]').classes()).toContain('bg-bubble-user');
   });
 
-  it('renders assistant messages left-aligned in an assistant bubble', () => {
+  it('renders assistant messages left-aligned without the user bubble', () => {
     const w = mount(MessagePart, {
       props: { message: mkMsg({ role: 'assistant', content: 'hello' }) },
     });
     expect(w.find('[data-test="msg"]').classes()).toContain('items-start');
-    expect(w.find('[data-test="bubble"]').classes()).toContain('bg-bubble-assistant');
+    expect(w.find('[data-test="bubble"]').classes()).not.toContain('bg-bubble-user');
   });
 
   it('renders summary messages as CompactionNotice', () => {

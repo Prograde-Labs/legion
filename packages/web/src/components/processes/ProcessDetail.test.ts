@@ -19,6 +19,7 @@ vi.mock('../../composables/useToolStream.js', () => ({
   useToolStream: () => ({
     start: vi.fn(async () => {}),
     cancel: vi.fn(async () => {}),
+    detach: vi.fn(),
     chunks: { value: [] },
     done: { value: false },
     error: { value: null },
@@ -80,7 +81,7 @@ describe('ProcessDetail action errors', () => {
     const wrapper = mount(ProcessDetail, { props: { processId: 'proc-1' } });
     await vi.waitFor(() => expect(wrapper.find('[data-test="process-send"]').exists()).toBe(true));
     await wrapper.find('input[placeholder="stdin…"]').setValue('hello');
-    await wrapper.find('[data-test="process-send"]').trigger('click');
+    await wrapper.get('form').trigger('submit');
     await vi.waitFor(() =>
       expect(wrapper.find('[data-test="process-error"]').text()).toContain('send failed'),
     );
@@ -99,6 +100,8 @@ describe('ProcessDetail action errors', () => {
       expect(wrapper.find('[data-test="process-delete"]').exists()).toBe(true),
     );
     await wrapper.find('[data-test="process-delete"]').trigger('click');
+    expect(mocks.execute).not.toHaveBeenCalledWith('delete_process', { id: 'proc-1' });
+    await wrapper.get('[data-test="process-confirm-delete"]').trigger('click');
     await vi.waitFor(() =>
       expect(wrapper.find('[data-test="process-error"]').text()).toContain('delete failed'),
     );

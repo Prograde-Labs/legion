@@ -149,7 +149,7 @@ describe('AgentEditor', () => {
     expect(rows[1].text()).toContain('require approval');
   });
 
-  it('renders model ids from list_models and saves the selected id', async () => {
+  it('keeps an unlisted model visible and saves the ID chosen by catalog search', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
@@ -157,7 +157,7 @@ describe('AgentEditor', () => {
         if (body.tool === 'get_participant')
           return toolResponse('get_participant', {
             ...AGENT,
-            model: { model: 'DeepSeek-V4.1-Flash-1017' },
+            model: { model: 'legacy-model' },
           });
         if (body.tool === 'list_tools')
           return toolResponse('list_tools', { tools: ['communicate'], callerPolicy: {} });
@@ -176,12 +176,13 @@ describe('AgentEditor', () => {
     );
     const wrapper = mount(AgentEditor, { props: { participantId: 'agent-a' } });
     await vi.waitFor(() =>
-      expect((wrapper.find('[data-test="agent-model"]').element as HTMLSelectElement).value).toBe(
-        'DeepSeek-V4.1-Flash-1017',
-      ),
+      expect(wrapper.get('[data-test="agent-model"]').attributes('role')).toBe('combobox'),
     );
-    const options = wrapper.findAll('[data-test="agent-model"] option');
-    expect(options.map((o) => o.attributes('value'))).toContain('DeepSeek-V4.1-Flash-1017');
+    const picker = wrapper.get<HTMLInputElement>('[data-test="agent-model"]');
+    expect(picker.element.value).toBe('legacy-model');
+    await picker.setValue('local deepseek-v4');
+    expect(wrapper.get('[role="option"]').text()).toContain('DeepSeek-V4.1-Flash-1017');
+    await wrapper.get('[role="option"]').trigger('click');
     await wrapper.find('[data-test="agent-save"]').trigger('click');
     await flushPromises();
     const saveCall = (vi.mocked(fetch).mock.calls as Array<[string, RequestInit]>).find(
@@ -215,11 +216,10 @@ describe('AgentEditor', () => {
     // New agents previously returned before the convenience fetches, leaving a
     // free-text model field and no middleware picker.
     await vi.waitFor(() =>
-      expect(wrapper.find('[data-test="agent-model"]').element.tagName).toBe('SELECT'),
+      expect(wrapper.get('[data-test="agent-model"]').attributes('role')).toBe('combobox'),
     );
-    expect(
-      wrapper.findAll('[data-test="agent-model"] option').map((o) => o.attributes('value')),
-    ).toContain('gpt-4o');
+    await wrapper.get('[data-test="agent-model"]').trigger('focus');
+    expect(wrapper.get('[role="option"]').text()).toContain('gpt-4o');
     expect(calls).toContain('list_middleware');
     expect(calls).toContain('list_skills');
     // Credential keys remain gated to an existing participant.
@@ -245,10 +245,12 @@ describe('AgentEditor', () => {
     );
     const wrapper = mount(AgentEditor, { props: { participantId: 'new' } });
     await vi.waitFor(() =>
-      expect(wrapper.find('[data-test="agent-model"]').element.tagName).toBe('SELECT'),
+      expect(wrapper.get('[data-test="agent-model"]').attributes('role')).toBe('combobox'),
     );
     expect(wrapper.find('[data-test="agent-save"]').exists()).toBe(false);
     await wrapper.find('[data-test="agent-model"]').setValue('gpt-4o');
+    expect(wrapper.find('[data-test="agent-save"]').exists()).toBe(false);
+    await wrapper.get('[role="option"]').trigger('click');
     await vi.waitFor(() => expect(wrapper.find('[data-test="agent-save"]').exists()).toBe(true));
   });
 
@@ -361,12 +363,8 @@ describe('AgentEditor', () => {
     const wrapper = mount(AgentEditor, { props: { participantId: 'agent-a' } });
     await flushPromises();
 
-    expect((wrapper.find('[data-test="groups-input"]').element as HTMLInputElement).value).toBe(
-      'eng',
-    );
-    expect(
-      (wrapper.find('[data-test="contact-groups-input"]').element as HTMLInputElement).value,
-    ).toBe('ops');
+    expect(wrapper.get('ul[aria-label="Group membership"]').text()).toContain('eng');
+    expect(wrapper.get('ul[aria-label="Outbound groups"]').text()).toContain('ops');
 
     await wrapper.find('[data-test="agent-save"]').trigger('click');
     await flushPromises();
@@ -515,7 +513,7 @@ describe('AgentEditor', () => {
     const wrapper = mount(AgentEditor, { props: { participantId: 'agent-a' } });
     await vi.waitFor(() =>
       expect((wrapper.find('[data-test="agent-model"]').element as HTMLInputElement).value).toBe(
-        'gpt-4o',
+        'GPT-4o',
       ),
     );
     const note = wrapper.find('[data-test="middleware-readonly"]');
@@ -721,13 +719,10 @@ describe('AgentEditor', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     const wrapper = mount(AgentEditor, { props: { participantId: 'agent-a' } });
-    await vi.waitFor(() =>
-      expect(wrapper.find('[data-test="tool-file_read"]').exists()).toBe(true),
-    );
-    expect(
-      (wrapper.find('[data-test="tool-communicate"]').element as HTMLInputElement).checked,
-    ).toBe(true);
-    await wrapper.find('[data-test="tool-file_read"]').setValue(true);
+    await flushPromises();
+    expect(wrapper.get('ul[aria-label="Approvable tools"]').text()).toContain('communicate');
+    await wrapper.get('input[aria-label="Approvable tools"]').setValue('file_read');
+    await wrapper.get('[role="option"]').trigger('click');
     await wrapper.find('[data-test="authority-save"]').trigger('click');
     await vi.waitFor(() => {
       const call = fetchMock.mock.calls.find(

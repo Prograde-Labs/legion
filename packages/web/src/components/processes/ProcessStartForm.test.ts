@@ -60,9 +60,12 @@ describe('ProcessStartForm', () => {
 
     const w = mount(ProcessStartForm);
     await w.find('input[placeholder*="command"]').setValue('npm');
-    await w.find('input[placeholder*="args"]').setValue('run dev');
+    for (const value of ['run', 'dev']) {
+      await w.get('[data-test="process-add-argument"]').trigger('click');
+      await w.findAll('[data-test="process-argument"]').at(-1)!.setValue(value);
+    }
     await nextTick();
-    await w.find('button[type="submit"]').trigger('click');
+    await w.get('form').trigger('submit');
     await new Promise((r) => setTimeout(r, 0));
 
     expect(executeMock).toHaveBeenCalledWith(
@@ -94,7 +97,7 @@ describe('ProcessStartForm', () => {
     const w = mount(ProcessStartForm);
     await w.find('input[placeholder*="command"]').setValue('echo');
     await nextTick();
-    await w.find('button[type="submit"]').trigger('click');
+    await w.get('form').trigger('submit');
     await new Promise((r) => setTimeout(r, 0));
 
     expect(w.emitted('started')).toBeTruthy();
@@ -108,7 +111,7 @@ describe('ProcessStartForm', () => {
     const w = mount(ProcessStartForm);
     await w.find('input[placeholder*="command"]').setValue('does-not-exist');
     await nextTick();
-    await w.find('button[type="submit"]').trigger('click');
+    await w.get('form').trigger('submit');
     await new Promise((r) => setTimeout(r, 0));
     await nextTick();
 
@@ -126,7 +129,7 @@ describe('ProcessStartForm', () => {
     expect(w.find('[data-test="start-denied"]').exists()).toBe(true);
   });
 
-  it('splits args string on spaces', async () => {
+  it('keeps spaces and empty arguments exactly as entered', async () => {
     const { default: ProcessStartForm } = await import('./ProcessStartForm.vue');
     executeMock.mockResolvedValue({
       id: 'proc-x',
@@ -145,15 +148,17 @@ describe('ProcessStartForm', () => {
 
     const w = mount(ProcessStartForm);
     await w.find('input[placeholder*="command"]').setValue('npm');
-    await w.find('input[placeholder*="args"]').setValue('run  build'); // extra space
-    await nextTick();
-    await w.find('button[type="submit"]').trigger('click');
+    for (const value of ['name with  spaces', '', ' literal ']) {
+      await w.get('[data-test="process-add-argument"]').trigger('click');
+      await w.findAll('[data-test="process-argument"]').at(-1)!.setValue(value);
+    }
+    await w.get('form').trigger('submit');
     await new Promise((r) => setTimeout(r, 0));
 
     expect(executeMock).toHaveBeenCalledWith(
       'start_process',
       expect.objectContaining({
-        args: ['run', 'build'], // extra space stripped
+        args: ['name with  spaces', '', ' literal '],
       }),
     );
   });

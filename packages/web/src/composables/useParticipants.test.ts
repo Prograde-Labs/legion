@@ -99,4 +99,25 @@ describe('useParticipants', () => {
     const body = JSON.parse(String((fetchMock.mock.calls[0] as [string, RequestInit])[1].body));
     expect(body.args).toEqual({ status: 'all', groups: ['eng'] });
   });
+
+  it('keeps the latest filter results when an earlier request finishes last', async () => {
+    let resolveFirstResponse!: (response: Response) => void;
+    const firstResponse = new Promise<Response>((resolve) => {
+      resolveFirstResponse = resolve;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockReturnValueOnce(firstResponse)
+        .mockResolvedValueOnce(Response.json({ result: { status: 'success', data: [] } })),
+    );
+    const store = useParticipants();
+    const firstLoad = store.load({ groups: ['eng'] });
+    await store.load({ groups: ['engineering'] });
+    resolveFirstResponse(Response.json({ result: { status: 'success', data: PARTICIPANTS } }));
+    await firstLoad;
+    expect(store.participants.value).toEqual([]);
+    expect(store.loading.value).toBe(false);
+  });
 });

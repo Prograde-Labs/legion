@@ -1,7 +1,26 @@
 import MarkdownIt from 'markdown-it';
-import { fromHighlighter } from '@shikijs/markdown-it';
+import { fromHighlighter } from '@shikijs/markdown-it/core';
 import DOMPurify from 'dompurify';
-import { createHighlighter, createJavaScriptRegexEngine } from 'shiki';
+import { createBundledHighlighter } from 'shiki/core';
+import { createJavaScriptRegexEngine } from 'shiki/engine/javascript';
+
+const languages = {
+  bash: () => import('@shikijs/langs/shellscript'),
+  css: () => import('@shikijs/langs/css'),
+  html: () => import('@shikijs/langs/html'),
+  javascript: () => import('@shikijs/langs/javascript'),
+  json: () => import('@shikijs/langs/json'),
+  markdown: () => import('@shikijs/langs/markdown'),
+  python: () => import('@shikijs/langs/python'),
+  sql: () => import('@shikijs/langs/sql'),
+  typescript: () => import('@shikijs/langs/typescript'),
+  yaml: () => import('@shikijs/langs/yaml'),
+};
+const createHighlighter = createBundledHighlighter({
+  langs: languages,
+  themes: { 'github-dark': () => import('@shikijs/themes/github-dark') },
+  engine: createJavaScriptRegexEngine,
+});
 
 let _md: MarkdownIt | null = null;
 let _initPromise: Promise<void> | null = null;
@@ -13,20 +32,7 @@ export function ensureReady(): Promise<void> {
     try {
       const highlighter = await createHighlighter({
         themes: ['github-dark'],
-        langs: [
-          'typescript',
-          'javascript',
-          'python',
-          'bash',
-          'shell',
-          'json',
-          'yaml',
-          'html',
-          'css',
-          'markdown',
-          'sql',
-        ],
-        engine: createJavaScriptRegexEngine(),
+        langs: Object.keys(languages) as (keyof typeof languages)[],
       });
       const loadedLanguages = new Set(highlighter.getLoadedLanguages());
 

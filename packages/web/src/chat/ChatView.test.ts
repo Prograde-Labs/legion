@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../composables/useWebSocket.js', () => ({
   useWebSocket: () => ({
+    ignoreStream: vi.fn(),
     getConnectionId: () => mocks.connectionId,
     onMessage: vi.fn((_handler: (msg: unknown) => void) => () => undefined),
     onStreamChunk: vi.fn(
@@ -46,6 +47,7 @@ vi.mock('../composables/useToolStream.js', async (importOriginal) => {
       return {
         start: vi.fn(async () => {}),
         cancel: vi.fn(async () => {}),
+        detach: vi.fn(),
         chunks: ref([]),
         done: ref(false),
         error: ref<string | null>(null),
@@ -77,7 +79,7 @@ const AGENTS: BaseParticipant[] = [
 // minimal success bodies so the replaced route mounts cleanly. list_participants
 // serves the draft-flow mount-time load. The streaming shape (streamId) is
 // served when the request carries X-Stream-Connection — Thread.send posts it.
-function stubExecute(conversationId: string): ReturnType<typeof vi.fn> {
+function stubExecute(conversationId: string) {
   return vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
     const headers = (init?.headers ?? {}) as Record<string, string>;
     if (headers['X-Stream-Connection']) {
@@ -156,6 +158,36 @@ describe('ChatView draft flow', () => {
     expect(wrapper.find('[data-test="composer"]').exists()).toBe(true);
   });
 
+  it('keeps chat within the space above the on-screen keyboard', async () => {
+    vi.stubGlobal('fetch', stubExecute('conv-1'));
+    const viewport = Object.assign(new EventTarget(), {
+      height: window.innerHeight,
+      offsetTop: 0,
+      scale: 1,
+    });
+    vi.stubGlobal('visualViewport', viewport);
+    const router = makeRouter();
+    await router.push('/chat');
+    const wrapper = mount(ChatView, { global: { plugins: [router] } });
+    const frame = wrapper.element as HTMLElement;
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 48, 390, 800));
+
+    viewport.height = 360;
+    viewport.dispatchEvent(new Event('resize'));
+    await flushPromises();
+    expect(frame.style.maxHeight).toBe('312px');
+    await wrapper.get('[data-test="drawer-toggle"]').trigger('click');
+    expect((wrapper.get('#chat-conversations').element as HTMLElement).style.maxHeight).toBe(
+      '360px',
+    );
+
+    viewport.height = window.innerHeight;
+    viewport.dispatchEvent(new Event('resize'));
+    await flushPromises();
+    expect(frame.style.maxHeight).toBe('');
+    wrapper.unmount();
+  });
+
   it('routes to /chat/:id after the first send', async () => {
     const fetchMock = stubExecute('new-conv');
     vi.stubGlobal('fetch', fetchMock);
@@ -168,7 +200,7 @@ describe('ChatView draft flow', () => {
     const pickerInput = wrapper.find('[data-test="recipient-picker"] input');
     await pickerInput.trigger('focus'); // opens the option list
     await pickerInput.setValue('agent');
-    await wrapper.findAll('[data-test="recipient-picker"] [data-option]')[0].trigger('mousedown');
+    await wrapper.findAll('[data-test="recipient-picker"] [data-option]')[0].trigger('click');
     await wrapper.find('[data-test="composer"] textarea').setValue('hello');
     await wrapper
       .find('[data-test="composer"] textarea')
@@ -189,6 +221,7 @@ describe('ChatView draft flow', () => {
       tool: 'communicate',
       args: { to: 'agent-a', message: 'hello', detail: 'full' },
     });
+    await wrapper.get('textarea').setValue('follow-up while streaming');
     mocks.streamChunkHandler?.({
       type: 'stream:done',
       result: { status: 'success', data: { conversationId: 'new-conv' } },
@@ -197,6 +230,104 @@ describe('ChatView draft flow', () => {
     await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/chat/new-conv'));
     // The draft conversation id becomes the active one.
     expect(useConversations().activeId.value).toBe('new-conv');
+    expect(wrapper.get('textarea').element.value).toBe('follow-up while streaming');
+  });
+
+  it('keeps drafts with their own conversations while switching routes', async () => {
+    vi.stubGlobal('fetch', stubExecute('conv-1'));
+    const router = makeRouter();
+    await router.push('/chat/conv-1');
+    const wrapper = mount(ChatView, { global: { plugins: [router] } });
+    const input = wrapper.get('textarea');
+    await input.setValue('draft for the first conversation');
+    await router.push('/chat/conv-2');
+    expect(input.element.value).toBe('');
+    await input.setValue('draft for the second conversation');
+    await router.push('/chat/conv-1');
+    expect(input.element.value).toBe('draft for the first conversation');
+    wrapper.unmount();
+  });
+
+  it.each([
+    { status: 'success', target: 'other-thread', destinationDraft: '' },
+    { status: 'error', target: 'other-thread', destinationDraft: '' },
+    {
+      status: 'success',
+      target: 'new-conv',
+      destinationDraft: 'Another draft in the created thread',
+    },
+  ])(
+    'moves the follow-up when the first send ends with $status while viewing $target',
+    async ({ status, target, destinationDraft }) => {
+      vi.stubGlobal('fetch', stubExecute('new-conv'));
+      const router = makeRouter();
+      await router.push('/chat');
+      const wrapper = mount(ChatView, { global: { plugins: [router] } });
+      await flushPromises();
+      const picker = wrapper.get('[data-test="recipient-picker"] input');
+      await picker.trigger('focus');
+      await picker.setValue('agent');
+      await wrapper.findAll('[data-test="recipient-picker"] [data-option]')[0].trigger('click');
+      const input = wrapper.get('textarea');
+      await input.setValue('First message');
+      await input.trigger('keydown', { key: 'Enter' });
+      await flushPromises();
+      await input.setValue('Follow-up to new thread');
+      await router.push(`/chat/${target}`);
+      if (destinationDraft) await input.setValue(destinationDraft);
+      mocks.streamChunkHandler?.({
+        type: 'stream:done',
+        result: { status, error: 'deadline exceeded', data: { conversationId: 'new-conv' } },
+      });
+      await flushPromises();
+      expect(router.currentRoute.value.path).toBe(`/chat/${target}`);
+      expect(wrapper.find('[data-test="send-recovery"]').exists()).toBe(false);
+      await router.push('/chat/new-conv');
+      expect(input.element.value).toBe(
+        ['Follow-up to new thread', destinationDraft].filter(Boolean).join('\n\n'),
+      );
+      expect(wrapper.find('[data-test="send-recovery"]').exists()).toBe(status === 'error');
+      await router.push('/chat');
+      expect(input.element.value).toBe('');
+      wrapper.unmount();
+    },
+  );
+
+  it('keeps failed text with its original conversation and requires a delivery check', async () => {
+    const execute = stubExecute('conv-1');
+    let fail!: (response: Response) => void;
+    const response = new Promise<Response>((resolve) => (fail = resolve));
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      const tool = JSON.parse(String(init?.body ?? '{}')).tool;
+      return tool === 'communicate' ? response : execute(url, init);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const router = makeRouter();
+    await router.push('/chat/conv-1');
+    const wrapper = mount(ChatView, { global: { plugins: [router] } });
+    await flushPromises();
+    const input = wrapper.get('textarea');
+    await input.setValue('  send this once  ');
+    await input.trigger('keydown', { key: 'Enter' });
+    await router.push('/chat/conv-2');
+    await input.setValue('other conversation draft');
+    fail(new Response(null, { status: 503 }));
+    await flushPromises();
+    expect(input.element.value).toBe('other conversation draft');
+    expect(wrapper.find('[data-test="send-recovery"]').exists()).toBe(false);
+
+    await router.push('/chat/conv-1');
+    expect(input.element.value).toBe('  send this once  ');
+    expect(wrapper.get('button[data-test="composer-send"]').attributes('disabled')).toBeDefined();
+    await wrapper.get('[data-test="check-delivery"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('button[data-test="composer-send"]').attributes('disabled')).toBeUndefined();
+    expect(
+      fetchMock.mock.calls.filter(
+        ([, init]) => JSON.parse(String(init?.body)).tool === 'communicate',
+      ),
+    ).toHaveLength(1);
+    wrapper.unmount();
   });
 
   it('streams the first send of a draft conversation (root-cause regression)', async () => {
@@ -210,7 +341,7 @@ describe('ChatView draft flow', () => {
     const pickerInput = wrapper.find('[data-test="recipient-picker"] input');
     await pickerInput.trigger('focus'); // opens the option list
     await pickerInput.setValue('agent');
-    await wrapper.findAll('[data-test="recipient-picker"] [data-option]')[0].trigger('mousedown');
+    await wrapper.findAll('[data-test="recipient-picker"] [data-option]')[0].trigger('click');
     await wrapper.find('[data-test="composer"] textarea').setValue('hello');
     await wrapper
       .find('[data-test="composer"] textarea')
@@ -300,6 +431,37 @@ describe('ChatView draft flow', () => {
     await wrapper.find('[data-test="new-conv"]').trigger('click');
     await flushPromises();
     expect(wrapper.find('[data-test="drawer-backdrop"]').exists()).toBe(false);
+  });
+
+  it('opens the conversation list without invoking the keyboard and returns focus on Escape', async () => {
+    vi.stubGlobal('fetch', stubExecute('conv-1'));
+    const router = makeRouter();
+    await router.push('/chat');
+    const wrapper = mount(ChatView, { attachTo: document.body, global: { plugins: [router] } });
+    const toggle = wrapper.get('[data-test="drawer-toggle"]');
+    await toggle.trigger('click');
+    const heading = wrapper.get('#chat-conversations-heading');
+    expect(document.activeElement).toBe(heading.element);
+    await heading.trigger('keydown.escape');
+    expect(document.activeElement).toBe(toggle.element);
+    expect(toggle.attributes('aria-expanded')).toBe('false');
+    wrapper.unmount();
+  });
+
+  it('returns focus to Details after closing the narrow dock', async () => {
+    vi.stubGlobal('fetch', stubExecute('conv-1'));
+    const router = makeRouter();
+    await router.push('/chat');
+    const wrapper = mount(ChatView, { attachTo: document.body, global: { plugins: [router] } });
+    const toggle = wrapper.get('[data-test="dock-toggle"]');
+    await toggle.trigger('click');
+    const close = wrapper.get('[aria-label="Close chat details"]');
+    expect(document.activeElement).toBe(close.element);
+    await close.trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-test="dock-root"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(toggle.element);
+    wrapper.unmount();
   });
 
   it('closes the mobile drawer when the route returns to the draft', async () => {

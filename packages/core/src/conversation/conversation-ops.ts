@@ -62,12 +62,15 @@ export function appendMessage(
   };
 }
 
-export function getActiveChain(conversation: ConversationData): MessageData[] {
+export function getActiveChain(
+  conversation: ConversationData,
+  includeSuperseded = false,
+): MessageData[] {
   const chain: MessageData[] = [];
   if (!conversation.activeBranchHead) return chain;
   let current: MessageData | undefined = conversation.messages[conversation.activeBranchHead];
   while (current) {
-    if (current.status !== 'active') {
+    if (current.status !== 'active' && !(includeSuperseded && current.status === 'superseded')) {
       // A non-active node in the line of ancestry invalidates this path.
       return [];
     }
@@ -75,6 +78,20 @@ export function getActiveChain(conversation: ConversationData): MessageData[] {
     current = current.parentId ? conversation.messages[current.parentId] : undefined;
   }
   return chain;
+}
+
+export function findPendingToolTurn(
+  chain: MessageData[],
+  participantId: string,
+): MessageData | undefined {
+  return [...chain]
+    .reverse()
+    .find(
+      (message) =>
+        message.role === 'assistant' &&
+        message.senderId === participantId &&
+        message.toolResults?.some(({ result }) => result.status === 'pending_approval'),
+    );
 }
 
 function requireMessage(conversation: ConversationData, messageId: string): MessageData {

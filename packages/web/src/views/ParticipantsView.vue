@@ -3,13 +3,14 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useParticipants } from '../composables/useParticipants.js';
 import { useToolAccess } from '../composables/useToolAccess.js';
 import { useNarrowViewport } from '../composables/useNarrowViewport.js';
+import { friendlyToolError } from '../composables/friendlyToolError.js';
 import { useParticipantSelection } from './useParticipantSelection.js';
 import ParticipantsList from './ParticipantsList.vue';
 import TopologyMap from './TopologyMap.vue';
 import AgentEditor from './AgentEditor.vue';
 import UserEditor from './UserEditor.vue';
 
-const { byId, load, loading, participants } = useParticipants();
+const { byId, load, loading } = useParticipants();
 const { selectedId, select } = useParticipantSelection();
 const { isNarrow } = useNarrowViewport();
 
@@ -20,6 +21,8 @@ const noAccess = computed(
 );
 /** Set only when this view initiates a load, so the empty message never flashes. */
 const loadAttempted = ref(false);
+const loadError = ref<string | null>(null);
+let loadSequence = 0;
 
 const statusFilter = ref<'active' | 'retired' | 'all'>('active');
 const groupFilterText = ref('');
@@ -31,8 +34,13 @@ const groupFilters = computed(() =>
 );
 
 function requestLoad(): void {
+  if (!accessLoaded.value || noAccess.value) return;
+  const request = ++loadSequence;
   loadAttempted.value = true;
-  void load({ status: statusFilter.value, groups: groupFilters.value }).catch(() => {});
+  loadError.value = null;
+  void load({ status: statusFilter.value, groups: groupFilters.value }).catch((error) => {
+    if (request === loadSequence) loadError.value = friendlyToolError(error);
+  });
 }
 
 // Initial population of the shared participants store: the list, recipient
@@ -61,13 +69,29 @@ watch([statusFilter, groupFilters], () => {
 });
 
 const viewMode = ref<'list' | 'map'>('list');
+const hasFilters = computed(() => statusFilter.value !== 'active' || groupFilters.value.length > 0);
+
+function resetFilters(): void {
+  statusFilter.value = 'active';
+  groupFilterText.value = '';
+}
+
+function openFromMap(id: string): void {
+  select(id);
+  viewMode.value = 'list';
+}
 
 // Single-pane mobile layout: below the md breakpoint only one pane shows at a
 // time — the list until something is selected, then the detail (with a back
 // button). Wide viewports keep the master-detail split.
 const mobileDetail = computed(() => isNarrow.value && selectedId.value !== null);
 
-const selected = computed(() => (selectedId.value ? byId(selectedId.value) : undefined));
+// Filtering the directory must not close an editor with changes in progress.
+const selected = computed<ReturnType<typeof byId>>((previous) => {
+  const id = selectedId.value;
+  if (!id) return undefined;
+  return byId(id) ?? (previous?.id === id ? previous : undefined);
+});
 
 const detailKind = computed<'new' | 'new-user' | 'agent' | 'user' | 'other' | 'none'>(() => {
   if (selectedId.value === 'new') return 'new';
@@ -107,144 +131,185 @@ function onRetired(): void {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0">
-    <div
-      v-if="!mobileDetail"
-      data-test="participants-list-pane"
-      class="flex w-72 shrink-0 flex-col border-r border-line"
+  <div class="flex h-full min-h-0 flex-col">
+    <header
+      class="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3"
     >
-      <div class="flex border-b border-line text-xs" role="tablist">
+      <h1 class="text-base font-semibold text-ink">Participants</h1>
+      <div
+        class="flex gap-1 rounded border border-line p-0.5 text-xs"
+        role="group"
+        aria-label="Participants view"
+      >
         <button
           type="button"
           data-test="view-list"
-          class="flex-1 py-1.5"
+          :aria-pressed="viewMode === 'list'"
+          class="rounded px-3 py-1.5 font-medium hover:text-ink"
           :class="viewMode === 'list' ? 'bg-surface text-ink' : 'text-muted'"
           @click="viewMode = 'list'"
         >
-          List
+          Directory
         </button>
         <button
           type="button"
           data-test="view-map"
-          class="flex-1 py-1.5"
+          :aria-pressed="viewMode === 'map'"
+          class="rounded px-3 py-1.5 font-medium hover:text-ink"
           :class="viewMode === 'map' ? 'bg-surface text-ink' : 'text-muted'"
           @click="viewMode = 'map'"
         >
-          Map
+          Live map
         </button>
       </div>
-      <template v-if="viewMode === 'map'">
-        <TopologyMap class="min-h-0 flex-1" @select="select" />
-      </template>
-      <template v-else>
-        <div v-if="noAccess" data-test="participants-no-access" class="p-4 text-sm text-faint">
+    </header>
+    <TopologyMap v-if="viewMode === 'map'" class="flex-1" @select="openFromMap" />
+    <div v-show="viewMode === 'list'" class="flex min-h-0 flex-1">
+      <aside
+        v-show="!mobileDetail"
+        aria-label="Participant directory"
+        data-test="participants-list-pane"
+        class="flex w-full min-w-0 flex-col md:w-72 md:shrink-0 md:border-r md:border-line lg:w-80"
+      >
+        <div v-if="noAccess" data-test="participants-no-access" class="p-4 text-sm text-muted">
           You do not have access to participants.
         </div>
-        <div v-else class="flex min-h-0 flex-1 flex-col">
-          <div class="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2 text-xs">
-            <label class="flex items-center gap-1">
-              Status
-              <select
-                v-model="statusFilter"
-                data-test="participant-status-filter"
-                class="rounded border border-line bg-surface px-1 py-0.5"
-              >
-                <option value="active">Active</option>
-                <option value="retired">Retired</option>
-                <option value="all">All</option>
-              </select>
-            </label>
-            <input
-              v-model="groupFilterText"
-              data-test="participant-group-filter"
-              placeholder="Groups (comma-separated)"
-              class="rounded border border-line bg-surface px-2 py-0.5"
-            />
+        <ParticipantsList
+          v-else
+          class="min-h-0 flex-1"
+          :selected-id="selectedId"
+          :loading="loading"
+          :loaded="loadAttempted"
+          :load-error="loadError"
+          @select="select"
+        >
+          <template #filters>
+            <details class="text-xs">
+              <summary class="cursor-pointer rounded py-1 text-muted hover:text-ink">
+                Filters <span v-if="hasFilters" class="ml-1 text-accent">· On</span>
+              </summary>
+              <div class="mt-2 space-y-2">
+                <div class="flex flex-col gap-1">
+                  <label for="participant-status">Status</label>
+                  <select
+                    id="participant-status"
+                    v-model="statusFilter"
+                    data-test="participant-status-filter"
+                    class="rounded border border-line bg-surface px-2 py-1.5"
+                  >
+                    <option value="active">Active</option>
+                    <option value="retired">Retired</option>
+                    <option value="all">Any status</option>
+                  </select>
+                </div>
+                <label class="flex flex-col gap-1">
+                  Groups (comma-separated)
+                  <input
+                    v-model="groupFilterText"
+                    data-test="participant-group-filter"
+                    class="rounded border border-line bg-surface px-2 py-1.5"
+                  />
+                </label>
+                <button
+                  v-if="hasFilters"
+                  type="button"
+                  class="text-accent hover:underline"
+                  @click="resetFilters"
+                >
+                  Reset filters
+                </button>
+              </div>
+            </details>
+            <div v-if="loadError" class="space-y-1 text-xs">
+              <p role="alert" class="text-danger">{{ loadError }}</p>
+              <button type="button" class="text-accent hover:underline" @click="requestLoad">
+                Retry loading participants
+              </button>
+            </div>
+          </template>
+        </ParticipantsList>
+      </aside>
+      <section
+        v-if="!isNarrow || mobileDetail"
+        aria-label="Participant details"
+        data-test="participant-detail-pane"
+        class="flex min-h-0 min-w-0 flex-1 flex-col"
+      >
+        <button
+          v-if="isNarrow"
+          type="button"
+          data-test="mobile-back"
+          class="shrink-0 self-start px-4 py-2 text-xs text-muted hover:text-ink"
+          @click="select(null)"
+        >
+          ← Back to directory
+        </button>
+        <div
+          v-if="detailKind === 'none'"
+          data-test="participant-empty"
+          class="m-auto space-y-1 px-6 py-8 text-center text-sm text-muted"
+        >
+          <h2 class="text-base font-medium text-ink">Select a participant</h2>
+          <p>Choose someone from the directory to view their details or edit their settings.</p>
+        </div>
+        <AgentEditor
+          v-else-if="detailKind === 'new'"
+          participant-id="new"
+          @saved="onSaved"
+          @retired="onRetired"
+        />
+        <AgentEditor
+          v-else-if="detailKind === 'agent'"
+          :key="selectedId ?? undefined"
+          :participant-id="selectedId!"
+          @saved="onSaved"
+          @retired="onRetired"
+        />
+        <UserEditor
+          v-else-if="detailKind === 'user'"
+          :key="selectedId ?? undefined"
+          :participant-id="selectedId!"
+          @saved="onSaved"
+          @retired="onRetired"
+        />
+        <UserEditor
+          v-else-if="detailKind === 'new-user'"
+          participant-id="new"
+          @saved="onSaved"
+          @retired="onRetired"
+        />
+        <div
+          v-else-if="detailKind === 'other' && selected"
+          data-test="participant-detail"
+          class="overflow-y-auto p-4 sm:px-6"
+        >
+          <div class="mx-auto max-w-3xl">
+            <h2 class="break-words text-lg font-semibold text-ink">{{ selected.name }}</h2>
+            <p class="mt-0.5 break-all font-mono text-xs text-muted">{{ selected.id }}</p>
+            <dl class="mt-4 max-w-md text-sm [&_dd]:break-all">
+              <div class="flex justify-between border-b border-line py-1">
+                <dt class="text-faint">Type</dt>
+                <dd>{{ selected.type }}</dd>
+              </div>
+              <div class="flex justify-between border-b border-line py-1">
+                <dt class="text-faint">Status</dt>
+                <dd>{{ selected.status }}</dd>
+              </div>
+              <div v-if="modelValue" class="flex justify-between border-b border-line py-1">
+                <dt class="text-faint">Model</dt>
+                <dd class="font-mono">{{ modelValue }}</dd>
+              </div>
+              <div v-if="moduleValue" class="flex justify-between border-b border-line py-1">
+                <dt class="text-faint">Module</dt>
+                <dd class="font-mono">{{ moduleValue }}</dd>
+              </div>
+            </dl>
           </div>
-          <div
-            v-if="!loading && loadAttempted && participants.length === 0"
-            data-test="participants-empty"
-            class="p-4 text-sm text-faint"
-          >
-            No participants yet.
-          </div>
-          <ParticipantsList v-else class="min-h-0 flex-1" @select="select" />
         </div>
-      </template>
-    </div>
-    <div
-      v-if="!isNarrow || mobileDetail"
-      data-test="participant-detail-pane"
-      class="min-h-0 min-w-0 flex-1 overflow-y-auto"
-    >
-      <button
-        v-if="isNarrow"
-        type="button"
-        data-test="mobile-back"
-        class="mb-2 rounded border border-line px-2 py-1 text-xs text-muted hover:bg-surface"
-        @click="select(null)"
-      >
-        ← Back to list
-      </button>
-      <div
-        v-if="detailKind === 'none'"
-        data-test="participant-empty"
-        class="p-6 text-sm text-faint"
-      >
-        Select a participant
-      </div>
-      <AgentEditor
-        v-else-if="detailKind === 'new'"
-        participant-id="new"
-        @saved="onSaved"
-        @retired="onRetired"
-      />
-      <AgentEditor
-        v-else-if="detailKind === 'agent'"
-        :key="selectedId ?? undefined"
-        :participant-id="selectedId!"
-        @saved="onSaved"
-        @retired="onRetired"
-      />
-      <UserEditor
-        v-else-if="detailKind === 'user'"
-        :key="selectedId ?? undefined"
-        :participant-id="selectedId!"
-        @saved="onSaved"
-        @retired="onRetired"
-      />
-      <UserEditor
-        v-else-if="detailKind === 'new-user'"
-        participant-id="new"
-        @saved="onSaved"
-        @retired="onRetired"
-      />
-      <dl
-        v-else-if="detailKind === 'other' && selected"
-        data-test="participant-detail"
-        class="max-w-md p-6 text-sm"
-      >
-        <div class="flex justify-between border-b border-line py-1">
-          <dt class="text-faint">Name</dt>
-          <dd>{{ selected.name }}</dd>
-        </div>
-        <div class="flex justify-between border-b border-line py-1">
-          <dt class="text-faint">Type</dt>
-          <dd>{{ selected.type }}</dd>
-        </div>
-        <div class="flex justify-between border-b border-line py-1">
-          <dt class="text-faint">Status</dt>
-          <dd>{{ selected.status }}</dd>
-        </div>
-        <div v-if="modelValue" class="flex justify-between border-b border-line py-1">
-          <dt class="text-faint">Model</dt>
-          <dd class="font-mono">{{ modelValue }}</dd>
-        </div>
-        <div v-if="moduleValue" class="flex justify-between border-b border-line py-1">
-          <dt class="text-faint">Module</dt>
-          <dd class="font-mono">{{ moduleValue }}</dd>
-        </div>
-      </dl>
+        <p v-else class="p-6 text-sm text-muted">
+          Participant details are unavailable in this directory.
+        </p>
+      </section>
     </div>
   </div>
 </template>

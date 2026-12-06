@@ -4,41 +4,30 @@ import type { MessageData } from '@legion-collective/types';
 import MarkdownContent from '../components/MarkdownContent.vue';
 import ReasoningDisclosure from '../components/conversations/ReasoningDisclosure.vue';
 import CompactionNotice from './CompactionNotice.vue';
-import ToolCallChip from './ToolCallChip.vue';
-import { lookupRenderer } from '../renderers/registry.js';
+import ToolCallList from './ToolCallList.vue';
+import { pairToolCalls, type LiveToolCall } from './toolActivity.js';
 
-const props = defineProps<{ message: MessageData; streaming?: boolean }>();
-
-type ToolCallData = NonNullable<MessageData['toolCalls']>[number];
-type ToolCallResult = NonNullable<MessageData['toolResults']>[number];
+const props = defineProps<{
+  message: MessageData;
+  author?: string;
+  streaming?: boolean;
+  liveCalls?: LiveToolCall[];
+  hideTools?: boolean;
+}>();
 
 const emit = defineEmits<{ open: [tool: string, payload: Record<string, unknown>] }>();
-
-const toolPairs = computed(() => {
-  const calls: ToolCallData[] = props.message.toolCalls ?? [];
-  const results = new Map<string, ToolCallResult>(
-    (props.message.toolResults ?? []).map((r) => [r.id, r]),
-  );
-  return calls.map((c) => ({
-    call: c,
-    result: results.get(c.id),
-  }));
-});
-
-function chipStatus(result?: ToolCallResult): 'running' | 'done' | 'error' {
-  if (!result) return 'running';
-  return result.result.status === 'error' ? 'error' : 'done';
-}
+const toolPairs = computed(() => pairToolCalls(props.message, props.liveCalls));
 </script>
 
 <template>
   <article
     data-test="msg"
-    class="flex flex-col gap-2"
+    class="flex min-w-0 flex-col gap-2"
     :class="message.role === 'user' ? 'items-end' : 'items-start'"
   >
     <CompactionNotice v-if="message.type === 'summary'" :message="message" />
     <template v-else>
+      <p v-if="author" class="max-w-full truncate text-xs font-semibold text-muted">{{ author }}</p>
       <ReasoningDisclosure
         v-if="message.reasoning"
         :content="message.reasoning"
@@ -47,34 +36,21 @@ function chipStatus(result?: ToolCallResult): 'running' | 'done' | 'error' {
       <div
         v-if="message.content"
         data-test="bubble"
-        class="max-w-[85%] rounded-lg px-3 py-2"
-        :class="message.role === 'user' ? 'bg-bubble-user' : 'bg-bubble-assistant'"
+        class="min-w-0 text-[0.9375rem] leading-relaxed [overflow-wrap:anywhere]"
+        :class="
+          message.role === 'user'
+            ? 'max-w-[90%] rounded-2xl rounded-tr-md bg-bubble-user px-4 py-2.5'
+            : 'w-full'
+        "
       >
-        <MarkdownContent :content="message.content" class="md-content" />
+        <MarkdownContent :content="message.content" class="max-w-full overflow-x-auto" />
       </div>
-      <div v-if="toolPairs.length" class="flex flex-col gap-1.5">
-        <div v-for="pair in toolPairs" :key="pair.call.id" class="flex flex-col gap-1">
-          <ToolCallChip
-            :tool="pair.call.name"
-            :status="chipStatus(pair.result)"
-            :payload="{
-              tool: pair.call.name,
-              args: pair.call.arguments,
-              result: pair.result?.result,
-            }"
-            @open="(tool, payload) => emit('open', tool, payload)"
-          />
-          <details v-if="pair.result" class="rounded-md border border-line bg-surface px-2 py-1.5">
-            <summary class="cursor-pointer text-xs text-faint">Result</summary>
-            <component
-              :is="lookupRenderer(pair.call.name)"
-              :tool="pair.call.name"
-              :args="pair.call.arguments"
-              :result="pair.result.result"
-            />
-          </details>
-        </div>
-      </div>
+      <ToolCallList
+        v-if="!hideTools"
+        :pairs="toolPairs"
+        :message-id="message.id"
+        @open="(tool, payload) => emit('open', tool, payload)"
+      />
     </template>
     <slot name="actions" :message="message" />
   </article>

@@ -1,16 +1,7 @@
 import { mount } from '@vue/test-utils';
 import { describe, expect, it } from 'vitest';
-import type { ToolScope } from '@legion-collective/types';
 import ToolPolicyEditor from './ToolPolicyEditor.vue';
-
-/** Mirrors the component's exported ToolOverride without importing a .vue named export. */
-interface TestOverride {
-  tool: string;
-  source: string;
-  enabled: boolean;
-  requireApproval: boolean;
-  scope?: ToolScope;
-}
+import type { ToolOverride as TestOverride } from './tool-overrides.js';
 
 const overrides = [
   { tool: 'create_agent', source: 'built-in', enabled: true, requireApproval: false },
@@ -25,6 +16,20 @@ describe('ToolPolicyEditor', () => {
       props: { overrides, availableTools },
     });
     expect(w.findAll('[data-tool-row]')).toHaveLength(2);
+  });
+
+  it('searches beyond the first batch and filters by policy without changing overrides', async () => {
+    const tools = Array.from({ length: 40 }, (_, i) => `tool_${i}`);
+    const w = mount(ToolPolicyEditor, {
+      props: { overrides, availableTools: [...tools, ...availableTools] },
+    });
+    expect(w.findAll('[data-tool-row]')).toHaveLength(30);
+    await w.get('input[type="search"]').setValue('TOOL_39');
+    expect(w.get('[data-tool-row]').text()).toContain('tool_39');
+    await w.get('input[type="search"]').setValue('');
+    await w.get('select').setValue('approval');
+    expect(w.get('[data-tool-row]').text()).toContain('retire_agent');
+    expect(w.emitted('update:overrides')).toBeUndefined();
   });
 
   it('emits update:overrides removing tool when checkbox unchecked', async () => {

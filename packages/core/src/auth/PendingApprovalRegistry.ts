@@ -63,6 +63,7 @@ export interface PendingApprovalInput {
   requesterId: string;
   tool: string;
   args: unknown;
+  branchScoped?: true;
   continuation?: ApprovalContinuation;
 }
 
@@ -677,6 +678,9 @@ function validateCheckpoint(value: unknown): void {
       'persistedMessageId',
       'runtimeResume',
       'middlewareConfig',
+      'branchHead',
+      'branchPath',
+      'branchDetached',
     ],
   );
   for (const field of [
@@ -691,6 +695,24 @@ function validateCheckpoint(value: unknown): void {
   }
   if (typeof checkpoint.observedHead !== 'string') {
     throw new TypeError('Value at $.continuation.checkpoint.observedHead must be a string');
+  }
+  if (checkpoint.branchHead !== undefined) {
+    requiredString(checkpoint.branchHead, '$.continuation.checkpoint.branchHead');
+  }
+  if (checkpoint.branchPath !== undefined) {
+    if (!Array.isArray(checkpoint.branchPath) || !checkpoint.branchPath.length) {
+      throw new TypeError(
+        'Value at $.continuation.checkpoint.branchPath must be a non-empty array',
+      );
+    }
+    checkpoint.branchPath.forEach((id, index) =>
+      requiredString(id, `$.continuation.checkpoint.branchPath[${index}]`),
+    );
+  }
+  if (checkpoint.branchDetached !== undefined && checkpoint.branchDetached !== true) {
+    throw new TypeError(
+      'Value at $.continuation.checkpoint.branchDetached must be true when present',
+    );
   }
   if (
     !['beforeSend', 'beforeReceive', 'afterReceive', 'buildSystemPrompt', 'afterSend'].includes(
@@ -955,11 +977,15 @@ function snapshotInput(input: PendingApprovalInput): PendingApprovalInput {
     '$.input',
     new Set(['continuation']),
   ) as PendingApprovalInput;
+  if (cloned.branchScoped !== undefined && cloned.branchScoped !== true) {
+    throw new TypeError('Pending approval branchScoped must be true when present');
+  }
   const snapshot = {
     conversationId: requiredString(cloned.conversationId, 'conversationId'),
     requesterId: requiredString(cloned.requesterId, 'requesterId'),
     tool: requiredString(cloned.tool, 'tool'),
     args: cloneJsonSafe(cloned.args, '$.input.args'),
+    ...(cloned.branchScoped === true ? { branchScoped: true as const } : {}),
     ...(cloned.continuation === undefined
       ? {}
       : { continuation: snapshotContinuation(cloned.continuation) }),
@@ -1889,6 +1915,17 @@ export class PendingApprovalRegistry {
       .filter((record) => conversationId === undefined || record.conversationId === conversationId)
       .map((record) => this.get(record.approvalId)!)
       .map((record) => cloneJsonSafe(record, '$.pending'));
+  }
+
+  findOpenBranchCheckpoint(conversationId: string, branchHead: string): string | undefined {
+    return Object.values(this.data.records).find(
+      (record) =>
+        record.conversationId === conversationId &&
+        record.lifecycle !== 'acknowledged' &&
+        record.continuation?.kind === 'middleware' &&
+        record.continuation.checkpoint.branchDetached &&
+        record.continuation.checkpoint.branchHead === branchHead,
+    )?.approvalId;
   }
 
   async discardUnpersisted(approvalIds: readonly string[]): Promise<void> {

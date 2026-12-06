@@ -14,27 +14,23 @@ export function parseStatusFilter(value: unknown): ParticipantStatusFilter {
 }
 
 export function parseGroups(value: unknown, field = 'groups'): string[] {
-  if (!Array.isArray(value)) throw new Error(`${field} must be an array`);
-  const groups: string[] = [];
-  for (const item of value) {
-    if (typeof item !== 'string') throw new Error(`${field} entries must be strings`);
-    const trimmed = item.trim();
-    if (trimmed === '') throw new Error(`${field} entries must be non-empty`);
-    if (!groups.includes(trimmed)) groups.push(trimmed);
-  }
-  return groups;
+  return parseDirectoryEntries(value, field);
 }
 
 export function parseContacts(value: unknown, field = 'contacts'): string[] {
+  return parseDirectoryEntries(value, field);
+}
+
+function parseDirectoryEntries(value: unknown, field: string): string[] {
   if (!Array.isArray(value)) throw new Error(`${field} must be an array`);
-  const contacts: string[] = [];
+  const entries: string[] = [];
   for (const item of value) {
     if (typeof item !== 'string') throw new Error(`${field} entries must be strings`);
     const trimmed = item.trim();
     if (trimmed === '') throw new Error(`${field} entries must be non-empty`);
-    if (!contacts.includes(trimmed)) contacts.push(trimmed);
+    if (!entries.includes(trimmed)) entries.push(trimmed);
   }
-  return contacts;
+  return entries;
 }
 
 export function validateContactIds(
