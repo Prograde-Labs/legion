@@ -106,7 +106,7 @@ async function makePtyManager(fakePty?: FakePty) {
     spawn: vi.fn() as any,
     ptySpawn: ptySpawn as any,
   });
-  return { manager, storage, dir, ptyChild };
+  return { manager, storage, dir, ptyChild, ptySpawn };
 }
 
 // ── reconcileOnStartup ───────────────────────────────────────────────────────
@@ -171,6 +171,24 @@ describe('ProcessManager.reconcileOnStartup', () => {
 // ── start ────────────────────────────────────────────────────────────────────
 
 describe('ProcessManager.start', () => {
+  it.each([undefined, 'vt100'])('sets the PTY terminal type (override: %s)', async (term) => {
+    const { manager, ptySpawn, dir } = await makePtyManager();
+    const process = await manager.start(
+      { command: 'sh', tty: true, env: term ? { TERM: term } : undefined },
+      'user-1',
+    );
+    expect(ptySpawn).toHaveBeenCalledWith(
+      'sh',
+      [],
+      expect.objectContaining({
+        name: term ?? 'xterm-256color',
+        env: expect.objectContaining({ TERM: term ?? 'xterm-256color' }),
+      }),
+    );
+    await manager.stop(process.id);
+    await rm(dir, { recursive: true, force: true });
+  });
+
   it('spawns process, persists running meta, returns handle', async () => {
     const { manager, child, dir } = await makeManager();
 
@@ -258,6 +276,29 @@ describe('ProcessManager.writeInput', () => {
 });
 
 // ── subscribe ─────────────────────────────────────────────────────────────────
+
+describe('ProcessManager.resize', () => {
+  it('resizes a live PTY and rejects a resize after exit', async () => {
+    const { manager, ptyChild, dir } = await makePtyManager();
+    const resize = vi.spyOn(ptyChild, 'resize');
+    const handle = await manager.start({ command: 'sh', tty: true }, 'user-1');
+    manager.resize(handle.id, 100, 35);
+    expect(resize).toHaveBeenCalledWith(100, 35);
+    expect(() => manager.resize(handle.id, 1.5, 35)).toThrow(/dimensions/);
+    await manager.stop(handle.id);
+    expect(() => manager.resize(handle.id, 100, 35)).toThrow(/not running/);
+    expect(resize).toHaveBeenCalledTimes(1);
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('rejects resize for a pipe process', async () => {
+    const { manager, dir } = await makeManager();
+    const handle = await manager.start({ command: 'cat' }, 'user-1');
+    expect(() => manager.resize(handle.id, 80, 24)).toThrow(/interactive terminal/);
+    await manager.stop(handle.id);
+    await rm(dir, { recursive: true, force: true });
+  });
+});
 
 describe('ProcessManager.subscribe', () => {
   it('receives output events and can unsubscribe', async () => {

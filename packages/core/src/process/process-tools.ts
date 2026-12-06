@@ -174,20 +174,44 @@ export const readProcessOutputTool: Tool = {
 
 export const writeProcessInputTool: Tool = {
   name: 'write_process_input',
-  description: 'Write data to a running process stdin (pipe mode) or PTY (tty mode).',
+  description:
+    'Write data to a running process stdin or PTY. Pass resize instead of data to resize a PTY.',
   parameters: {
     type: 'object',
     properties: {
       id: { type: 'string' },
       data: { type: 'string' },
-      eof: { type: 'boolean', default: false, description: 'Send EOF / close stdin after write' },
+      eof: { type: 'boolean', description: 'Send EOF / close stdin' },
+      resize: {
+        type: 'object',
+        properties: {
+          cols: { type: 'integer', minimum: 1, maximum: 1000 },
+          rows: { type: 'integer', minimum: 1, maximum: 1000 },
+        },
+        required: ['cols', 'rows'],
+      },
     },
-    required: ['id', 'data'],
+    required: ['id'],
   },
   async execute(args: unknown, ctx: ToolContext): Promise<ToolResult> {
     try {
-      const a = args as any;
-      await pm(ctx).writeInput(a.id, a.data, a.eof);
+      const a = args as {
+        id: string;
+        data?: string;
+        eof?: boolean;
+        resize?: { cols: number; rows: number };
+      };
+      if (a.eof !== undefined && typeof a.eof !== 'boolean') return err('EOF must be a boolean');
+      if (a.resize !== undefined) {
+        if (!a.resize || a.data !== undefined || a.eof === true) {
+          return err('Provide terminal dimensions or input, not both');
+        }
+        pm(ctx).resize(a.id, a.resize.cols, a.resize.rows);
+      } else {
+        const data = a.data ?? (a.eof === true ? '' : undefined);
+        if (typeof data !== 'string') return err('Provide input data, EOF, or terminal dimensions');
+        await pm(ctx).writeInput(a.id, data, a.eof);
+      }
       return ok({ ok: true });
     } catch (e) {
       return err(e);

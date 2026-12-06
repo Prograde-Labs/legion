@@ -156,9 +156,11 @@ export class ProcessManager {
     let child: ChildProcess | IPty;
     try {
       if (tty) {
+        const term = config.env?.TERM || 'xterm-256color';
         child = this.ptySpawnFn(config.command, args, {
           cwd,
-          env: env as Record<string, string>,
+          name: term,
+          env: { ...env, TERM: term },
           cols,
           rows,
         });
@@ -363,6 +365,18 @@ export class ProcessManager {
         });
       }
     }
+  }
+
+  resize(id: string, cols: number, rows: number): void {
+    const entry = this.live.get(id);
+    if (!entry || entry.meta.status !== 'running' || !entry.child) {
+      throw new Error(`Process ${id} is not running`);
+    }
+    if (!entry.meta.tty) throw new Error(`Process ${id} has no interactive terminal`);
+    if (![cols, rows].every((size) => Number.isInteger(size) && size >= 1 && size <= 1000)) {
+      throw new Error('Terminal dimensions must be integers from 1 through 1000');
+    }
+    (entry.child as IPty).resize(cols, rows);
   }
 
   subscribe(

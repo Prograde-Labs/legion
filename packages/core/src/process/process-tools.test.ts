@@ -49,6 +49,7 @@ function makeMockPm(overrides: Record<string, any> = {}) {
     get: vi.fn().mockReturnValue(HANDLE),
     readOutput: vi.fn().mockResolvedValue({ data: Buffer.from('hi'), totalBytes: 2, from: 0 }),
     writeInput: vi.fn().mockResolvedValue(undefined),
+    resize: vi.fn(),
     stop: vi.fn().mockResolvedValue(undefined),
     delete: vi.fn().mockResolvedValue(undefined),
     ...overrides,
@@ -196,6 +197,30 @@ describe('process tools', () => {
   });
 
   describe('write_process_input', () => {
+    it('handles a dimensions-only request without writing to stdin', async () => {
+      const ctx = makeCtx();
+      const pm = (ctx as any).processManager;
+      const result = await getTool('write_process_input').execute(
+        { id: 'proc-test', resize: { cols: 120, rows: 40 } },
+        ctx,
+      );
+      expect(result).toEqual({ status: 'success', data: { ok: true } });
+      expect(pm.resize).toHaveBeenCalledWith('proc-test', 120, 40);
+      expect(pm.writeInput).not.toHaveBeenCalled();
+    });
+
+    it('rejects mixed input and resize requests', async () => {
+      const ctx = makeCtx();
+      const pm = (ctx as any).processManager;
+      const result = await getTool('write_process_input').execute(
+        { id: 'proc-test', data: 'x', resize: { cols: 120, rows: 40 } },
+        ctx,
+      );
+      expect(result.status).toBe('error');
+      expect(pm.resize).not.toHaveBeenCalled();
+      expect(pm.writeInput).not.toHaveBeenCalled();
+    });
+
     it('calls pm.writeInput with id, data, and eof default undefined', async () => {
       const ctx = makeCtx();
       const pm = (ctx as any).processManager;
@@ -208,6 +233,14 @@ describe('process tools', () => {
       const ctx = makeCtx();
       const pm = (ctx as any).processManager;
       await getTool('write_process_input').execute({ id: 'proc-test', data: '', eof: true }, ctx);
+      expect(pm.writeInput).toHaveBeenCalledWith('proc-test', '', true);
+    });
+
+    it('accepts EOF without requiring input data', async () => {
+      const ctx = makeCtx();
+      const pm = (ctx as any).processManager;
+      const result = await getTool('write_process_input').execute({ id: 'proc-test', eof: true }, ctx);
+      expect(result.status).toBe('success');
       expect(pm.writeInput).toHaveBeenCalledWith('proc-test', '', true);
     });
 
