@@ -135,5 +135,14 @@ test.describe('Message forks', () => {
     await expect(originalRow).toBeVisible();
     await expect(followUpRow).toBeVisible();
     await expect(pager).toContainText('1/2');
+    await page
+      .locator('[data-test="msg"]')
+      .filter({ has: followUpRow })
+      .getByRole('button', { name: 'Message actions' })
+      .click();
+    await page.getByRole('button', { name: 'Edit as new branch' }).click();
+    await expect(pager).toBeHidden();
+    await page.getByRole('textbox', { name: 'Edit message' }).press('Escape');
+    await expect(pager).toBeVisible();
   });
 });

@@ -18,7 +18,12 @@ export class ConversationThread {
     private store: ConversationStore,
     private appendGuard?: AppendGuard,
     private appendSignal?: AbortSignal,
-    private branch?: { head: string; observedHead: string; path: string[] },
+    private branch?: {
+      head: string;
+      observedHead: string;
+      path: string[];
+      keepAfterSwitch: boolean;
+    },
   ) {}
 
   get id(): string {
@@ -28,6 +33,7 @@ export class ConversationThread {
   get activeChain(): MessageData[] {
     return getActiveChain(
       this.branch ? { ...this.data, activeBranchHead: this.branch.head } : this.data,
+      this.branch?.keepAfterSwitch,
     );
   }
 
@@ -48,11 +54,18 @@ export class ConversationThread {
   }
 
   // Read from the selected branch without moving the saved head before a reply exists.
-  atBranch(head: string, observedHead = this.data.activeBranchHead): ConversationThread {
+  atBranch(
+    head: string,
+    observedHead = this.data.activeBranchHead,
+    keepAfterSwitch = false,
+  ): ConversationThread {
     return new ConversationThread(this.data, this.store, this.appendGuard, this.appendSignal, {
       head,
       observedHead,
-      path: getActiveChain({ ...this.data, activeBranchHead: head }).map((message) => message.id),
+      keepAfterSwitch,
+      path: getActiveChain({ ...this.data, activeBranchHead: head }, keepAfterSwitch).map(
+        (message) => message.id,
+      ),
     });
   }
 
@@ -62,16 +75,24 @@ export class ConversationThread {
   ): ConversationThread | undefined {
     const head = this.data.activeBranchHead;
     if (head !== checkpoint.observedHead) {
-      // Background delivery can append this approval's notice without changing
-      // the branch being regenerated.
-      const notice = this.data.messages[head];
+      // Approval delivery can add the notice and the recipient's reply or tool
+      // turns to the visible branch before the regeneration checkpoint resumes.
+      const chain = this.activeChain;
+      const noticeIndex = chain.findIndex(
+        (message) => message.parentId === checkpoint.observedHead,
+      );
+      const notice = chain[noticeIndex];
       if (
         checkpoint.branchHead === undefined ||
-        notice?.parentId !== checkpoint.observedHead ||
-        !notice.internal ||
+        !notice?.internal ||
         !notice.toolResults?.some(
           ({ result }) => result.status === 'pending_approval' && result.approvalId === approvalId,
-        )
+        ) ||
+        chain
+          .slice(noticeIndex + 1)
+          .some(
+            (message) => message.role !== 'assistant' || message.senderId !== notice.recipientId,
+          )
       ) {
         return undefined;
       }
@@ -95,6 +116,7 @@ export class ConversationThread {
     const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
     const doAppend = async () => {
       if (signal?.aborted) throw new Error('Conversation append aborted before persistence');
+      let appendedId = '';
       const result = await this.store.mutate(
         this.data.id,
         (conversation) => {
@@ -102,31 +124,36 @@ export class ConversationThread {
             options?.reactivate && getConversationStatus(conversation) === 'archived'
               ? { ...conversation, status: 'active' as const }
               : conversation;
-          if (!this.branch) return appendMessage(current, input);
-          this.assertBranchCurrent(current);
-          const branch = { ...current, activeBranchHead: this.branch.head };
-          const next = appendMessage(branch, input);
+          const branch = this.branch;
+          if (branch) this.assertBranchCurrent(current);
+          const next = appendMessage(
+            branch ? { ...current, activeBranchHead: branch.head } : current,
+            input,
+          );
+          appendedId = next.activeBranchHead;
+          if (!branch) return next;
+          const headChanged = current.activeBranchHead !== branch.observedHead;
           // Keep one active child at the fork, as editing and branch switching do.
           for (const sibling of Object.values(current.messages)) {
-            if (sibling.parentId === this.branch.head && sibling.status === 'active') {
-              next.messages[sibling.id] = {
-                ...sibling,
-                status: 'superseded',
-                supersededBy: next.activeBranchHead,
-              };
-            }
+            if (sibling.parentId !== branch.head || sibling.status !== 'active') continue;
+            const supersededId = headChanged ? appendedId : sibling.id;
+            next.messages[supersededId] = {
+              ...next.messages[supersededId],
+              status: 'superseded',
+              supersededBy: headChanged ? sibling.id : appendedId,
+            };
           }
-          return next;
+          return headChanged ? { ...next, activeBranchHead: current.activeBranchHead } : next;
         },
         { signal },
       );
       this.data = result.after;
       if (this.branch) {
-        this.branch.head = this.data.activeBranchHead;
-        this.branch.observedHead = this.data.activeBranchHead;
-        this.branch.path.push(this.data.activeBranchHead);
+        this.branch.head = appendedId;
+        this.branch.observedHead = appendedId;
+        this.branch.path.push(appendedId);
       }
-      return this.data.messages[this.data.activeBranchHead];
+      return this.data.messages[appendedId];
     };
     return this.appendGuard ? this.appendGuard(this, doAppend) : doAppend();
   }
@@ -181,20 +208,23 @@ export class ConversationThread {
   async reload(): Promise<void> {
     this.throwIfAborted('reload');
     const fresh = await this.store.load(this.data.id);
-    if (fresh) {
-      this.assertBranchCurrent(fresh);
-      this.data = fresh;
-    }
+    if (fresh) this.refreshFrom(fresh);
+  }
+
+  refreshFrom(fresh: ConversationData): void {
+    this.assertBranchCurrent(fresh);
+    this.data = fresh;
   }
 
   private assertBranchCurrent(conversation: ConversationData): void {
     if (!this.branch) return;
     const { head, observedHead, path } = this.branch;
-    const currentPath = getActiveChain({ ...conversation, activeBranchHead: head }).map(
-      (message) => message.id,
-    );
+    const currentPath = getActiveChain(
+      { ...conversation, activeBranchHead: head },
+      this.branch.keepAfterSwitch,
+    ).map((message) => message.id);
     if (
-      conversation.activeBranchHead !== observedHead ||
+      (!this.branch.keepAfterSwitch && conversation.activeBranchHead !== observedHead) ||
       currentPath.length === 0 ||
       !samePath(currentPath, path)
     ) {

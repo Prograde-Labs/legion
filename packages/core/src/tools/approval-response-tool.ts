@@ -3,7 +3,6 @@ import type { MessageRouterResult, Tool, ToolContext } from './Tool.js';
 import type { PendingApprovalRegistry, ApprovalDecision } from '../auth/PendingApprovalRegistry.js';
 import type { AuthEngine } from '../auth/AuthEngine.js';
 import type { ApprovalLog } from '../auth/ApprovalLog.js';
-import { findPendingToolTurn, getActiveChain } from '../conversation/conversation-ops.js';
 
 interface ApprovalDecisionInput {
   approvalId: string;
@@ -122,21 +121,6 @@ export const approvalResponseTool: Tool = {
         continue;
       }
 
-      if (!record.continuation && context.conversationStore) {
-        const conversation = await context.conversationStore.load(record.conversationId);
-        const turn =
-          conversation && findPendingToolTurn(getActiveChain(conversation), record.requesterId);
-        if (
-          !turn?.toolResults?.some(
-            ({ result }) =>
-              result.status === 'pending_approval' && result.approvalId === approvalId,
-          )
-        ) {
-          results.push({ approvalId, outcome: 'switch_to_approval_branch' });
-          continue;
-        }
-      }
-
       const approvalDecision: ApprovalDecision = {
         approved: decision === 'approve',
         decidedByParticipantId: context.participant.id,
@@ -196,8 +180,16 @@ export const approvalResponseTool: Tool = {
         continue;
       }
       results.push({ approvalId, outcome: decision });
+      const conversation = await context.conversationStore?.load(record.conversationId);
+      const turn =
+        conversation &&
+        Object.values(conversation.messages).find(
+          (message) =>
+            message.senderId === record.requesterId &&
+            message.toolResults?.some(({ result }) => result.approvalId === approvalId),
+        );
+      const key = JSON.stringify([record.conversationId, record.requesterId, turn?.id]);
       if ((await pendingRegistry.claimGenericResume(approvalId)) === 'claimed') {
-        const key = JSON.stringify([record.conversationId, record.requesterId]);
         const pending = toResume.get(key);
         if (pending) {
           pending.approvalIds.push(approvalId);
@@ -223,6 +215,11 @@ export const approvalResponseTool: Tool = {
           pending.approvalIds,
         );
         resumeSucceeded = result.status !== 'error';
+        if (!resumeSucceeded) {
+          for (const item of results) {
+            if (pending.approvalIds.includes(item.approvalId)) item.outcome = 'resume_pending';
+          }
+        }
         recordResume(result);
       } finally {
         for (const approvalId of pending.approvalIds) {

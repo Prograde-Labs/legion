@@ -3317,7 +3317,10 @@ describe('MessageRouter: middleware lifecycle', () => {
         return { kind: 'response', content: needsApproval ? 'regenerated' : 'original' };
       },
     }));
-    const receiveNotice = vi.fn(async (_message: MessageData) => ({ kind: 'void' as const }));
+    const receiveNotice = vi.fn(async (_message: MessageData) => ({
+      kind: 'response' as const,
+      content: 'I will review the approval',
+    }));
     runtimeRegistry.registerFactory('user', () => ({ handle: receiveNotice }));
     const { conversationId } = await router.send({
       senderId: 'op',
@@ -3334,7 +3337,9 @@ describe('MessageRouter: middleware lifecycle', () => {
     const [pending] = approvals.listPending(conversationId);
     expect(pending).toBeDefined();
     const withNotice = (await store.load(conversationId))!;
-    expect(withNotice.messages[withNotice.activeBranchHead]).toMatchObject({
+    const noticeReply = withNotice.messages[withNotice.activeBranchHead];
+    expect(noticeReply.content).toBe('I will review the approval');
+    expect(withNotice.messages[noticeReply.parentId!]).toMatchObject({
       parentId: original.activeBranchHead,
       internal: true,
     });
@@ -4536,6 +4541,7 @@ describe('MessageRouter: generate()', () => {
       context: baseContext,
     });
     const before = await store.load(conversationId);
+    const listBefore = await store.list();
     expect(await router.generate(conversationId, 'mock-1', baseContext, 'missing')).toMatchObject({
       status: 'error',
     });
@@ -4545,9 +4551,10 @@ describe('MessageRouter: generate()', () => {
       status: 'error',
     });
     expect(await store.load('missing')).toBeNull();
+    expect(await store.list()).toEqual(listBefore);
   });
 
-  it('does not apply a model-tool approval while its reply branch is inactive', async () => {
+  it('applies a model-tool approval on its inactive branch without moving the selected head', async () => {
     const { router, baseContext, store, collective, registry } = await setup(dir);
     const { conversationId } = await router.send({
       senderId: 'op',
@@ -4563,7 +4570,7 @@ describe('MessageRouter: generate()', () => {
       tool: 'test-tool',
       args: {},
     });
-    const { after: withFork } = await store.mutate(conversationId, (conversation) => {
+    await store.mutate(conversationId, (conversation) => {
       const fork = appendMessage(
         {
           ...conversation,
@@ -4580,9 +4587,18 @@ describe('MessageRouter: generate()', () => {
           ],
         },
       );
+      fork.messages['paused-alternative'] = {
+        ...fork.messages['paused-alternative'],
+        status: 'superseded',
+        supersededBy: original.activeBranchHead,
+      };
       return { ...fork, activeBranchHead: original.activeBranchHead };
     });
-    const build = vi.spyOn(registry, 'build');
+    const handle = vi.fn(async (_incoming: MessageData, context: RuntimeContext) => {
+      expect(context.conversation.latest?.id).toBe('paused-alternative');
+      return { kind: 'response' as const, content: 'approved branch response' };
+    });
+    vi.spyOn(registry, 'build').mockReturnValueOnce({ handle });
     const context = {
       ...baseContext,
       participant: {
@@ -4594,26 +4610,17 @@ describe('MessageRouter: generate()', () => {
     } as ToolContext;
     const decisions = [{ approvalId, decision: 'approve' }];
     await expect(approvalResponseTool.execute({ decisions }, context)).resolves.toMatchObject({
-      data: { results: [{ approvalId, outcome: 'switch_to_approval_branch' }] },
-    });
-    expect(approvals.getDecision(approvalId)).toBeUndefined();
-    await expect(
-      router.resume(conversationId, 'mock-1', context, [approvalId]),
-    ).resolves.toMatchObject({
-      status: 'error',
-    });
-    expect(build).not.toHaveBeenCalled();
-    expect(await store.load(conversationId)).toEqual(withFork);
-
-    await store.mutate(conversationId, (conversation) => ({
-      ...conversation,
-      activeBranchHead: 'paused-alternative',
-    }));
-    await expect(approvalResponseTool.execute({ decisions }, context)).resolves.toMatchObject({
       data: { results: [{ approvalId, outcome: 'approve' }] },
     });
     const resumed = (await store.load(conversationId))!;
-    expect(resumed.messages[resumed.activeBranchHead].parentId).toBe('paused-alternative');
+    expect(handle).toHaveBeenCalledOnce();
+    expect(resumed.activeBranchHead).toBe(original.activeBranchHead);
+    expect(Object.values(resumed.messages)).toContainEqual(
+      expect.objectContaining({
+        parentId: 'paused-alternative',
+        content: 'approved branch response',
+      }),
+    );
   });
 
   it('does not regenerate from stale history when compaction keeps the same saved head', async () => {

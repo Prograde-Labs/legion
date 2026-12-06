@@ -1293,6 +1293,21 @@ export class MessageRouter implements MessageRouterPort {
     toolContext: ToolContext,
     approvalIds?: readonly string[],
   ): Promise<MessageRouterResult> {
+    if (approvalIds?.length) {
+      const key = `approval:${JSON.stringify([conversationId, participantId])}`;
+      return this.withLock(key, () =>
+        this.resumeTurn(conversationId, participantId, toolContext, approvalIds),
+      );
+    }
+    return this.resumeTurn(conversationId, participantId, toolContext);
+  }
+
+  private async resumeTurn(
+    conversationId: string,
+    participantId: string,
+    toolContext: ToolContext,
+    approvalIds?: readonly string[],
+  ): Promise<MessageRouterResult> {
     let thread = await this.getThread(conversationId);
     const participant = this.collective.get(participantId);
     if (!participant) {
@@ -1305,26 +1320,30 @@ export class MessageRouter implements MessageRouterPort {
 
     // Find the last user message addressed to this participant — that is the
     // 'incoming' message the participant was responding to when it paused.
-    const chain = thread.activeChain;
     if (approvalIds?.length) {
-      const turn = findPendingToolTurn(chain, participantId);
-      if (
-        !approvalIds.every((approvalId) =>
-          turn?.toolResults?.some(
-            ({ result }) =>
-              result.status === 'pending_approval' && result.approvalId === approvalId,
+      const turn = Object.values(thread.data.messages).find(
+        (message) =>
+          message.role === 'assistant' &&
+          message.senderId === participantId &&
+          approvalIds.every((approvalId) =>
+            message.toolResults?.some(({ result }) => result.approvalId === approvalId),
           ),
-        )
-      ) {
+      );
+      if (!turn) {
         return {
           conversationId,
           status: 'error',
-          error: 'Switch to the branch that requested this approval',
+          error: 'No saved tool turn matches this approval',
         };
       }
-      thread = thread.atBranch(thread.data.activeBranchHead);
+      if (!turn.toolResults?.some(({ result }) => result.status === 'pending_approval')) {
+        return { conversationId, status: 'success' };
+      }
+      const selected = findPendingToolTurn(thread.activeChain, participantId);
+      const head = selected?.id === turn.id ? thread.data.activeBranchHead : turn.id;
+      thread = thread.atBranch(head, head, true);
     }
-    const lastIncoming = [...chain]
+    const lastIncoming = [...thread.activeChain]
       .reverse()
       .find((m) => m.recipientId === participantId && m.role === 'user');
 
@@ -2709,7 +2728,18 @@ export class MessageRouter implements MessageRouterPort {
                 backgroundThread.observedHead,
               )
             : backgroundThread;
-        await this.dispatchApprovalRequests(noticeThread, opts, completed.result.approvalRequests);
+        // A compaction approval has its own durable continuation and event.
+        // Appending a notice to its parent would invalidate the required head.
+        const approvals = opts.context.pendingApprovalRegistry as
+          PendingApprovalRegistry | undefined;
+        const requests =
+          backgroundThread.branchHead === undefined
+            ? completed.result.approvalRequests
+            : completed.result.approvalRequests.filter(
+                ({ approvalId }) =>
+                  approvals?.getRecord(approvalId)?.continuation?.kind !== 'automation_compaction',
+              );
+        await this.dispatchApprovalRequests(noticeThread, opts, requests);
       }
       if (completed.message) {
         await this.deliverReplyTo(backgroundThread, completed.message, opts, depth);

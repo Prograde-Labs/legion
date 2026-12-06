@@ -567,7 +567,12 @@ export class AgentRuntime implements Runtime {
     context: RuntimeContext,
   ): Promise<PendingApproval[] | null> {
     const updatedResults: ToolCallResult[] = [...(lastMsg.toolResults ?? [])];
-    const stillPending: PendingApproval[] = [];
+    const stillPending = updatedResults.flatMap(({ result }) => {
+      if (result.status !== 'pending_approval' || !result.approvalId) return [];
+      const pending = context.pendingApprovalRegistry.get(result.approvalId);
+      return pending ? [pending] : [];
+    });
+    if (stillPending.length) return stillPending;
 
     for (let i = 0; i < updatedResults.length; i++) {
       const tr = updatedResults[i];
@@ -578,11 +583,7 @@ export class AgentRuntime implements Runtime {
 
       const decision = context.pendingApprovalRegistry.getDecision(approvalId);
 
-      if (!decision) {
-        const pending = context.pendingApprovalRegistry.get(approvalId);
-        if (pending) stillPending.push(pending);
-        continue;
-      }
+      if (!decision) continue;
 
       if (!decision.approved) {
         updatedResults[i] = {
@@ -657,16 +658,15 @@ export class AgentRuntime implements Runtime {
       });
     }
 
-    if (stillPending.length > 0) {
-      return stillPending;
-    }
-
     if (context.signal?.aborted) return stillPending;
 
     // All resolved — update the conversation message in place.
     await (context.conversation as ConversationThread).updateToolResults(
       lastMsg.id,
-      updatedResults,
+      updatedResults.map((entry, index) => {
+        const approvalId = lastMsg.toolResults?.[index].result.approvalId;
+        return approvalId ? { ...entry, result: { ...entry.result, approvalId } } : entry;
+      }),
     );
     return null;
   }

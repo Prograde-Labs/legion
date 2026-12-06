@@ -62,12 +62,15 @@ export function appendMessage(
   };
 }
 
-export function getActiveChain(conversation: ConversationData): MessageData[] {
+export function getActiveChain(
+  conversation: ConversationData,
+  includeSuperseded = false,
+): MessageData[] {
   const chain: MessageData[] = [];
   if (!conversation.activeBranchHead) return chain;
   let current: MessageData | undefined = conversation.messages[conversation.activeBranchHead];
   while (current) {
-    if (current.status !== 'active') {
+    if (current.status !== 'active' && !(includeSuperseded && current.status === 'superseded')) {
       // A non-active node in the line of ancestry invalidates this path.
       return [];
     }

@@ -799,7 +799,7 @@ watch(
       <div
         v-if="rows.length || tailApprovals.length || waitingForReply || streamTimedOut !== null"
         ref="transcriptEl"
-        class="mx-auto flex w-full max-w-3xl shrink-0 flex-col gap-6 px-4 py-5 md:px-6"
+        class="group/transcript mx-auto flex w-full max-w-3xl shrink-0 flex-col gap-6 px-4 py-5 md:px-6"
       >
         <div
           v-for="{ key, message, live, streaming, calls } in rows"
@@ -835,10 +835,8 @@ watch(
               @open="(tool, payload) => emit('open', tool, payload)"
             >
               <template v-if="conversationId && !live" #actions="{ message: msg }">
-                <div
-                  class="group/actions flex flex-wrap items-center gap-2 text-muted has-[form]:self-stretch"
-                >
-                  <div class="contents group-has-[form]/actions:hidden">
+                <div class="flex flex-wrap items-center gap-2 text-muted has-[form]:self-stretch">
+                  <div class="contents group-has-[[data-test=edit-area]]/transcript:hidden">
                     <ForkControls
                       :conversation-id="conversationId"
                       :message="msg"

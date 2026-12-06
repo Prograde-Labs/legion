@@ -2097,7 +2097,7 @@ export class MiddlewareRunner {
   private async refreshThread(thread: ConversationThread): Promise<void> {
     const stored = await this.dependencies.conversationStore.load(thread.id);
     if (!stored) throw new TypeError('Middleware conversation must exist in storage');
-    thread.data = stored;
+    thread.refreshFrom(stored);
   }
 
   private buildPhaseSnapshots(input: CommonInput): PhaseSnapshots {
