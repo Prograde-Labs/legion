@@ -4,6 +4,8 @@ import { useLegionApi } from '../composables/useLegionApi.js';
 import { useToolStream } from '../composables/useToolStream.js';
 import { useWebSocket } from '../composables/useWebSocket.js';
 import MessagePart from './MessagePart.vue';
+import ToolCallList from './ToolCallList.vue';
+import { pairToolCalls, type LiveToolCall, type ToolCallPair } from './toolActivity.js';
 import ForkControls from './ForkControls.vue';
 import MessageActions from './MessageActions.vue';
 import ApprovalCard from './ApprovalCard.vue';
@@ -63,7 +65,7 @@ let lastHighlight: string | undefined;
 
 interface LiveTurn {
   message: MessageData;
-  calls: Array<{ id: string; index: number; name: string; preview: string }>;
+  calls: Array<LiveToolCall & { index: number }>;
   savedId?: string;
 }
 
@@ -261,6 +263,69 @@ const approvalsByMessage = computed(() => {
 
 function approvalsFor(message: MessageWithAlternates): PendingApproval[] {
   return approvalsByMessage.value.get(message.id) ?? [];
+}
+
+type TranscriptRow = (typeof rows.value)[number];
+interface ToolGroup {
+  kind: 'tools';
+  key: string;
+  batches: Array<{ row: TranscriptRow; pairs: ToolCallPair[]; toolOnly: boolean }>;
+  count: number;
+  running: number;
+  failed: number;
+}
+
+const transcript = computed(() => {
+  const entries: Array<{ kind: 'message'; key: string; row: TranscriptRow } | ToolGroup> = [];
+  let group: ToolGroup | undefined;
+  for (const row of rows.value) {
+    const { message } = row;
+    const pairs = message.type === 'summary' ? [] : pairToolCalls(message, row.calls);
+    const hasControls = !!message.alternates?.length || approvalsFor(message).length > 0;
+    const toolOnly =
+      pairs.length > 0 &&
+      message.role === 'assistant' &&
+      !message.content &&
+      !message.reasoning &&
+      !hasControls;
+    if (!toolOnly) {
+      entries.push({ kind: 'message', key: row.key, row });
+      group = undefined;
+    }
+    if (!pairs.length) continue;
+
+    if (!group) {
+      // Reconciliation reuses the live row key when call IDs match saved history.
+      group = {
+        kind: 'tools',
+        key: `tools:${row.key}`,
+        batches: [],
+        count: 0,
+        running: 0,
+        failed: 0,
+      };
+      entries.push(group);
+    }
+    group.batches.push({ row, pairs, toolOnly });
+    group.count += pairs.length;
+    group.running += pairs.filter(({ status }) => status === 'running').length;
+    group.failed += pairs.filter(({ status }) => status === 'error').length;
+    if (hasControls) group = undefined;
+  }
+  return entries;
+});
+
+function authorFor(message: MessageData): string {
+  return message.senderId === auth.participantId.value
+    ? 'You'
+    : participantNames.value.get(message.senderId) || message.senderId;
+}
+
+function isHighlighted(message: MessageData): boolean {
+  return (
+    message.id === props.highlight?.outboundMessageId ||
+    message.id === props.highlight?.replyMessageId
+  );
 }
 
 // Compact action (review feedback #11): manual compaction from the thread
@@ -693,7 +758,8 @@ function scrollToMessage(messageId: string): boolean {
   const target = el?.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`);
   if (!el || !target) return false;
   followTail.value = false;
-  const position = target.getBoundingClientRect();
+  const anchor = target.closest('details[data-test="tool-group"]:not([open])') ?? target;
+  const position = anchor.getBoundingClientRect();
   el.scrollTop +=
     position.top - el.getBoundingClientRect().top - (el.clientHeight - position.height) / 2;
   return true;
@@ -802,68 +868,104 @@ watch(
         ref="transcriptEl"
         class="group/transcript mx-auto flex w-full max-w-3xl shrink-0 flex-col gap-6 px-4 py-5 md:px-6"
       >
-        <div
-          v-for="{ key, message, live, streaming, calls } in rows"
-          :key="key"
-          class="min-w-0"
-          :data-message-id="message.id"
-          :data-test="live && message.role === 'assistant' ? 'streaming-part' : undefined"
-        >
+        <template v-for="entry in transcript" :key="entry.key">
           <div
-            :data-highlight="
-              highlight &&
-              (message.id === highlight.outboundMessageId ||
-                message.id === highlight.replyMessageId)
-                ? 'true'
+            v-if="entry.kind === 'message'"
+            class="min-w-0"
+            :data-message-id="entry.row.message.id"
+            :data-test="
+              entry.row.live && entry.row.message.role === 'assistant'
+                ? 'streaming-part'
                 : undefined
             "
+          >
+            <div
+              :data-highlight="isHighlighted(entry.row.message) ? 'true' : undefined"
+              :class="{ 'ring-1 ring-accent': isHighlighted(entry.row.message) }"
+            >
+              <MessagePart
+                :message="entry.row.message"
+                :author="authorFor(entry.row.message)"
+                :streaming="entry.row.streaming"
+                hide-tools
+                @open="(tool, payload) => emit('open', tool, payload)"
+              >
+                <template v-if="conversationId && !entry.row.live" #actions="{ message: msg }">
+                  <div
+                    class="flex flex-wrap items-center gap-2 text-muted has-[form]:self-stretch"
+                    :inert="switchingBranch"
+                  >
+                    <div class="contents group-has-[[data-test=edit-area]]/transcript:hidden">
+                      <ForkControls
+                        :conversation-id="conversationId"
+                        :message="msg"
+                        @switching="switchingBranch = $event"
+                        @switched="void refresh().finally(() => (switchingBranch = false))"
+                      />
+                    </div>
+                    <MessageActions
+                      :conversation-id="conversationId"
+                      :message="msg"
+                      @mutated="load"
+                    />
+                  </div>
+                </template>
+              </MessagePart>
+              <ApprovalCard
+                v-for="a in approvalsFor(entry.row.message)"
+                :key="a.approvalId"
+                :approval="a"
+                @resolved="onResolved(a.approvalId)"
+              />
+            </div>
+          </div>
+          <details
+            v-else
+            data-test="tool-group"
+            class="w-fit max-w-full min-w-0 rounded-lg border border-line bg-surface text-sm has-[form]:w-full"
             :class="{
-              'ring-1 ring-accent':
-                highlight &&
-                (message.id === highlight.outboundMessageId ||
-                  message.id === highlight.replyMessageId),
+              'ring-1 ring-accent': entry.batches.some(
+                ({ row, toolOnly }) => toolOnly && isHighlighted(row.message),
+              ),
             }"
           >
-            <MessagePart
-              :message="message"
-              :author="
-                message.senderId === auth.participantId.value
-                  ? 'You'
-                  : participantNames.get(message.senderId) || message.senderId
-              "
-              :streaming="streaming"
-              :live-calls="calls"
-              @open="(tool, payload) => emit('open', tool, payload)"
+            <summary
+              class="cursor-pointer rounded-lg px-3 py-2 text-muted hover:text-ink focus-visible:outline-accent"
             >
-              <template v-if="conversationId && !live" #actions="{ message: msg }">
+              {{ entry.count }} {{ entry.count === 1 ? 'tool call' : 'tool calls' }}
+              <span v-if="entry.running"> · {{ entry.running }} running</span>
+              <span v-if="entry.failed" class="text-danger"> · {{ entry.failed }} failed</span>
+            </summary>
+            <div class="flex min-w-0 flex-col gap-2 px-3 pb-3">
+              <div
+                v-for="{ row, pairs, toolOnly } in entry.batches"
+                :key="row.key"
+                class="flex min-w-0 flex-col items-start gap-1"
+                :data-message-id="toolOnly ? row.message.id : undefined"
+                :data-test="row.live && toolOnly ? 'streaming-part' : undefined"
+              >
+                <p v-if="toolOnly" class="max-w-full truncate text-xs font-semibold text-muted">
+                  {{ authorFor(row.message) }}
+                </p>
+                <ToolCallList
+                  :pairs="pairs"
+                  @open="(tool, payload) => emit('open', tool, payload)"
+                />
                 <div
+                  v-if="toolOnly && conversationId && !row.live"
                   class="flex flex-wrap items-center gap-2 text-muted has-[form]:self-stretch"
                   :inert="switchingBranch"
                 >
-                  <div class="contents group-has-[[data-test=edit-area]]/transcript:hidden">
-                    <ForkControls
-                      :conversation-id="conversationId"
-                      :message="msg"
-                      @switching="switchingBranch = $event"
-                      @switched="void refresh().finally(() => (switchingBranch = false))"
-                    />
-                  </div>
                   <MessageActions
                     :conversation-id="conversationId"
-                    :message="msg"
+                    :message="row.message"
                     @mutated="load"
                   />
                 </div>
-              </template>
-            </MessagePart>
-            <ApprovalCard
-              v-for="a in approvalsFor(message)"
-              :key="a.approvalId"
-              :approval="a"
-              @resolved="onResolved(a.approvalId)"
-            />
-          </div>
-        </div>
+              </div>
+            </div>
+          </details>
+        </template>
         <ApprovalCard
           v-for="a in tailApprovals"
           :key="a.approvalId"

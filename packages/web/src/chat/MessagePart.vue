@@ -4,49 +4,19 @@ import type { MessageData } from '@legion-collective/types';
 import MarkdownContent from '../components/MarkdownContent.vue';
 import ReasoningDisclosure from '../components/conversations/ReasoningDisclosure.vue';
 import CompactionNotice from './CompactionNotice.vue';
-import ToolCallChip from './ToolCallChip.vue';
-import { lookupRenderer } from '../renderers/registry.js';
+import ToolCallList from './ToolCallList.vue';
+import { pairToolCalls, type LiveToolCall } from './toolActivity.js';
 
 const props = defineProps<{
   message: MessageData;
   author?: string;
   streaming?: boolean;
-  liveCalls?: Array<{ id: string; name: string; preview: string }>;
+  liveCalls?: LiveToolCall[];
+  hideTools?: boolean;
 }>();
 
-type ToolCallData = NonNullable<MessageData['toolCalls']>[number];
-type ToolCallResult = NonNullable<MessageData['toolResults']>[number];
-
 const emit = defineEmits<{ open: [tool: string, payload: Record<string, unknown>] }>();
-
-const toolPairs = computed(() => {
-  if (props.liveCalls?.length) {
-    return props.liveCalls.map((call) => ({
-      call: { id: call.id, name: call.name, arguments: {} },
-      result: undefined,
-      preview: call.preview,
-    }));
-  }
-  const calls: ToolCallData[] = props.message.toolCalls ?? [];
-  const results = new Map<string, ToolCallResult>(
-    (props.message.toolResults ?? []).map((r) => [r.id, r]),
-  );
-  return calls.map((c) => ({
-    call: c,
-    result: results.get(c.id),
-    preview: undefined,
-  }));
-});
-
-function summarizeArgs(args: string): string {
-  const text = args.trim();
-  return text.length > 80 ? `${text.slice(0, 80)}…` : text;
-}
-
-function chipStatus(result?: ToolCallResult): 'running' | 'done' | 'error' {
-  if (!result) return 'running';
-  return result.result.status === 'error' ? 'error' : 'done';
-}
+const toolPairs = computed(() => pairToolCalls(props.message, props.liveCalls));
 </script>
 
 <template>
@@ -75,46 +45,11 @@ function chipStatus(result?: ToolCallResult): 'running' | 'done' | 'error' {
       >
         <MarkdownContent :content="message.content" class="max-w-full overflow-x-auto" />
       </div>
-      <div v-if="toolPairs.length" class="flex max-w-full min-w-0 flex-col items-start gap-1.5">
-        <div
-          v-for="pair in toolPairs"
-          :key="pair.call.id"
-          data-test="tool-call"
-          class="flex max-w-full flex-col items-start gap-1"
-        >
-          <ToolCallChip
-            :tool="pair.call.name"
-            :status="chipStatus(pair.result)"
-            :disabled="pair.preview !== undefined"
-            :payload="{
-              tool: pair.call.name,
-              callId: pair.call.id,
-              args: pair.call.arguments,
-              result: pair.result?.result,
-            }"
-            @open="(tool, payload) => emit('open', tool, payload)"
-          />
-          <span
-            v-if="pair.preview?.trim()"
-            data-test="tool-args"
-            class="max-w-full truncate px-1 font-mono text-xs text-faint"
-          >
-            {{ summarizeArgs(pair.preview) }}
-          </span>
-          <details
-            v-if="pair.result"
-            class="max-w-full overflow-auto rounded-lg border border-line bg-surface px-2 py-1.5"
-          >
-            <summary class="cursor-pointer text-xs text-faint">Result</summary>
-            <component
-              :is="lookupRenderer(pair.call.name)"
-              :tool="pair.call.name"
-              :args="pair.call.arguments"
-              :result="pair.result.result"
-            />
-          </details>
-        </div>
-      </div>
+      <ToolCallList
+        v-if="!hideTools"
+        :pairs="toolPairs"
+        @open="(tool, payload) => emit('open', tool, payload)"
+      />
     </template>
     <slot name="actions" :message="message" />
   </article>

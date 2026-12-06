@@ -153,14 +153,14 @@ const CHAIN = [
   },
 ];
 
-function stubFetch(): void {
+function stubFetch(messages: unknown[] = CHAIN): void {
   vi.stubGlobal(
     'fetch',
     vi
       .fn()
       .mockResolvedValue(
         new Response(
-          JSON.stringify({ result: { status: 'success', data: { id: 'c1', messages: CHAIN } } }),
+          JSON.stringify({ result: { status: 'success', data: { id: 'c1', messages } } }),
           { status: 200 },
         ),
       ),
@@ -222,12 +222,57 @@ describe('Thread', () => {
     stubFetch();
   });
 
-  it('renders text parts as markdown and tool calls as chips', async () => {
+  it('renders text as markdown and puts even one tool call in a collapsed disclosure', async () => {
     const wrapper = mount(Thread, { props: { conversationId: 'c1' } });
     await vi.waitFor(() => expect(wrapper.find('[data-test="msg"]').exists()).toBe(true));
     expect(wrapper.find('.md-content').exists()).toBe(true);
-    const chip = wrapper.find('[data-test="tool-chip"]');
+    const group = wrapper.get<HTMLDetailsElement>('[data-test="tool-group"]');
+    expect(group.get('summary').text()).toBe('1 tool call');
+    expect(group.element.open).toBe(false);
+    await group.get('summary').trigger('click');
+    const chip = group.get('[data-test="tool-chip"]');
     expect(chip.text()).toContain('mcp__filesystem__read_file');
+    expect(group.get('[data-test="tool-call"] details').text()).toContain('file-a');
+  });
+
+  it('groups adjacent saved tools across iterations without crossing visible text', async () => {
+    const first = { ...CHAIN[1], content: '' };
+    const failed = {
+      ...first,
+      id: 'm3',
+      toolCalls: [{ id: 'tc2', name: 'failed_tool', arguments: {} }],
+      toolResults: [{ id: 'tc2', result: { status: 'error', error: 'missing file' } }],
+    };
+    const text = { ...CHAIN[0], id: 'm4', role: 'assistant', content: 'Trying another way.' };
+    const last = {
+      ...text,
+      id: 'm5',
+      content: '',
+      toolCalls: [{ id: 'tc3', name: 'other_tool', arguments: {} }],
+    };
+    stubFetch([CHAIN[0], first, failed, text, last]);
+
+    const wrapper = mount(Thread, { props: { conversationId: 'c1' } });
+    await flushPromises();
+    const groups = wrapper.findAll<HTMLDetailsElement>('[data-test="tool-group"]');
+    expect(groups).toHaveLength(2);
+    expect(groups[0].get('summary').text()).toMatch(/2 tool calls.*1 failed/);
+    expect(groups[1].get('summary').text()).toMatch(/^1 tool call/);
+    expect(groups.map((group) => group.element.open)).toEqual([false, false]);
+    expect(
+      wrapper
+        .findAll('[data-test="tool-group"] > summary, [data-test="bubble"]')
+        .map((part) => part.text()),
+    ).toEqual([
+      'list the files',
+      expect.stringContaining('2 tool calls'),
+      'Trying another way.',
+      expect.stringContaining('1 tool call'),
+    ]);
+    expect(groups[0].findAll('[data-test="tool-chip"]').map((chip) => chip.text())).toEqual([
+      expect.stringContaining('mcp__filesystem__read_file'),
+      expect.stringContaining('failed_tool'),
+    ]);
   });
 
   it('shows a thinking indicator while the activity stream reports an iteration', async () => {
@@ -351,6 +396,7 @@ describe('Thread', () => {
     // vi.waitFor only retries on a thrown error in vitest 5 (a falsy return
     // resolves immediately), so use the throwing-assertion form (same as test 1).
     await vi.waitFor(() => expect(wrapper.find('[data-test="tool-chip"]').exists()).toBe(true));
+    wrapper.get<HTMLDetailsElement>('[data-test="tool-group"]').element.open = true;
     await wrapper.find('[data-test="tool-chip"]').trigger('click');
     expect(wrapper.emitted('open')?.[0]?.[0]).toBe('mcp__filesystem__read_file');
   });
@@ -396,8 +442,9 @@ describe('Thread', () => {
       },
     ]);
     const wrapper = mount(Thread, { props: { conversationId: 'c1' } });
-    await vi.waitFor(() => expect(wrapper.findAll('[data-test="msg"]').length).toBe(2));
+    await vi.waitFor(() => expect(wrapper.findAll('[data-test="tool-group"]')).toHaveLength(2));
     expect(wrapper.findAll('[data-test="approval-card"]')).toHaveLength(1);
+    expect(wrapper.get('[data-test="approval-card"]').element.closest('details')).toBeNull();
     // ...and it sits on the FIRST matching message, not the later duplicate.
     expect(
       wrapper.find('[data-message-id="m1"]').findAll('[data-test="approval-card"]'),
@@ -417,6 +464,8 @@ describe('Thread', () => {
       content: 'work done',
       reasoning: 'plan',
       status: 'active',
+      toolCalls: [{ id: 'handoff-call', name: 'search_notes', arguments: {} }],
+      toolResults: [{ id: 'handoff-call', result: { status: 'success', data: 'found it' } }],
     };
     let finishLoad!: (response: Response) => void;
     const reload = new Promise<Response>((resolve) => {
@@ -461,12 +510,21 @@ describe('Thread', () => {
     mocks.streamChunkHandler?.({ type: 'iteration_start' });
     mocks.streamChunkHandler?.({ type: 'reasoning_delta', delta: 'plan' });
     mocks.streamChunkHandler?.({ type: 'text_delta', delta: 'work' });
+    mocks.streamChunkHandler?.({
+      type: 'tool_call_start',
+      id: 'handoff-call',
+      index: 0,
+      name: 'search_notes',
+    });
     await vi.waitFor(() =>
       expect(wrapper.find('[data-test="streaming-part"]').exists()).toBe(true),
     );
     const liveRow = wrapper.get('[data-test="streaming-part"]');
     const reasoning = liveRow.get<HTMLDetailsElement>('details[data-reasoning]').element;
     reasoning.open = true;
+    const toolGroup = wrapper.findAll<HTMLDetailsElement>('[data-test="tool-group"]').at(-1)!;
+    expect(toolGroup.get('summary').text()).toMatch(/1 tool call.*1 running/);
+    toolGroup.element.open = true;
     mocks.streamChunkHandler?.({
       type: 'stream:done',
       result: { status: 'success', data: { conversationId: 'c1', storedMessageId: 'saved-reply' } },
@@ -487,6 +545,11 @@ describe('Thread', () => {
     expect(savedRow.element).toBe(liveRow.element);
     expect(savedRow.get('details[data-reasoning]').element).toBe(reasoning);
     expect(reasoning.open).toBe(true);
+    const savedGroup = wrapper.findAll<HTMLDetailsElement>('[data-test="tool-group"]').at(-1)!;
+    expect(savedGroup.element).toBe(toolGroup.element);
+    expect(savedGroup.element.open).toBe(true);
+    expect(savedGroup.get('summary').text()).toBe('1 tool call');
+    expect(savedGroup.get('[data-test="tool-call"] details').text()).toContain('found it');
     expect(savedRow.text()).toContain('work done');
     expect(wrapper.find('[data-test="streaming-part"]').exists()).toBe(false);
     expect(wrapper.vm).toMatchObject({ loadingSavedReply: false });
@@ -592,58 +655,61 @@ describe('Thread', () => {
     expect(wrapper.find('[data-test="stream-error"]').exists()).toBe(false);
   });
 
-  it('renders live tools with the same chips as saved tool calls', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({ result: { status: 'success', data: { id: 'c1', messages: CHAIN } } }),
-          { status: 200 },
-        ),
-      )
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ streamId: 's1', conversationId: 'c1' }), { status: 200 }),
-      )
-      .mockResolvedValue(
-        new Response(
-          JSON.stringify({ result: { status: 'success', data: { id: 'c1', messages: CHAIN } } }),
-          { status: 200 },
-        ),
+  it.each(['full', 'minimal'] as const)(
+    'respects %s detail for live tool calls',
+    async (detail) => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({ result: { status: 'success', data: { id: 'c1', messages: CHAIN } } }),
+            { status: 200 },
+          ),
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ streamId: 's1', conversationId: 'c1' }), { status: 200 }),
+        )
+        .mockResolvedValue(
+          new Response(
+            JSON.stringify({ result: { status: 'success', data: { id: 'c1', messages: CHAIN } } }),
+            { status: 200 },
+          ),
+        );
+      vi.stubGlobal('fetch', fetchMock);
+      const wrapper = mount(Thread, { props: { conversationId: 'c1' } });
+      await vi.waitFor(() => expect(wrapper.find('[data-test="msg"]').exists()).toBe(true));
+
+      await wrapper.vm.send('agent-a', 'do the thing', detail);
+
+      mocks.streamChunkHandler?.({ type: 'iteration_start', iteration: 0 });
+      mocks.streamChunkHandler?.({
+        type: 'tool_call_start',
+        index: 0,
+        id: 'c1',
+        name: 'search_notes',
+      });
+      mocks.streamChunkHandler?.({
+        type: 'tool_call_args_delta',
+        index: 0,
+        delta: '{"query":"legion"}',
+      });
+
+      await wrapper.vm.$nextTick();
+      if (detail === 'full') {
+        const live = wrapper.get('[data-test="streaming-part"]');
+        expect(live.get('[data-test="tool-chip"]').text()).toContain('search_notes');
+        expect(live.get('[data-test="tool-args"]').text()).toContain('legion');
+      } else {
+        expect(wrapper.find('[data-test="streaming-part"]').exists()).toBe(false);
+        expect(wrapper.findAll('[data-test="tool-group"]')).toHaveLength(1); // Only saved activity.
+      }
+
+      mocks.streamChunkHandler?.({ type: 'stream:done', result: null });
+      await vi.waitFor(() =>
+        expect(wrapper.find('[data-test="streaming-part"]').exists()).toBe(false),
       );
-    vi.stubGlobal('fetch', fetchMock);
-    const wrapper = mount(Thread, { props: { conversationId: 'c1' } });
-    await vi.waitFor(() => expect(wrapper.find('[data-test="msg"]').exists()).toBe(true));
-
-    await (wrapper.vm as unknown as { send: (to: string, message: string) => Promise<void> }).send(
-      'agent-a',
-      'do the thing',
-    );
-
-    mocks.streamChunkHandler?.({ type: 'iteration_start', iteration: 0 });
-    mocks.streamChunkHandler?.({
-      type: 'tool_call_start',
-      index: 0,
-      id: 'c1',
-      name: 'search_notes',
-    });
-    mocks.streamChunkHandler?.({
-      type: 'tool_call_args_delta',
-      index: 0,
-      delta: '{"query":"legion"}',
-    });
-
-    await vi.waitFor(() =>
-      expect(wrapper.find('[data-test="streaming-part"]').exists()).toBe(true),
-    );
-    const live = wrapper.get('[data-test="streaming-part"]');
-    expect(live.get('[data-test="tool-chip"]').text()).toContain('search_notes');
-    expect(live.get('[data-test="tool-args"]').text()).toContain('legion');
-
-    mocks.streamChunkHandler?.({ type: 'stream:done', result: null });
-    await vi.waitFor(() =>
-      expect(wrapper.find('[data-test="streaming-part"]').exists()).toBe(false),
-    );
-  });
+    },
+  );
 
   it('keys tool calls per iteration so repeated provider indexes do not collide', async () => {
     const fetchMock = vi
