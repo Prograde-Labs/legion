@@ -9,6 +9,7 @@ import { lookupRenderer } from '../renderers/registry.js';
 
 const props = defineProps<{
   message: MessageData;
+  author?: string;
   streaming?: boolean;
   liveCalls?: Array<{ id: string; name: string; preview: string }>;
 }>();
@@ -51,11 +52,12 @@ function chipStatus(result?: ToolCallResult): 'running' | 'done' | 'error' {
 <template>
   <article
     data-test="msg"
-    class="flex flex-col gap-2"
+    class="flex min-w-0 flex-col gap-2"
     :class="message.role === 'user' ? 'items-end' : 'items-start'"
   >
     <CompactionNotice v-if="message.type === 'summary'" :message="message" />
     <template v-else>
+      <p v-if="author" class="max-w-full truncate text-xs font-semibold text-muted">{{ author }}</p>
       <ReasoningDisclosure
         v-if="message.reasoning"
         :content="message.reasoning"
@@ -64,12 +66,16 @@ function chipStatus(result?: ToolCallResult): 'running' | 'done' | 'error' {
       <div
         v-if="message.content"
         data-test="bubble"
-        class="max-w-[85%] rounded-lg px-3 py-2"
-        :class="message.role === 'user' ? 'bg-bubble-user' : 'bg-bubble-assistant'"
+        class="min-w-0 text-[0.9375rem] leading-relaxed [overflow-wrap:anywhere]"
+        :class="
+          message.role === 'user'
+            ? 'max-w-[90%] rounded-2xl rounded-tr-md bg-bubble-user px-4 py-2.5'
+            : 'w-full'
+        "
       >
-        <MarkdownContent :content="message.content" class="md-content" />
+        <MarkdownContent :content="message.content" class="max-w-full overflow-x-auto" />
       </div>
-      <div v-if="toolPairs.length" class="flex max-w-[85%] flex-col items-start gap-1.5">
+      <div v-if="toolPairs.length" class="flex max-w-full min-w-0 flex-col items-start gap-1.5">
         <div
           v-for="pair in toolPairs"
           :key="pair.call.id"
@@ -94,7 +100,10 @@ function chipStatus(result?: ToolCallResult): 'running' | 'done' | 'error' {
           >
             {{ summarizeArgs(pair.preview) }}
           </span>
-          <details v-if="pair.result" class="rounded-md border border-line bg-surface px-2 py-1.5">
+          <details
+            v-if="pair.result"
+            class="max-w-full overflow-auto rounded-lg border border-line bg-surface px-2 py-1.5"
+          >
             <summary class="cursor-pointer text-xs text-faint">Result</summary>
             <component
               :is="lookupRenderer(pair.call.name)"

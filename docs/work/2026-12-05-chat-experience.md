@@ -57,8 +57,9 @@ Chat file paths above are relative to `packages/web/src/chat/`, except `AppShell
       commits: [6eee6f2]
 - [~] 2. Make conversations easy to find and switch. Give the list a clear active state and consistent selection behavior. On mobile, label the drawer, support Escape and backdrop dismissal, and restore focus appropriately on dismiss or selection.
       files: `packages/web/src/chat/ChatView.vue`, `packages/web/src/chat/ConversationList.vue`, `packages/web/src/chat/ChatView.test.ts`, `packages/web/src/chat/ConversationList.test.ts`
-- [ ] 3. Refresh the visual hierarchy of the thread. Align the transcript and composer, make the primary and secondary controls visually distinct, and apply consistent spacing, type, surfaces, and empty states. Keep message and branch actions reachable on touch and keyboard, contain wide content, and retain shared rendering for live and saved replies.
-      files: `packages/web/src/chat/Thread.vue`, `packages/web/src/chat/Thread.test.ts`
+      commits: [2e12983]
+- [~] 3. Refresh the visual hierarchy of the thread. Align the transcript and composer, make the primary and secondary controls visually distinct, and apply consistent spacing, type, surfaces, and empty states. Keep message and branch actions reachable on touch and keyboard, contain wide content, and retain shared rendering for live and saved replies.
+      files: `packages/web/src/chat/Thread.vue`, `packages/web/src/chat/MessagePart.vue`, `packages/web/src/chat/MessagePart.test.ts`, `packages/web/src/chat/ChatView.vue`
 - [ ] 4. Make following the conversation predictable. Keep the reader’s position across live updates, content resizing, and the saved-reply handoff. Add a keyboard-accessible “Jump to latest” control and preserve intentional deep-link jumps.
       files: `packages/web/src/chat/Thread.vue`, `packages/web/src/chat/Thread.test.ts`
 - [ ] 5. Give each conversation its own draft during navigation in the open tab. Keep the multiline composer stable on touch and with a desktop keyboard. Preserve follow-up text when a new chat gains a saved ID. Cover input method composition and the transition with focused tests.

@@ -267,23 +267,30 @@ function onDockJump(messageId: string): void {
           {{ title }}
         </h1>
       </header>
-      <Thread ref="threadRef" :conversation-id="activeId" @open="onChipOpen" @created="onCreated" />
-      <div
-        v-if="isDraft && !streaming && !threadRef?.hasDraftMessage"
-        class="flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-4 overflow-y-auto px-6 py-3 text-center"
-      >
-        <p class="text-sm text-muted">Start a new conversation — pick a recipient.</p>
-        <div class="w-64" data-test="recipient-picker">
-          <SearchableCombobox
-            aria-label="Conversation recipient"
-            :options="recipientOptions"
-            placeholder="Search agents…"
-            :model-value="recipientId"
-            @select="recipientId = $event"
-            @update:model-value="recipientId = $event"
-          />
-        </div>
-      </div>
+      <Thread ref="threadRef" :conversation-id="activeId" @open="onChipOpen" @created="onCreated">
+        <template v-if="isDraft && !streaming && !threadRef?.hasDraftMessage" #empty>
+          <div
+            class="flex flex-1 flex-col items-center justify-center-safe gap-4 px-6 py-3 text-center"
+          >
+            <div>
+              <h2 class="text-xl font-semibold tracking-tight">Start a conversation</h2>
+              <p class="mt-1 text-sm text-muted">
+                Choose a recipient, then write your first message.
+              </p>
+            </div>
+            <div class="w-full max-w-xs" data-test="recipient-picker">
+              <SearchableCombobox
+                aria-label="Conversation recipient"
+                :options="recipientOptions"
+                placeholder="Search agents…"
+                :model-value="recipientId"
+                @select="recipientId = $event"
+                @update:model-value="recipientId = $event"
+              />
+            </div>
+          </div>
+        </template>
+      </Thread>
       <Composer
         :conversation-id="activeId"
         :recipient-id="conversationRecipient"

@@ -35,6 +35,9 @@ const approvals = useApprovals();
 const auth = useAuth();
 const toolAccess = useToolAccess();
 const { participants } = useParticipants();
+const participantNames = computed(
+  () => new Map(participants.value.map((participant) => [participant.id, participant.name])),
+);
 
 interface ConversationResponse {
   id: string;
@@ -568,7 +571,7 @@ watch(
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-1 flex-col">
+  <div class="flex min-h-0 basis-0 grow flex-col">
     <div v-if="error" data-test="thread-error" class="px-4 py-2 text-sm text-danger">
       {{ error }}
     </div>
@@ -590,7 +593,7 @@ watch(
     -->
     <div
       v-if="conversationId && canCompact"
-      class="flex items-center justify-end gap-2 border-b border-line px-4 py-1.5"
+      class="mx-auto flex w-full max-w-3xl shrink-0 items-center justify-end gap-2 px-4 pt-1 md:px-6"
     >
       <button
         v-if="!compactConfirm"
@@ -624,12 +627,19 @@ watch(
         </button>
       </template>
     </div>
-    <div ref="tailEl" class="min-h-0 flex-1 overflow-y-auto px-4 py-3" @scroll="onScroll">
-      <div class="mx-auto flex max-w-3xl flex-col gap-4">
+    <div
+      ref="tailEl"
+      class="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-contain"
+      @scroll="onScroll"
+    >
+      <div
+        v-if="rows.length || tailApprovals.length || waitingForReply || streamTimedOut !== null"
+        class="mx-auto flex w-full max-w-3xl shrink-0 flex-col gap-6 px-4 py-5 md:px-6"
+      >
         <div
           v-for="{ key, message, live, streaming, calls } in rows"
           :key="key"
-          class="flex flex-col gap-2"
+          class="min-w-0"
           :data-message-id="message.id"
           :data-test="live && message.role === 'assistant' ? 'streaming-part' : undefined"
         >
@@ -650,12 +660,17 @@ watch(
           >
             <MessagePart
               :message="message"
+              :author="
+                message.senderId === auth.participantId.value
+                  ? 'You'
+                  : participantNames.get(message.senderId) || message.senderId
+              "
               :streaming="streaming"
               :live-calls="calls"
               @open="(tool, payload) => emit('open', tool, payload)"
             >
               <template v-if="conversationId && !live" #actions="{ message: msg }">
-                <div class="mt-1 flex flex-wrap items-center gap-2">
+                <div class="flex flex-wrap items-center gap-2 text-muted">
                   <ForkControls :conversation-id="conversationId" :message="msg" @switched="load" />
                   <MessageActions
                     :conversation-id="conversationId"
@@ -695,6 +710,7 @@ watch(
           Stopped after {{ Math.round(streamTimedOut / 1000) }}s
         </div>
       </div>
+      <slot v-else name="empty" />
     </div>
   </div>
 </template>
