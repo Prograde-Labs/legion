@@ -88,6 +88,7 @@ function chipStatus(result?: ToolCallResult): 'running' | 'done' | 'error' {
             :disabled="pair.preview !== undefined"
             :payload="{
               tool: pair.call.name,
+              callId: pair.call.id,
               args: pair.call.arguments,
               result: pair.result?.result,
             }"

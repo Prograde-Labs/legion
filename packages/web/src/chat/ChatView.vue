@@ -129,6 +129,34 @@ const title = computed(
 // that conversation's persisted tab set. Watch extends the route->store glue
 // above rather than adding a second watcher on the same source.
 const dock = useDock();
+const dockToggle = ref<HTMLButtonElement | null>(null);
+const wideDock = window.matchMedia('(min-width: 1200px)');
+const dockOverlay = ref(!wideDock.matches);
+let dockOpener: HTMLElement | null = null;
+
+function updateDockLayout(event: MediaQueryListEvent): void {
+  dockOverlay.value = !event.matches;
+}
+onMounted(() => wideDock.addEventListener('change', updateDockLayout));
+onUnmounted(() => wideDock.removeEventListener('change', updateDockLayout));
+
+watch(dock.isOpen, async (open) => {
+  if (open) return;
+  await nextTick();
+  (dockOpener?.isConnected ? dockOpener : dockToggle.value)?.focus({ preventScroll: true });
+  dockOpener = null;
+});
+
+function rememberChip(event: MouseEvent): void {
+  if (!(event.target instanceof Element)) return;
+  const chip = event.target.closest<HTMLElement>('[data-test="tool-chip"]');
+  if (chip) dockOpener = chip;
+}
+
+function toggleDock(): void {
+  if (!dock.isOpen.value) dockOpener = dockToggle.value;
+  dock.isOpen.value = !dock.isOpen.value;
+}
 watch(
   () => store.activeId.value,
   (id) => {
@@ -289,6 +317,7 @@ async function onStop(): Promise<void> {
 function onChipOpen(tool: string, payload: Record<string, unknown>): void {
   const entry = lookupPanel(tool);
   dock.open({
+    id: typeof payload['callId'] === 'string' ? `call:${payload['callId']}` : undefined,
     kind: entry.component === CommunicatePanel ? 'communicate' : 'tool-detail',
     title: entry.title(payload),
     icon: '🔧',
@@ -297,6 +326,7 @@ function onChipOpen(tool: string, payload: Record<string, unknown>): void {
 }
 
 function onDockJump(messageId: string): void {
+  if (dockOverlay.value) dock.isOpen.value = false;
   threadRef.value?.scrollToMessage(messageId);
 }
 </script>
@@ -323,10 +353,11 @@ function onDockJump(messageId: string): void {
         <template v-if="drawerOpen" #header-actions>
           <button
             type="button"
+            aria-label="Close conversations"
             class="rounded px-2 py-1.5 text-xs text-muted hover:bg-surface-raised md:hidden"
             @click="closeDrawer()"
           >
-            Close
+            <span aria-hidden="true" class="text-lg leading-none">×</span>
           </button>
         </template>
       </ConversationList>
@@ -349,6 +380,29 @@ function onDockJump(messageId: string): void {
         <h1 ref="threadHeading" tabindex="-1" class="truncate text-sm font-semibold">
           {{ title }}
         </h1>
+        <button
+          ref="dockToggle"
+          type="button"
+          data-test="dock-toggle"
+          aria-label="Chat details"
+          :aria-expanded="dock.isOpen.value"
+          :aria-controls="dock.isOpen.value ? 'chat-details' : undefined"
+          class="ml-auto flex shrink-0 items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium text-muted hover:bg-surface-raised hover:text-ink"
+          :class="{ 'bg-accent-soft text-accent': dock.isOpen.value }"
+          @click="toggleDock"
+        >
+          <svg
+            aria-hidden="true"
+            class="size-4"
+            viewBox="0 0 20 20"
+            fill="none"
+            stroke="currentColor"
+          >
+            <rect x="2.5" y="4" width="15" height="12" rx="2" stroke-width="1.5" />
+            <path d="M12 4v12" stroke-width="1.5" />
+          </svg>
+          Details
+        </button>
       </header>
       <Thread
         ref="threadRef"
@@ -356,6 +410,7 @@ function onDockJump(messageId: string): void {
         @open="onChipOpen"
         @created="onCreated"
         @send-failed="onSendFailed"
+        @click.capture="rememberChip"
       >
         <template v-if="isDraft && !streaming && !threadRef?.hasDraftMessage" #empty>
           <div
@@ -456,16 +511,11 @@ function onDockJump(messageId: string): void {
         @stream-send="onStreamSend"
       />
     </div>
-    <!-- Right dock edge toggle (desktop affordance; dock covers full screen on mobile) -->
-    <button
-      type="button"
-      data-test="dock-toggle"
-      class="shrink-0 rounded-l-md border border-r-0 border-line px-1 py-3 text-xs text-muted hover:bg-surface"
-      aria-label="Toggle dock"
-      @click="dock.isOpen.value = !dock.isOpen.value"
-    >
-      ▸
-    </button>
-    <DockPanel v-if="dock.isOpen.value" class="shrink-0" @jump="onDockJump" />
+    <DockPanel
+      v-if="dock.isOpen.value"
+      :overlay="dockOverlay"
+      @close="dock.isOpen.value = false"
+      @jump="onDockJump"
+    />
   </div>
 </template>

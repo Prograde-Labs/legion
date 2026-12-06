@@ -399,6 +399,22 @@ describe('ChatView draft flow', () => {
     wrapper.unmount();
   });
 
+  it('returns focus to Details after closing the narrow dock', async () => {
+    vi.stubGlobal('fetch', stubExecute('conv-1'));
+    const router = makeRouter();
+    await router.push('/chat');
+    const wrapper = mount(ChatView, { attachTo: document.body, global: { plugins: [router] } });
+    const toggle = wrapper.get('[data-test="dock-toggle"]');
+    await toggle.trigger('click');
+    const close = wrapper.get('[aria-label="Close chat details"]');
+    expect(document.activeElement).toBe(close.element);
+    await close.trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-test="dock-root"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(toggle.element);
+    wrapper.unmount();
+  });
+
   it('closes the mobile drawer when the route returns to the draft', async () => {
     vi.stubGlobal('fetch', stubExecute('conv-1'));
     const router = makeRouter();
