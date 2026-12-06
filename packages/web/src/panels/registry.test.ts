@@ -121,6 +121,13 @@ describe('useDock', () => {
       icon: 'T',
       payload: { tool: 'a', result: legacy },
     });
+    dock.open({
+      id: 'call:["second","tc"]',
+      kind: 'tool-detail',
+      title: 'Legacy with a composite-looking call ID',
+      icon: 'T',
+      payload: { tool: 'a', result: legacy },
+    });
     const messages = ['first', 'second'].map((messageId) => {
       const payload = { tool: 'a', messageId, callId: 'tc', args: { turn: messageId } };
       dock.open({
@@ -140,6 +147,7 @@ describe('useDock', () => {
     dock.refreshToolResults('c1', messages);
 
     expect(dock.tabs.value.map((tab) => tab.payload['result'])).toEqual([
+      legacy,
       legacy,
       messages[0].toolResults[0].result,
       messages[1].toolResults[0].result,

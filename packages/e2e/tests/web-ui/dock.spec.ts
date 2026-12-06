@@ -224,7 +224,7 @@ test.describe('Tool dock', () => {
     const pending = { status: 'pending_approval', approvalId: 'waiting' };
     await page.addInitScript(
       ({ id, tool, pending }) => {
-        const tabId = `call:${JSON.stringify(['tool-reply', 'ls'])}`;
+        const tabId = `turn-call:${JSON.stringify(['tool-reply', 'ls'])}`;
         localStorage.setItem(
           `legion-dock-${id}`,
           JSON.stringify({

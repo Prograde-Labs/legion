@@ -38,7 +38,7 @@ export function lookupPanel(toolName: string): PanelEntry {
 }
 
 export function toolCallTabId(messageId: string, callId: string): string {
-  return `call:${JSON.stringify([messageId, callId])}`;
+  return `turn-call:${JSON.stringify([messageId, callId])}`;
 }
 
 registerPanel('communicate', {
