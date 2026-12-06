@@ -22,8 +22,12 @@ test.describe('Tool dock', () => {
     );
   });
 
-  test('clicking a tool chip opens the dock tab and closing works', async ({ authPage, api }) => {
+  test('tool details resize on desktop and become a modal at narrower widths', async ({
+    authPage,
+    api,
+  }, info) => {
     const { page } = authPage;
+    await page.setViewportSize({ width: 1440, height: 900 });
     const agent = `dock-agent-${Date.now()}`;
     data(
       await api.execute(token, 'create_agent', {
@@ -53,8 +57,98 @@ test.describe('Tool dock', () => {
     const dock = page.locator('[data-test="dock-root"]');
     await expect(dock).toBeVisible();
     await expect(page.locator('[data-test="dock-tab"]').first()).toBeVisible();
+    await expect(dock).toHaveAttribute('role', 'complementary');
+    const width = (await dock.boundingBox())!.width;
+    await page.getByRole('separator', { name: 'Resize chat details' }).press('ArrowLeft');
+    expect((await dock.boundingBox())!.width).toBeGreaterThan(width);
+    await expect(page.getByRole('textbox', { name: 'Message' })).toBeInViewport();
+    await page.screenshot({ path: info.outputPath('desktop-details.png') });
 
-    await page.locator('[data-test="dock-tab-close"]').first().click();
+    await page.setViewportSize({ width: 1200, height: 800 });
+    const resize = page.getByRole('separator', { name: 'Resize chat details' });
+    await expect(resize).toHaveAttribute('aria-valuemax', '432');
+    await resize.press('ArrowLeft');
+    expect((await dock.boundingBox())!.width).toBe(432);
+    await expect(resize).toHaveAttribute('aria-valuenow', '432');
+
+    await page.setViewportSize({ width: 390, height: 740 });
+    const dialog = page.getByRole('dialog', { name: 'Chat details' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Close chat details' })).toBeFocused();
+    await expect(dialog.locator('[data-test="panel-tool"]')).toContainText('list_participants');
+    await page.screenshot({ path: info.outputPath('phone-details.png') });
+    await page.keyboard.press('Escape');
     await expect(dock).toBeHidden();
+    await expect(chip).toBeFocused();
+    await chip.click();
+    await dialog.locator('[data-test="dock-tab-close"]').first().click();
+    await expect(dialog).toBeHidden();
+  });
+
+  test('scrolls a long sub-chat inside the details pane', async ({ authPage, api }) => {
+    const { page } = authPage;
+    await page.setViewportSize({ width: 1360, height: 700 });
+    const agent = `subchat-agent-${Date.now()}`;
+    data(
+      await api.execute(token, 'create_agent', {
+        id: agent,
+        name: 'Sub-chat agent',
+        systemPrompt: 'You are a deterministic e2e agent.',
+        model: { provider: 'dock-e2e-provider', model: 'mock-model' },
+        tools: {},
+      }),
+    );
+    const child = data<{ conversationId: string }>(
+      await api.execute(token, 'communicate', {
+        to: agent,
+        message: Array.from({ length: 65 }, (_, i) => `Sub-chat line ${i + 1}.`).join('\n\n'),
+      }),
+    );
+    const parent = 'subchat-test-parent';
+    await page.route('**/api/execute?stream=false', async (route) => {
+      const { tool, args } = route.request().postDataJSON();
+      if (tool !== 'get_conversation' || args?.conversationId !== parent) {
+        await route.continue();
+        return;
+      }
+      await route.fulfill({
+        json: {
+          result: {
+            status: 'success',
+            data: {
+              id: parent,
+              messages: [
+                {
+                  id: 'parent-reply',
+                  role: 'assistant',
+                  senderId: agent,
+                  recipientId: 'operator',
+                  content: 'See the sub-chat.',
+                  toolCalls: [{ id: 'sub-chat', name: 'communicate', arguments: {} }],
+                  toolResults: [
+                    {
+                      id: 'sub-chat',
+                      name: 'communicate',
+                      result: { status: 'success', data: child },
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      });
+    });
+    await page.goto(`/#/chat/${parent}`);
+    await page.locator('[data-test="tool-chip"]').click();
+    const subChat = page
+      .getByRole('complementary', { name: 'Chat details' })
+      .getByRole('region', { name: 'Conversation messages' });
+    await expect(subChat.getByText('Sub-chat line 65.', { exact: true })).toBeInViewport();
+    expect(await subChat.evaluate((el) => el.scrollHeight)).toBeGreaterThan(
+      await subChat.evaluate((el) => el.clientHeight),
+    );
+    await subChat.evaluate((el) => (el.scrollTop = 0));
+    await expect(subChat.getByText('Sub-chat line 1.', { exact: true })).toBeInViewport();
   });
 });

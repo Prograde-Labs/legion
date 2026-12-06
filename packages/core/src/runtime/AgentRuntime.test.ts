@@ -171,7 +171,7 @@ async function makeSetup(providerResponses: ScriptedProviderResponse[]) {
   return { context, thread, eventBus, inbound, router, providerRequests };
 }
 
-async function setupApprovalScenario(tmpDir: string) {
+async function setupApprovalScenario(tmpDir: string, toolCallCount = 1) {
   const storage = new MemoryStorage();
   await storage.writeJson('collective/participants/agent-1.json', {
     id: 'agent-1',
@@ -201,8 +201,10 @@ async function setupApprovalScenario(tmpDir: string) {
           return;
         }
       }
-      yield { type: 'tool_call_start', index: 0, id: 'tc-1', name: 'echo' };
-      yield { type: 'tool_call_args_delta', index: 0, delta: JSON.stringify({ text: 'hello' }) };
+      for (let index = 0; index < toolCallCount; index++) {
+        yield { type: 'tool_call_start', index, id: `tc-${index + 1}`, name: 'echo' };
+        yield { type: 'tool_call_args_delta', index, delta: JSON.stringify({ text: 'hello' }) };
+      }
       yield { type: 'done', stopReason: 'tool_calls' };
     },
   };
@@ -990,6 +992,58 @@ describe('AgentRuntime: auth – requires_approval policy', () => {
     expect(result.kind).toBe('pending_approval');
     expect(pendingApprovalRegistry.listPending()).toHaveLength(1);
     expect(thread.activeChain).toHaveLength(1);
+  });
+
+  it('discards the approval when its tool turn cannot be saved', async () => {
+    const { runtime, incoming, context, thread, pendingApprovalRegistry } =
+      await setupApprovalScenario(dir);
+    const root = await thread.append(incoming);
+    const branch = thread.atBranch(root.id);
+    context.conversation = branch;
+    vi.spyOn(branch, 'append').mockRejectedValueOnce(new Error('Conversation branch changed'));
+
+    await expect(runtime.handle(incoming, context)).resolves.toMatchObject({
+      kind: 'response',
+      content: expect.stringContaining('Conversation branch changed'),
+    });
+    expect(pendingApprovalRegistry.listPending()).toEqual([]);
+    expect(thread.activeChain).toHaveLength(1);
+  });
+
+  it('waits for every decision on a paused turn and records which calls executed', async () => {
+    const { runtime, incoming, context, thread, pendingApprovalRegistry } =
+      await setupApprovalScenario(dir, 2);
+    const root = await thread.append(incoming);
+    context.conversation = thread.atBranch(root.id);
+    const initial = await runtime.handle(incoming, context);
+    if (initial.kind !== 'pending_approval') throw new Error('Expected a tool turn to pause');
+    const [first, second] = initial.approvalRequests;
+    await thread.reload();
+    const head = thread.data.activeBranchHead;
+    context.conversation = thread.atBranch(head, head, true);
+    const execute = vi.spyOn(context.toolRegistry, 'execute');
+    const decision = {
+      approved: true,
+      decidedByParticipantId: 'op',
+      decidedAt: new Date().toISOString(),
+    };
+
+    await pendingApprovalRegistry.resolve(first.approvalId, decision);
+    await expect(runtime.handle(incoming, context)).resolves.toMatchObject({
+      kind: 'pending_approval',
+      approvalRequests: [second],
+    });
+    expect(execute).not.toHaveBeenCalled();
+    await pendingApprovalRegistry.resolve(second.approvalId, decision);
+    await expect(runtime.handle(incoming, context)).resolves.toMatchObject({ kind: 'response' });
+    expect(execute).toHaveBeenCalledTimes(2);
+    await thread.reload();
+    expect(
+      thread.latest?.toolResults?.map(({ result }) => [result.status, result.approvalId]),
+    ).toEqual([
+      ['success', first.approvalId],
+      ['success', second.approvalId],
+    ]);
   });
 
   it('reports cleanup failure instead of silently orphaning approval', async () => {

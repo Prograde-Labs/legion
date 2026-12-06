@@ -268,9 +268,7 @@ const PROVIDER = {
   priority: 10,
 };
 
-function stubProviderFetch(
-  handler: (tool: string) => Response = () => toolResponse('', []),
-): ReturnType<typeof vi.fn> {
+function stubProviderFetch(handler: (tool: string) => Response = () => toolResponse('', [])) {
   return vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body ?? '{}'));
     if (body.tool === 'list_providers')
@@ -282,6 +280,23 @@ function stubProviderFetch(
 }
 
 describe('ConfigView provider errors', () => {
+  it('filters providers by name and type and can clear a search with no matches', async () => {
+    vi.stubGlobal('fetch', stubProviderFetch());
+    const wrapper = mount(ConfigView, { global: { plugins: [router] } });
+    await flushPromises();
+    const search = wrapper.get('input[aria-label="Search providers"]');
+    await search.setValue(' LOCAL ');
+    expect(wrapper.findAll('[data-test="provider-row"]')).toHaveLength(1);
+    await search.setValue('openai-compatible');
+    expect(wrapper.findAll('[data-test="provider-row"]')).toHaveLength(1);
+    await search.setValue('anthropic');
+    expect(wrapper.findAll('[data-test="provider-row"]')).toHaveLength(0);
+    expect(wrapper.text()).toContain('No providers match');
+    await wrapper.get('[data-test="clear-provider-search"]').trigger('click');
+    expect(wrapper.findAll('[data-test="provider-row"]')).toHaveLength(1);
+    wrapper.unmount();
+  });
+
   it('does not delete a provider without confirmation', async () => {
     vi.stubGlobal(
       'confirm',
@@ -355,20 +370,27 @@ describe('ConfigView theming', () => {
     wrapper.unmount();
   });
 
-  it('renders Providers and Model routing sections', () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockImplementation(() =>
-        Promise.resolve(
-          new Response(JSON.stringify({ result: { status: 'success', data: [] } }), {
-            status: 200,
-          }),
-        ),
-      ),
-    );
+  it('shows one section at a time and keeps the other editors mounted', async () => {
+    vi.stubGlobal('fetch', stubProviderFetch());
     const wrapper = mount(ConfigView, { global: { plugins: [router] } });
-    expect(wrapper.text()).toContain('Providers');
-    expect(wrapper.text()).toContain('Model routing');
+    const providers = wrapper.get('#config-providers');
+    const routing = wrapper.get('#config-routing');
+    const mcp = wrapper.get('#config-mcp');
+    const routingButton = wrapper.get('button[aria-controls="config-routing"]');
+    const draft = routing.element.querySelector('input');
+    expect(draft).not.toBeNull();
+    expect(providers.isVisible()).toBe(true);
+    expect(routing.isVisible()).toBe(false);
+    await routingButton.trigger('click');
+    expect(routingButton.attributes('aria-current')).toBe('true');
+    expect(routing.isVisible()).toBe(true);
+    expect(providers.isVisible()).toBe(false);
+    await wrapper.get('button[aria-controls="config-mcp"]').trigger('click');
+    expect(mcp.isVisible()).toBe(true);
+    expect(routing.isVisible()).toBe(false);
+    await routingButton.trigger('click');
+    expect(routing.element.querySelector('input')).toBe(draft);
+    await flushPromises();
     wrapper.unmount();
   });
 
@@ -391,6 +413,30 @@ describe('ConfigView theming', () => {
     wrapper.unmount();
   });
 
+  it('shows the provider load failure and retry within Model routing', async () => {
+    const fetchMock = stubProviderFetch();
+    let failProviders = true;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (failProviders && JSON.parse(String(init?.body)).tool === 'list_providers') {
+        failProviders = false;
+        throw new Error('provider list unavailable');
+      }
+      return fetchMock(url, init);
+    });
+    const wrapper = mount(ConfigView, { global: { plugins: [router] } });
+    await wrapper.get('button[aria-controls="config-routing"]').trigger('click');
+    const routing = wrapper.get('#config-routing');
+    await vi.waitFor(() =>
+      expect(routing.get('[role="alert"]').text()).toContain('provider list unavailable'),
+    );
+    await routing.get('[role="alert"] button').trigger('click');
+    await vi.waitFor(() =>
+      expect(wrapper.get('[data-test="provider-row"]').text()).toContain('local'),
+    );
+    expect(routing.find('[role="alert"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it('hides provider save/delete affordances without write access', async () => {
     mockCan((t) => (t === 'list_providers' || t === 'get_routing' ? 'auto' : 'hidden'));
     vi.stubGlobal(
@@ -404,10 +450,9 @@ describe('ConfigView theming', () => {
       ),
     );
     const wrapper = mount(ConfigView, { global: { plugins: [router] } });
-    await vi.waitFor(() => expect(wrapper.text()).toContain('Providers'));
+    await vi.waitFor(() => expect(wrapper.text()).toContain('No providers configured'));
     expect(wrapper.text()).not.toContain('+ Add provider');
-    // Read-only table header row (no providers) still renders.
-    expect(wrapper.text()).toContain('No providers configured');
+    expect(wrapper.text()).not.toContain('Add one to get started');
     wrapper.unmount();
   });
 });

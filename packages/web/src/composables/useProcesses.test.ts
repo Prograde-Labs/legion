@@ -47,7 +47,11 @@ describe('useProcesses', () => {
     const w = mount(TestComponent);
     // Wait for async refresh
     await new Promise((r) => setTimeout(r, 0));
-    expect(executeMock).toHaveBeenCalledWith('list_processes', { status: 'all' });
+    expect(executeMock).toHaveBeenCalledWith(
+      'list_processes',
+      { status: 'all' },
+      expect.anything(),
+    );
     w.unmount();
   });
 
@@ -108,6 +112,30 @@ describe('useProcesses', () => {
     expect(executeMock.mock.calls.length).toBe(callsAtMount);
 
     vi.useRealTimers();
+  });
+
+  it('lets a slow refresh finish without a polling request superseding it', async () => {
+    vi.useFakeTimers();
+    const { useLegionApi } = (await import('./useLegionApi.js')) as any;
+    let resolve!: (processes: unknown[]) => void;
+    const promise = new Promise<unknown[]>((done) => {
+      resolve = done;
+    });
+    const executeMock = vi.fn().mockReturnValue(promise);
+    useLegionApi.mockReturnValue({ execute: executeMock });
+    const { useProcesses } = await import('./useProcesses.js');
+    const w = mount(defineComponent({ setup: useProcesses, template: '<div/>' }));
+    try {
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(executeMock).toHaveBeenCalledTimes(1);
+      resolve([{ id: 'slow-list' }]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect((w.vm as any).processes).toEqual([{ id: 'slow-list' }]);
+      expect((w.vm as any).loading).toBe(false);
+    } finally {
+      w.unmount();
+      vi.useRealTimers();
+    }
   });
 
   it('refresh() re-fetches and updates processes', async () => {

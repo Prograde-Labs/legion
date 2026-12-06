@@ -473,6 +473,20 @@ describe('ProviderSlideOver provider types', () => {
     vi.clearAllMocks();
   });
 
+  it('keeps the provider draft and shows a failed save beside the actions', async () => {
+    execute.mockRejectedValueOnce(new Error('Provider could not be saved'));
+    const wrapper = await openForm();
+    const name = wrapper.get<HTMLInputElement>('[data-test="provider-name"]');
+    await name.setValue('draft provider');
+    await wrapper.get('[data-test="provider-save"]').trigger('click');
+    await flushPromises();
+    const actions = wrapper.get('[data-test="provider-actions"]');
+    expect(actions.get('[role="alert"]').text()).toBe('Provider could not be saved');
+    expect(actions.get('[data-test="provider-save"]').attributes('disabled')).toBeUndefined();
+    expect(name.element.value).toBe('draft provider');
+    expect(wrapper.emitted('close')).toBeUndefined();
+  });
+
   it('offers openai-responses in the type dropdown', async () => {
     const wrapper = await openForm();
     const options = wrapper.findAll('select option').map((o) => o.text());

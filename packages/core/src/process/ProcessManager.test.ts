@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -7,6 +7,8 @@ import { writeMeta } from './process-storage.js';
 import { readMeta } from './process-storage.js';
 import { ProcessManager } from './ProcessManager.js';
 import type { ProcessMeta } from '@legion-collective/types';
+import { watchProcessTool } from '../tools/watch-process-tool.js';
+import type { ToolContext } from '../tools/Tool.js';
 
 // ── Fake spawner ────────────────────────────────────────────────────────────
 
@@ -106,7 +108,7 @@ async function makePtyManager(fakePty?: FakePty) {
     spawn: vi.fn() as any,
     ptySpawn: ptySpawn as any,
   });
-  return { manager, storage, dir, ptyChild };
+  return { manager, storage, dir, ptyChild, ptySpawn };
 }
 
 // ── reconcileOnStartup ───────────────────────────────────────────────────────
@@ -171,6 +173,41 @@ describe('ProcessManager.reconcileOnStartup', () => {
 // ── start ────────────────────────────────────────────────────────────────────
 
 describe('ProcessManager.start', () => {
+  it('passes a shell command line intact to an interactive PTY', async () => {
+    const { manager, ptySpawn, dir } = await makePtyManager();
+    const command = 'printf "%s" "two words"';
+    const handle = await manager.start({ command, tty: true, shell: true }, 'user-1');
+    if (process.platform === 'win32') {
+      expect(ptySpawn).toHaveBeenCalledWith(
+        process.env.ComSpec || 'cmd.exe',
+        `/d /s /c "${command}"`,
+        expect.anything(),
+      );
+    } else {
+      expect(ptySpawn).toHaveBeenCalledWith('/bin/sh', ['-c', command], expect.anything());
+    }
+    await manager.stop(handle.id);
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it.each([undefined, 'vt100'])('sets the PTY terminal type (override: %s)', async (term) => {
+    const { manager, ptySpawn, dir } = await makePtyManager();
+    const process = await manager.start(
+      { command: 'sh', tty: true, env: term ? { TERM: term } : undefined },
+      'user-1',
+    );
+    expect(ptySpawn).toHaveBeenCalledWith(
+      'sh',
+      [],
+      expect.objectContaining({
+        name: term ?? 'xterm-256color',
+        env: expect.objectContaining({ TERM: term ?? 'xterm-256color' }),
+      }),
+    );
+    await manager.stop(process.id);
+    await rm(dir, { recursive: true, force: true });
+  });
+
   it('spawns process, persists running meta, returns handle', async () => {
     const { manager, child, dir } = await makeManager();
 
@@ -259,23 +296,117 @@ describe('ProcessManager.writeInput', () => {
 
 // ── subscribe ─────────────────────────────────────────────────────────────────
 
+describe('ProcessManager.resize', () => {
+  it('resizes a live PTY and rejects a resize after exit', async () => {
+    const { manager, ptyChild, dir } = await makePtyManager();
+    const resize = vi.spyOn(ptyChild, 'resize');
+    const handle = await manager.start({ command: 'sh', tty: true }, 'user-1');
+    manager.resize(handle.id, 100, 35);
+    expect(resize).toHaveBeenCalledWith(100, 35);
+    expect(() => manager.resize(handle.id, 1.5, 35)).toThrow(/dimensions/);
+    await manager.stop(handle.id);
+    expect(() => manager.resize(handle.id, 100, 35)).toThrow(/not running/);
+    expect(resize).toHaveBeenCalledTimes(1);
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('rejects resize for a pipe process', async () => {
+    const { manager, dir } = await makeManager();
+    const handle = await manager.start({ command: 'cat' }, 'user-1');
+    expect(() => manager.resize(handle.id, 80, 24)).toThrow(/interactive terminal/);
+    await manager.stop(handle.id);
+    await rm(dir, { recursive: true, force: true });
+  });
+});
+
 describe('ProcessManager.subscribe', () => {
+  it('resumes from the exact byte position of a previous watch', async () => {
+    const { manager, child, dir } = await makeManager();
+    const handle = await manager.start({ command: 'fixture' }, 'user-1');
+    const ctx = { processManager: manager, participant: { id: 'user-1' } } as ToolContext;
+    const bytes = Buffer.from('hé🙂');
+    child.stdout.emit('data', bytes.subarray(0, 2));
+    const first = watchProcessTool.stream({ processId: handle.id, from: 0 }, ctx);
+    const { value: before } = await first.next();
+    const head = Buffer.from(before?.type === 'process:output' ? before.data : '', 'base64');
+    await first.return();
+    child.stderr.emit('data', bytes.subarray(2));
+    await manager.stop(handle.id);
+    const after = [];
+    for await (const chunk of watchProcessTool.stream(
+      { processId: handle.id, from: head.length },
+      ctx,
+    )) {
+      after.push(chunk);
+    }
+    expect(after).toMatchObject([
+      { type: 'process:output', offset: 2, data: bytes.subarray(2).toString('base64') },
+      { type: 'process:exited' },
+    ]);
+    const resumed = after[0];
+    if (resumed?.type !== 'process:output') throw new Error('Expected resumed process output');
+    expect(Buffer.concat([head, Buffer.from(resumed.data, 'base64')]).toString()).toBe('hé🙂');
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it.each([0, 9])('classifies a PTY exit with signal %d', async (signal) => {
+    const { manager, ptyChild, dir } = await makePtyManager();
+    const handle = await manager.start({ command: 'sh', tty: true }, 'user-1');
+    const ctx = { processManager: manager, participant: { id: 'user-1' } } as ToolContext;
+    const legacy = watchProcessTool.stream({ processId: handle.id }, ctx);
+    const event = legacy.next();
+    ptyChild.emit('exit', { exitCode: 0, signal });
+    expect((await event).value).toEqual({
+      type: 'process:exited',
+      processId: handle.id,
+      exitCode: 0,
+    });
+    await legacy.return();
+    const replay = watchProcessTool.stream({ processId: handle.id, from: 0 }, ctx);
+    await replay.next();
+    expect((await replay.next()).value).toMatchObject({ status: signal ? 'killed' : 'exited' });
+    await replay.return();
+    await rm(dir, { recursive: true, force: true });
+  });
+
   it('receives output events and can unsubscribe', async () => {
     const { manager, child, dir } = await makeManager();
     const handle = await manager.start({ command: 'echo', args: ['hi'] }, 'user-1');
 
-    const received: Buffer[] = [];
+    const received: unknown[] = [];
     const unsub = manager.subscribe(handle.id, 'output', (evt) => {
-      received.push((evt as any).data);
+      received.push(evt);
     });
 
     child.stdout.emit('data', Buffer.from('hello'));
-    expect(received).toHaveLength(1);
+    child.stderr.emit('data', Buffer.from('é'));
+    expect(received).toMatchObject([
+      { stream: 'stdout', offset: 0, data: Buffer.from('hello') },
+      { stream: 'stderr', offset: 5, data: Buffer.from('é') },
+    ]);
 
     unsub();
     child.stdout.emit('data', Buffer.from('world'));
-    expect(received).toHaveLength(1);
+    expect(received).toHaveLength(2);
 
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('captures final pipe output before signalling exit', async () => {
+    const { manager, child, dir } = await makeManager();
+    Object.assign(child.stdout, { readableEnded: false });
+    const handle = await manager.start({ command: 'fixture' }, 'user-1');
+    const events: string[] = [];
+    manager.subscribe(handle.id, 'output', () => events.push('output'));
+    manager.subscribe(handle.id, 'exited', () => events.push('exited'));
+    const exited = new Promise<void>((resolve) => manager.subscribe(handle.id, 'exited', resolve));
+    child.emit('exit', 0, null);
+    await new Promise<void>((resolve) => setTimeout(resolve, 15));
+    child.stdout.emit('data', Buffer.from('final output'));
+    child.emit('close', 0, null);
+    await exited;
+    expect(events).toEqual(['output', 'exited']);
+    expect((await manager.readOutput(handle.id)).data.toString()).toBe('final output');
     await rm(dir, { recursive: true, force: true });
   });
 });
@@ -368,6 +499,26 @@ describe('ProcessManager.execute', () => {
     await rm(dir, { recursive: true, force: true });
   });
 
+  it('does not miss a fast signal exit while the pipes are draining', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'legion-pm-'));
+    const child = new FakeChild();
+    Object.assign(child.stdout, { readableEnded: false });
+    const manager = new ProcessManager({
+      storage: new FileStorage(join(dir, '.legion')),
+      workspaceRoot: dir,
+      spawn: vi.fn(() => {
+        queueMicrotask(() => {
+          Object.assign(child, { exitCode: null, signalCode: 'SIGTERM' });
+          child.emit('exit', null, 'SIGTERM');
+        });
+        return child;
+      }) as any,
+    });
+    const result = await manager.execute({ command: 'fixture' }, 'user-1', { timeoutMs: 250 });
+    expect(result).toMatchObject({ exitCode: null, timedOut: false });
+    await rm(dir, { recursive: true, force: true });
+  });
+
   it('returns timedOut:true when timeout exceeded', async () => {
     const { manager, child, dir } = await makeManager();
 
@@ -427,6 +578,38 @@ describe('ProcessManager.list', () => {
 // ── readOutput ────────────────────────────────────────────────────────────────
 
 describe('ProcessManager.readOutput', () => {
+  it('inspects and reads a bounded tail for a process on disk', async () => {
+    const { manager, storage, dir } = await makeManager();
+    const id = 'proc-abandoned';
+    const scoped = storage.scope('processes');
+    await writeMeta(scoped, {
+      id,
+      command: 'sh',
+      args: [],
+      cwd: dir,
+      tty: true,
+      shell: false,
+      startedAt: '2026-01-01T00:00:00.000Z',
+      startedByParticipantId: 'user-1',
+      pid: 0,
+      status: 'abandoned',
+      exitCode: null,
+      exitedAt: '2026-01-01T00:01:00.000Z',
+    });
+    const processDir = join(dir, '.legion', 'processes', id);
+    await mkdir(processDir, { recursive: true });
+    await writeFile(join(processDir, 'output.log'), 'before tail');
+    expect(await manager.inspect(id)).toMatchObject({ status: 'abandoned' });
+    expect(await manager.readOutput(id, { bytes: 4 })).toEqual({
+      data: Buffer.from('tail'),
+      from: 7,
+      totalBytes: 11,
+    });
+    await manager.delete(id);
+    expect(await manager.inspect(id)).toBeUndefined();
+    await rm(dir, { recursive: true, force: true });
+  });
+
   it('returns ring buffer tail when from not specified', async () => {
     const { manager, child, dir } = await makeManager();
     const handle = await manager.start({ command: 'echo' }, 'user-1');

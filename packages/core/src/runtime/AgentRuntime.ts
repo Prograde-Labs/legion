@@ -21,6 +21,7 @@ import type {
 import type { UsageCalculator } from '../providers/UsageCalculator.js';
 import type { PendingApproval } from '../auth/PendingApprovalRegistry.js';
 import type { ConversationThread } from '../conversation/ConversationThread.js';
+import { findPendingToolTurn } from '../conversation/conversation-ops.js';
 import { snapshotMiddlewareActions } from '../auth/PendingApprovalRegistry.js';
 
 const DEFAULT_MAX_ITERATIONS = 20;
@@ -266,18 +267,31 @@ export class AgentRuntime implements Runtime {
     // Process resolved decisions; return pending_approval if any remain outstanding.
     // -------------------------------------------------------------------------
     await context.conversation.reload();
-    const chain = context.conversation.activeChain;
-    const lastAssistantMsg = [...chain]
-      .reverse()
-      .find(
-        (m) =>
-          m.role === 'assistant' &&
-          m.senderId === this.participantId &&
-          m.toolResults?.some((tr) => tr.result.status === 'pending_approval'),
-      );
+    const lastAssistantMsg = findPendingToolTurn(
+      context.conversation.activeChain,
+      this.participantId,
+    );
 
     if (lastAssistantMsg) {
-      const stillPending = await this.processResumedApprovals(lastAssistantMsg, context);
+      const branchScoped = lastAssistantMsg.toolResults?.some(({ result }) =>
+        result.approvalId
+          ? context.pendingApprovalRegistry.getRecord(result.approvalId)?.branchScoped === true
+          : false,
+      );
+      if (branchScoped && !context.conversation.continuesApprovalBranch) {
+        return this.withActions(
+          {
+            kind: 'middleware_abort',
+            error: 'Resolve the re-run approval before continuing this branch',
+          },
+          actions,
+        );
+      }
+      const stillPending = await this.processResumedApprovals(
+        lastAssistantMsg,
+        context,
+        branchScoped,
+      );
       if (stillPending !== null) {
         return this.withActions(
           { kind: 'pending_approval', approvalRequests: stillPending },
@@ -303,7 +317,9 @@ export class AgentRuntime implements Runtime {
       }));
 
     const unpersistedApprovalIds = new Set<string>();
-    const cancellationResult = async (): Promise<RuntimeResult> => {
+    const discardUnpersistedApprovals = async (
+      reason: 'cancellation' | 'approval',
+    ): Promise<RuntimeResult | undefined> => {
       try {
         if (unpersistedApprovalIds.size > 0) {
           await context.pendingApprovalRegistry.discardUnpersisted([...unpersistedApprovalIds]);
@@ -312,12 +328,15 @@ export class AgentRuntime implements Runtime {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         return this.withActions(
-          { kind: 'middleware_abort', error: `Runtime cancellation cleanup failed: ${message}` },
+          { kind: 'middleware_abort', error: `Runtime ${reason} cleanup failed: ${message}` },
           actions,
         );
       }
-      return this.withActions({ kind: 'middleware_abort', error: 'Runtime cancelled' }, actions);
+      return undefined;
     };
+    const cancellationResult = async (): Promise<RuntimeResult> =>
+      (await discardUnpersistedApprovals('cancellation')) ??
+      this.withActions({ kind: 'middleware_abort', error: 'Runtime cancelled' }, actions);
 
     try {
       const firstIteration = start.iteration ?? 0;
@@ -454,6 +473,7 @@ export class AgentRuntime implements Runtime {
               requesterId: this.participantId,
               tool: tc.name,
               args: tc.arguments,
+              ...(context.conversation.branchHead === undefined ? {} : { branchScoped: true }),
             });
             unpersistedApprovalIds.add(approvalId);
             if (context.signal?.aborted) return await cancellationResult();
@@ -535,6 +555,10 @@ export class AgentRuntime implements Runtime {
       if (context.signal?.aborted) {
         return await cancellationResult();
       }
+      if (context.conversation.branchHead !== undefined) {
+        const cleanupError = await discardUnpersistedApprovals('approval');
+        if (cleanupError) return cleanupError;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       return this.withActions(
         {
@@ -562,9 +586,18 @@ export class AgentRuntime implements Runtime {
   private async processResumedApprovals(
     lastMsg: MessageData,
     context: RuntimeContext,
+    branchScoped = false,
   ): Promise<PendingApproval[] | null> {
     const updatedResults: ToolCallResult[] = [...(lastMsg.toolResults ?? [])];
     const stillPending: PendingApproval[] = [];
+    if (branchScoped) {
+      for (const { result } of updatedResults) {
+        if (result.status !== 'pending_approval' || !result.approvalId) continue;
+        const pending = context.pendingApprovalRegistry.get(result.approvalId);
+        if (pending) stillPending.push(pending);
+      }
+      if (stillPending.length) return stillPending;
+    }
 
     for (let i = 0; i < updatedResults.length; i++) {
       const tr = updatedResults[i];
@@ -654,16 +687,17 @@ export class AgentRuntime implements Runtime {
       });
     }
 
-    if (stillPending.length > 0) {
-      return stillPending;
-    }
-
-    if (context.signal?.aborted) return stillPending;
+    if (stillPending.length || context.signal?.aborted) return stillPending;
 
     // All resolved — update the conversation message in place.
     await (context.conversation as ConversationThread).updateToolResults(
       lastMsg.id,
-      updatedResults,
+      updatedResults.map((entry, index) => {
+        const approvalId = branchScoped
+          ? lastMsg.toolResults?.[index].result.approvalId
+          : undefined;
+        return approvalId ? { ...entry, result: { ...entry.result, approvalId } } : entry;
+      }),
     );
     return null;
   }

@@ -35,7 +35,7 @@ const highlight = ref({
         Jump to message in main thread
       </button>
     </div>
-    <div class="min-h-0 flex-1">
+    <div class="flex min-h-0 flex-1 flex-col">
       <Thread v-if="conversationId" :conversation-id="conversationId" :highlight="highlight" />
       <div v-else data-test="subchat-empty" class="p-6 text-sm text-faint">
         No sub-conversation yet — this message did not spawn one.

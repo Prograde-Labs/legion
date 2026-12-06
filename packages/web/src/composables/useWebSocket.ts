@@ -10,6 +10,7 @@ type StreamChunkHandler = (chunk: StreamChunk) => void;
 const handlers = new Set<MessageHandler>();
 const streamHandlers = new Map<string, StreamChunkHandler>();
 const pendingStreamChunks: Array<{ streamId: string; chunk: StreamChunk }> = [];
+const detachedStreams = new Set<string>();
 const MAX_PENDING_STREAM_CHUNKS = 100;
 let ws: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -28,6 +29,7 @@ function terminateStreams(): void {
   }
   streamHandlers.clear();
   pendingStreamChunks.length = 0;
+  detachedStreams.clear();
 }
 
 function connect(): void {
@@ -63,6 +65,11 @@ function connect(): void {
     if (msg['type'] === 'stream:chunk') {
       const sid = msg['streamId'] as string;
       const chunk = msg['data'] as StreamChunk;
+      if (detachedStreams.has(sid)) {
+        if (chunk.type === 'stream:error' || chunk.type === 'stream:done')
+          detachedStreams.delete(sid);
+        return;
+      }
       const handler = streamHandlers.get(sid);
       if (handler) handler(chunk);
       else {
@@ -164,6 +171,13 @@ export function useWebSocket() {
       return () => {
         if (streamHandlers.get(streamId) === handler) streamHandlers.delete(streamId);
       };
+    },
+    ignoreStream(streamId: string): void {
+      detachedStreams.add(streamId);
+      if (detachedStreams.size > 1000) {
+        const oldest = detachedStreams.values().next().value;
+        if (oldest) detachedStreams.delete(oldest);
+      }
     },
     /** Returns the connectionId issued by the server on auth, or null if not connected. */
     getConnectionId(): string | null {

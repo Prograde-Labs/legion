@@ -2,6 +2,8 @@ import { computed, getCurrentInstance, ref, watch } from 'vue';
 import { useLegionApi } from './useLegionApi.js';
 import { useToolStream } from './useToolStream.js';
 import { useWebSocket } from './useWebSocket.js';
+import { useParticipants } from './useParticipants.js';
+import { useAuth } from './useAuth.js';
 import type { ConversationMeta } from '@legion-collective/types';
 
 const conversations = ref<ConversationMeta[]>([]);
@@ -17,6 +19,23 @@ let watchStarted = false;
 let generation = 0;
 
 export function useConversations() {
+  const { byId: participantById } = useParticipants();
+  const { participantId } = useAuth();
+  function counterparts(conversation: ConversationMeta): string[] {
+    return conversation.participants
+      .filter((id) => id !== participantId.value)
+      .map((id) => participantById(id)?.name || id);
+  }
+  function label(conversation: ConversationMeta): string {
+    return (
+      conversation.resolvedTitle ||
+      conversation.title ||
+      conversation.sharedTitle ||
+      counterparts(conversation).join(', ') ||
+      'Untitled conversation'
+    );
+  }
+
   async function load(): Promise<void> {
     const requestGeneration = generation;
     loading.value = true;
@@ -36,8 +55,10 @@ export function useConversations() {
     if (!q) return conversations.value;
     return conversations.value.filter(
       (c) =>
-        (c.title ?? c.id).toLowerCase().includes(q) ||
-        c.participants.some((p) => p.toLowerCase().includes(q)),
+        label(c).toLowerCase().includes(q) ||
+        c.id.toLowerCase().includes(q) ||
+        c.participants.some((p) => p.toLowerCase().includes(q)) ||
+        counterparts(c).some((name) => name.toLowerCase().includes(q)),
     );
   });
 
@@ -75,6 +96,9 @@ export function useConversations() {
 
   return {
     conversations: visible,
+    byId: (id: string | null) => conversations.value.find((conversation) => conversation.id === id),
+    label,
+    counterparts,
     loading,
     load,
     filter,

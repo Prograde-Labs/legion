@@ -26,8 +26,22 @@ export type EventChunk = {
 
 // Process — from watch_process; source is ProcessManager, not EventBus
 export type ProcessChunk =
-  | { type: 'process:output'; processId: string; stream: 'stdout' | 'stderr'; data: string }
-  | { type: 'process:exited'; processId: string; exitCode: number | null }
+  | {
+      type: 'process:output';
+      processId: string;
+      stream: 'stdout' | 'stderr' | 'combined';
+      data: string;
+      /** Byte offset of the first byte in the merged process log, for replay watches. */
+      offset?: number;
+      /** This frame starts a replay and may skip bytes older than the retained tail. */
+      replay?: true;
+    }
+  | {
+      type: 'process:exited';
+      processId: string;
+      exitCode: number | null;
+      status?: 'exited' | 'killed' | 'abandoned';
+    }
   | { type: 'process:error'; processId: string; error: string };
 
 export type ConversationWatchChunk = {

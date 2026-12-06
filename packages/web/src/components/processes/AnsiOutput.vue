@@ -5,7 +5,7 @@ import { AnsiUp } from 'ansi_up';
 const props = defineProps<{ chunks: string[] }>();
 
 const ansiUp = new AnsiUp();
-const renderedHtml = ref('');
+const renderedChunks = ref<string[]>([]);
 const preEl = ref<HTMLPreElement | null>(null);
 const atBottom = ref(true);
 let processed = 0;
@@ -13,9 +13,7 @@ let processed = 0;
 function processNewChunks(): void {
   const newChunks = props.chunks.slice(processed);
   if (newChunks.length === 0) return;
-  for (const chunk of newChunks) {
-    renderedHtml.value += ansiUp.ansi_to_html(chunk);
-  }
+  renderedChunks.value.push(...newChunks.map((chunk) => ansiUp.ansi_to_html(chunk)));
   processed = props.chunks.length;
   void nextTick(() => {
     if (atBottom.value && preEl.value) {
@@ -51,15 +49,16 @@ onUnmounted(() => {
   <div class="relative flex-1 min-h-0 overflow-hidden">
     <pre
       ref="preEl"
-      class="h-full overflow-y-auto m-0 rounded bg-bg text-ink font-mono text-[11.5px] leading-relaxed px-4 py-3.5"
-      v-html="renderedHtml"
-    />
+      aria-label="Process output"
+      tabindex="0"
+      class="h-full overflow-auto m-0 bg-bg text-ink font-mono text-xs leading-relaxed px-4 py-3.5 focus-visible:outline-accent"
+    ><span v-for="(html, index) in renderedChunks" :key="index" v-html="html" /></pre>
     <button
       v-if="!atBottom"
       class="absolute bottom-3 right-3 text-[10px] px-2 py-1 rounded bg-surface-raised text-muted hover:text-ink border border-line"
       @click="scrollToBottom"
     >
-      ↓ scroll to bottom
+      Jump to latest output
     </button>
   </div>
 </template>

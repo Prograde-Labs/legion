@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onUnmounted } from 'vue';
+import { ref, computed, defineAsyncComponent, nextTick, watch, onUnmounted } from 'vue';
 import { useProcess } from '../../composables/useProcess.js';
 import { useToolAccess } from '../../composables/useToolAccess.js';
 import ProcessStatusDot from './ProcessStatusDot.vue';
@@ -8,8 +8,10 @@ import { friendlyToolError } from '../../composables/friendlyToolError.js';
 
 const props = defineProps<{ processId: string }>();
 const emit = defineEmits<{ deleted: [] }>();
+const ProcessTerminal = defineAsyncComponent(() => import('./ProcessTerminal.vue'));
 
-const { handle, chunks, error, stop, send, del } = useProcess(props.processId);
+const { handle, chunks, subscribeTerminal, truncated, connected, error, stop, send, resize, del } =
+  useProcess(props.processId);
 const toolAccess = useToolAccess();
 const canStop = computed(() => toolAccess.can('stop_process') === 'auto');
 const canDelete = computed(() => toolAccess.can('delete_process') === 'auto');
@@ -53,16 +55,79 @@ const elapsed = computed(() => {
 });
 
 const isRunning = computed(() => handle.value?.status === 'running');
+const terminalInteractive = computed(() => isRunning.value && canWrite.value && connected.value);
 
 // Stdin
 const stdinInput = ref('');
 const sending = ref(false);
 const stopping = ref(false);
 const deleting = ref(false);
+const confirmDelete = ref(false);
+const deleteButton = ref<HTMLButtonElement | null>(null);
+const cancelDeleteButton = ref<HTMLButtonElement | null>(null);
 const actionError = ref<string | null>(null);
+let terminalInput = '';
+let sendingTerminal = false;
+let terminalInputTimer: ReturnType<typeof setTimeout> | undefined;
+let disposed = false;
+
+async function flushTerminalInput(): Promise<void> {
+  if (sendingTerminal || disposed || !terminalInteractive.value) return;
+  sendingTerminal = true;
+  try {
+    while (terminalInput && !disposed && terminalInteractive.value) {
+      const data = terminalInput;
+      terminalInput = '';
+      await send(data);
+    }
+  } catch (err) {
+    terminalInput = '';
+    actionError.value = friendlyToolError(err);
+  } finally {
+    sendingTerminal = false;
+  }
+}
+
+function queueTerminalInput(data: string): void {
+  if (!terminalInteractive.value) return;
+  terminalInput += data;
+  clearTimeout(terminalInputTimer);
+  terminalInputTimer = setTimeout(() => void flushTerminalInput(), 8);
+}
+
+watch(terminalInteractive, (enabled) => {
+  if (!enabled) terminalInput = '';
+});
+
+onUnmounted(() => {
+  disposed = true;
+  clearTimeout(terminalInputTimer);
+});
+
+let resizing = false;
+let nextSize: [number, number] | undefined;
+
+async function onResize(cols: number, rows: number): Promise<void> {
+  nextSize = [cols, rows];
+  if (resizing) return;
+  resizing = true;
+  try {
+    while (nextSize && !disposed && terminalInteractive.value) {
+      const [width, height] = nextSize;
+      nextSize = undefined;
+      try {
+        await resize(width, height);
+      } catch (err) {
+        if (!disposed && terminalInteractive.value) actionError.value = friendlyToolError(err);
+      }
+    }
+  } finally {
+    resizing = false;
+  }
+}
 
 async function onSend(): Promise<void> {
-  if (!stdinInput.value) return;
+  if (!stdinInput.value || sending.value) return;
   actionError.value = null;
   sending.value = true;
   try {
@@ -76,6 +141,7 @@ async function onSend(): Promise<void> {
 }
 
 async function onStop(): Promise<void> {
+  if (stopping.value) return;
   actionError.value = null;
   stopping.value = true;
   try {
@@ -88,6 +154,7 @@ async function onStop(): Promise<void> {
 }
 
 async function onDelete(): Promise<void> {
+  if (deleting.value) return;
   actionError.value = null;
   deleting.value = true;
   try {
@@ -97,13 +164,19 @@ async function onDelete(): Promise<void> {
     actionError.value = friendlyToolError(err);
   } finally {
     deleting.value = false;
+    void promptDelete(false);
   }
+}
+
+async function promptDelete(show: boolean): Promise<void> {
+  confirmDelete.value = show;
+  await nextTick();
+  (show ? cancelDeleteButton.value : deleteButton.value)?.focus();
 }
 </script>
 
 <template>
-  <div class="flex flex-col h-full min-h-0">
-    <!-- Action failures stay visible above the stream/load state branches -->
+  <div class="flex h-full min-h-0 flex-col">
     <div
       v-if="actionError"
       data-test="process-error"
@@ -113,7 +186,6 @@ async function onDelete(): Promise<void> {
       {{ actionError }}
     </div>
 
-    <!-- Loading state -->
     <div
       v-if="!handle && !error"
       class="flex-1 flex items-center justify-center text-faint text-xs"
@@ -121,87 +193,130 @@ async function onDelete(): Promise<void> {
       Loading…
     </div>
 
-    <!-- Error state -->
-    <div v-else-if="error" class="flex-1 flex items-center justify-center text-danger text-xs">
+    <div v-else-if="!handle" role="alert" class="px-4 py-8 text-sm text-danger">
       {{ error }}
     </div>
 
-    <!-- Detail view -->
-    <template v-else-if="handle">
-      <!-- Header bar -->
-      <div class="flex items-center gap-3 px-4 py-2.5 border-b border-line flex-shrink-0">
-        <ProcessStatusDot :status="handle.status" />
-        <span class="text-xs font-semibold text-ink font-mono truncate">
-          {{ handle.name ?? handle.command }}
-          <span v-if="handle.args.length" class="text-faint font-normal">
-            {{ handle.args.join(' ') }}</span
-          >
-        </span>
-        <span class="text-[10px] text-faint">pid {{ handle.pid }}</span>
-        <span class="text-[10px] text-faint">{{ elapsed }}</span>
-        <span
-          v-if="handle.exitCode !== null"
-          class="text-[10px]"
-          :class="handle.exitCode === 0 ? 'text-success' : 'text-danger'"
-        >
-          exit {{ handle.exitCode }}
-        </span>
-
-        <div class="ml-auto flex items-center gap-2">
+    <template v-else>
+      <header class="shrink-0 border-b border-line px-4 py-3">
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <h2 class="truncate text-base font-semibold text-ink">
+              {{ handle.name || handle.command }}
+            </h2>
+            <p
+              v-if="handle.name || handle.args.length"
+              class="truncate font-mono text-xs text-muted"
+              :title="[handle.command, ...handle.args].join(' ')"
+            >
+              {{ [handle.command, ...handle.args].join(' ') }}
+            </p>
+          </div>
           <button
-            v-if="canStop"
+            v-if="canStop && isRunning"
+            type="button"
             data-test="process-stop"
-            :disabled="!isRunning || stopping"
-            class="text-xs px-3 py-1 rounded border transition-colors"
-            :class="
-              isRunning
-                ? 'border-danger/40 text-danger hover:bg-danger/10'
-                : 'border-line text-faint cursor-not-allowed'
-            "
+            :disabled="stopping"
+            class="shrink-0 rounded border border-danger/40 px-3 py-1.5 text-xs text-danger hover:bg-danger/10 disabled:opacity-50"
             @click="onStop"
           >
-            {{ stopping ? 'Stopping…' : '■ Stop' }}
+            {{ stopping ? 'Stopping…' : 'Stop' }}
           </button>
           <button
-            v-if="canDelete"
+            v-if="canDelete && !isRunning && handle.status !== 'starting'"
+            ref="deleteButton"
+            type="button"
             data-test="process-delete"
-            :disabled="isRunning || deleting"
-            class="text-xs px-3 py-1 rounded border transition-colors"
-            :class="
-              !isRunning
-                ? 'border-line text-muted hover:text-ink hover:border-line-strong'
-                : 'border-line text-faint cursor-not-allowed'
-            "
-            @click="onDelete"
+            :disabled="confirmDelete"
+            class="shrink-0 rounded border border-line px-3 py-1.5 text-xs text-muted hover:text-ink disabled:opacity-50"
+            @click="promptDelete(true)"
           >
-            {{ deleting ? 'Deleting…' : 'Delete' }}
+            Delete
           </button>
         </div>
-      </div>
-
-      <!-- Terminal output -->
-      <AnsiOutput :chunks="chunks" class="flex-1 min-h-0" />
-
-      <!-- Stdin footer — only when running and the caller may write input -->
+        <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
+          <ProcessStatusDot :status="handle.status" />
+          <span
+            v-if="handle.exitCode !== null"
+            :class="handle.exitCode === 0 ? 'text-success' : 'text-danger'"
+          >
+            Exit code {{ handle.exitCode }}
+          </span>
+          <span>{{ handle.tty ? 'Interactive terminal' : 'Output log' }}</span>
+          <span>PID {{ handle.pid }}</span>
+          <span>{{ elapsed }}</span>
+        </div>
+      </header>
       <div
-        v-if="isRunning && canWrite"
-        class="flex items-center gap-2 px-4 py-2.5 border-t border-line flex-shrink-0"
+        v-if="confirmDelete"
+        class="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2 text-xs"
+      >
+        <span id="delete-process-warning" class="mr-auto text-muted"
+          >Permanently delete this process and its output?</span
+        >
+        <button
+          ref="cancelDeleteButton"
+          type="button"
+          aria-describedby="delete-process-warning"
+          class="px-2 py-1 text-muted hover:text-ink"
+          :disabled="deleting"
+          @click="promptDelete(false)"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          data-test="process-confirm-delete"
+          aria-describedby="delete-process-warning"
+          class="rounded border border-danger/40 px-2 py-1 text-danger disabled:opacity-50"
+          :disabled="deleting"
+          @click="onDelete"
+        >
+          {{ deleting ? 'Deleting…' : 'Delete process' }}
+        </button>
+      </div>
+      <p v-if="error" role="alert" class="border-b border-line px-4 py-2 text-xs text-danger">
+        {{ error }}
+      </p>
+      <p
+        v-else-if="isRunning && !connected"
+        role="status"
+        class="border-b border-line px-4 py-2 text-xs text-muted"
+      >
+        Disconnected. Output will resume when the connection returns.
+      </p>
+      <p v-if="truncated" class="border-b border-line px-4 py-2 text-xs text-muted">
+        Earlier output is outside the retained history.
+      </p>
+      <ProcessTerminal
+        v-if="handle.tty"
+        :subscribe="subscribeTerminal"
+        :interactive="terminalInteractive"
+        @input="queueTerminalInput"
+        @resize="onResize"
+      />
+      <AnsiOutput v-else :chunks="chunks" class="min-h-0 flex-1" />
+
+      <form
+        v-if="!handle.tty && isRunning && canWrite"
+        class="flex shrink-0 items-center gap-2 border-t border-line px-4 py-2.5"
+        @submit.prevent="onSend"
       >
         <input
           v-model="stdinInput"
           placeholder="stdin…"
-          class="flex-1 bg-bg border border-line rounded px-3 py-1.5 text-xs text-ink outline-none focus:border-accent/50 font-mono"
-          @keydown.enter="onSend"
+          aria-label="Process input"
+          :disabled="sending"
+          class="min-w-0 flex-1 rounded border border-line bg-bg px-3 py-1.5 font-mono text-xs text-ink outline-none focus:border-accent/50"
         />
         <button
           data-test="process-send"
           :disabled="!stdinInput || sending"
           class="text-xs px-3 py-1.5 rounded border border-line text-muted hover:text-ink hover:border-line-strong disabled:opacity-40"
-          @click="onSend"
         >
-          Send
+          {{ sending ? 'Sending…' : 'Send' }}
         </button>
-      </div>
+      </form>
     </template>
   </div>
 </template>

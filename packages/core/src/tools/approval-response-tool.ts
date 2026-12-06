@@ -58,7 +58,7 @@ export const approvalResponseTool: Tool = {
     const results: Array<{ approvalId: string; outcome: string }> = [];
     const toResume = new Map<
       string,
-      { conversationId: string; requesterId: string; approvalIds: string[] }
+      { conversationId: string; requesterId: string; approvalIds: string[]; branchScoped: boolean }
     >();
     const seen = new Set<string>();
     // Items the connector may still need to post: resumed replies the router
@@ -180,8 +180,22 @@ export const approvalResponseTool: Tool = {
         continue;
       }
       results.push({ approvalId, outcome: decision });
+      const conversation = record.branchScoped
+        ? await context.conversationStore?.load(record.conversationId)
+        : undefined;
+      const turn =
+        conversation &&
+        Object.values(conversation.messages).find(
+          (message) =>
+            message.senderId === record.requesterId &&
+            message.toolResults?.some(({ result }) => result.approvalId === approvalId),
+        );
+      const key = JSON.stringify([
+        record.conversationId,
+        record.requesterId,
+        record.branchScoped ? (turn?.id ?? approvalId) : null,
+      ]);
       if ((await pendingRegistry.claimGenericResume(approvalId)) === 'claimed') {
-        const key = JSON.stringify([record.conversationId, record.requesterId]);
         const pending = toResume.get(key);
         if (pending) {
           pending.approvalIds.push(approvalId);
@@ -190,6 +204,7 @@ export const approvalResponseTool: Tool = {
             conversationId: record.conversationId,
             requesterId: record.requesterId,
             approvalIds: [approvalId],
+            branchScoped: record.branchScoped === true,
           });
         }
       }
@@ -200,12 +215,20 @@ export const approvalResponseTool: Tool = {
     for (const pending of toResume.values()) {
       let resumeSucceeded = false;
       try {
-        const result = await messageRouter.resume(
-          pending.conversationId,
-          pending.requesterId,
-          context,
-        );
+        const result = pending.branchScoped
+          ? await messageRouter.resume(
+              pending.conversationId,
+              pending.requesterId,
+              context,
+              pending.approvalIds,
+            )
+          : await messageRouter.resume(pending.conversationId, pending.requesterId, context);
         resumeSucceeded = result.status !== 'error';
+        if (pending.branchScoped && !resumeSucceeded) {
+          for (const item of results) {
+            if (pending.approvalIds.includes(item.approvalId)) item.outcome = 'resume_pending';
+          }
+        }
         recordResume(result);
       } finally {
         for (const approvalId of pending.approvalIds) {

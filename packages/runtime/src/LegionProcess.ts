@@ -69,12 +69,12 @@ import {
 } from '@legion-collective/core';
 import type {
   ConnectorConfig,
-  ConversationData,
   LocalConfig,
   MCPServerConfig,
+  ParticipantConfig,
   RoutingConfig,
+  StreamChunk,
   SystemConfig,
-  ToolResult,
   MiddlewareDiagnostic,
 } from '@legion-collective/types';
 import { WebConnector } from './server/WebConnector.js';
@@ -941,64 +941,94 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
     credentials,
   } = deps;
 
+  function buildToolContext(
+    participant: ParticipantConfig,
+    effectiveRoot: string,
+    conversationId: string,
+    conversation?: ConversationThread,
+  ): ToolContext {
+    return {
+      participant,
+      conversationId,
+      conversation,
+      collective,
+      communicationDepth: 0,
+      toolRegistry,
+      config,
+      eventBus,
+      storage,
+      workspaceRoot: effectiveRoot,
+      collectiveWorkspaceRoot: workspaceRoot,
+      authEngine,
+      pendingApprovalRegistry,
+      messageRouter: router,
+      serviceManager,
+      conversationStore: store,
+      processManager,
+      middlewareValidator: middlewareRegistry,
+      secretStore: secrets,
+      credentialStore: credentials,
+    };
+  }
+
+  function authorize(participantId: string, toolName: string, args: unknown) {
+    const participant = collective.get(participantId);
+    if (!participant)
+      return { ok: false, error: `Participant not found: ${participantId}` } as const;
+
+    const effectiveRoot = resolveParticipantWorkspaceRoot(participant, config, workspaceRoot);
+    const result = authEngine.authorize(participantId, toolName, args, participant.tools, {
+      workspaceRoot: effectiveRoot,
+    });
+    if (result.authorized) return { ok: true, participant, effectiveRoot } as const;
+
+    const error =
+      result.reason === 'scope'
+        ? (result.detail ?? `argument scope violation: ${toolName}`)
+        : (result.reason ?? 'Not authorized');
+    return { ok: false, error } as const;
+  }
+
+  async function openToolConversation(conversationId: string | undefined) {
+    const empty = { schemaVersion: '2.0' as const, activeBranchHead: '', messages: {} };
+    if (conversationId === undefined) {
+      return new ConversationThread(await store.create(empty), store);
+    }
+    if (conversationId === '') {
+      // Connector management calls use an ephemeral thread.
+      const now = new Date().toISOString();
+      return new ConversationThread({ ...empty, id: '', createdAt: now, updatedAt: now }, store);
+    }
+    const existing = await store.load(conversationId);
+    return existing ? new ConversationThread(existing, store) : null;
+  }
+
+  async function* streamError(error: string): AsyncGenerator<StreamChunk> {
+    yield { type: 'stream:error', error };
+  }
+
   return {
     async submit(msg) {
       const sender = collective.getOrThrow(msg.senderId);
-      const baseCtx: ToolContext = {
-        participant: sender,
-        conversationId: msg.conversationId ?? '',
-        conversation: undefined as any, // router creates/loads the thread
-        collective,
-        communicationDepth: 0,
-        toolRegistry,
-        config,
-        eventBus,
-        storage,
-        workspaceRoot: resolveParticipantWorkspaceRoot(sender, config, workspaceRoot),
-        collectiveWorkspaceRoot: workspaceRoot,
-        authEngine,
-        pendingApprovalRegistry,
-        messageRouter: router,
-        serviceManager,
-        conversationStore: store,
-        processManager,
-        middlewareValidator: middlewareRegistry,
-        secretStore: secrets,
-        credentialStore: credentials,
-      };
       return router.send({
         senderId: msg.senderId,
         recipientId: msg.recipientId,
         message: msg.content,
         conversationId: msg.conversationId,
         replyTo: msg.replyTo,
-        context: baseCtx,
+        context: buildToolContext(
+          sender,
+          resolveParticipantWorkspaceRoot(sender, config, workspaceRoot),
+          msg.conversationId ?? '',
+        ),
       });
     },
 
     async callTool(participantId, toolName, args, opts) {
-      const participant = collective.get(participantId);
-      if (!participant) {
+      const caller = authorize(participantId, toolName, args);
+      if (!caller.ok) {
         return {
-          result: { status: 'error', error: `Participant not found: ${participantId}` },
-          conversationId: '',
-        };
-      }
-
-      const effectiveRoot = resolveParticipantWorkspaceRoot(participant, config, workspaceRoot);
-
-      const authResult = authEngine.authorize(participantId, toolName, args, participant.tools, {
-        workspaceRoot: effectiveRoot,
-      });
-      if (!authResult.authorized) {
-        return {
-          result: {
-            status: 'error',
-            error:
-              authResult.reason === 'scope'
-                ? (authResult.detail ?? `argument scope violation: ${toolName}`)
-                : (authResult.reason ?? 'Not authorized'),
-          },
+          result: { status: 'error', error: caller.error },
           conversationId: '',
         };
       }
@@ -1011,160 +1041,46 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
         };
       }
 
-      // Create or load conversation for this tool call
-      let thread: ConversationThread;
-      let conversationId: string;
-      if (opts && opts.conversationId !== '' && opts.conversationId !== undefined) {
-        const existing = await store.load(opts.conversationId);
-        if (!existing) {
-          return {
-            result: { status: 'error', error: `Conversation not found: ${opts.conversationId}` },
-            conversationId: opts.conversationId,
-          };
-        }
-        conversationId = opts.conversationId;
-        thread = new ConversationThread(existing, store);
-      } else if (opts && opts.conversationId === '') {
-        // Management tools called without a conversationId — use ephemeral thread (no persistence)
-        const now = new Date().toISOString();
-        const data: ConversationData = {
-          id: '',
-          schemaVersion: '2.0',
-          createdAt: now,
-          updatedAt: now,
-          activeBranchHead: '',
-          messages: {},
+      const requestedId = opts?.conversationId;
+      const thread = await openToolConversation(requestedId);
+      if (!thread) {
+        return {
+          result: { status: 'error', error: `Conversation not found: ${requestedId}` },
+          conversationId: requestedId ?? '',
         };
-        conversationId = '';
-        thread = new ConversationThread(data, store);
-      } else {
-        const data = await store.create({
-          schemaVersion: '2.0',
-          activeBranchHead: '',
-          messages: {},
-        });
-        conversationId = data.id;
-        thread = new ConversationThread(data, store);
       }
 
-      const toolCtx: ToolContext = {
-        participant,
-        conversationId,
-        conversation: thread,
-        collective,
-        communicationDepth: 0,
-        toolRegistry,
-        config,
-        eventBus,
-        storage,
-        workspaceRoot: effectiveRoot,
-        collectiveWorkspaceRoot: workspaceRoot,
-        authEngine,
-        pendingApprovalRegistry,
-        messageRouter: router,
-        serviceManager,
-        conversationStore: store,
-        processManager,
-        middlewareValidator: middlewareRegistry,
-        secretStore: secrets,
-        credentialStore: credentials,
+      const conversationId = requestedId ?? thread.id;
+      const context = {
+        ...buildToolContext(caller.participant, caller.effectiveRoot, conversationId, thread),
         cancelStream: opts?.cancelStream,
       };
-
-      const result = (await toolRegistry.execute(toolName, args, toolCtx)) as ToolResult;
+      const result = await toolRegistry.execute(toolName, args, context);
       return { result, conversationId };
     },
 
     async streamTool(participantId, toolName, args, opts) {
-      const participant = collective.get(participantId);
-      if (!participant) {
-        const gen = (async function* () {
-          yield { type: 'stream:error', error: `Participant not found: ${participantId}` } as const;
-        })();
-        return { gen, conversationId: '' };
+      const caller = authorize(participantId, toolName, args);
+      if (!caller.ok) {
+        return { gen: streamError(caller.error), conversationId: '' };
       }
 
-      const effectiveRoot = resolveParticipantWorkspaceRoot(participant, config, workspaceRoot);
-
-      const authResult = authEngine.authorize(participantId, toolName, args, participant.tools, {
-        workspaceRoot: effectiveRoot,
-      });
-      if (!authResult.authorized) {
-        const error =
-          authResult.reason === 'scope'
-            ? (authResult.detail ?? `argument scope violation: ${toolName}`)
-            : (authResult.reason ?? 'Not authorized');
-        const gen = (async function* () {
-          yield { type: 'stream:error', error } as const;
-        })();
-        return { gen, conversationId: '' };
-      }
-
-      // Conversation thread setup (mirrors callTool logic)
-      let thread: ConversationThread;
-      let conversationId: string;
-      const reqConvId = opts?.conversationId;
-      if (reqConvId && reqConvId !== '') {
-        const existing = await store.load(reqConvId);
-        if (!existing) {
-          const gen = (async function* () {
-            yield {
-              type: 'stream:error',
-              error: `Conversation not found: ${reqConvId}`,
-            } as const;
-          })();
-          return { gen, conversationId: reqConvId };
-        }
-        conversationId = reqConvId;
-        thread = new ConversationThread(existing, store);
-      } else if (reqConvId === '') {
-        const now = new Date().toISOString();
-        const data: ConversationData = {
-          id: '',
-          schemaVersion: '2.0',
-          createdAt: now,
-          updatedAt: now,
-          activeBranchHead: '',
-          messages: {},
+      const requestedId = opts?.conversationId;
+      const thread = await openToolConversation(requestedId);
+      if (!thread) {
+        return {
+          gen: streamError(`Conversation not found: ${requestedId}`),
+          conversationId: requestedId ?? '',
         };
-        conversationId = '';
-        thread = new ConversationThread(data, store);
-      } else {
-        const data = await store.create({
-          schemaVersion: '2.0',
-          activeBranchHead: '',
-          messages: {},
-        });
-        conversationId = data.id;
-        thread = new ConversationThread(data, store);
       }
 
-      const toolCtx: ToolContext = {
-        participant,
-        conversationId,
-        conversation: thread,
-        collective,
-        communicationDepth: 0,
-        toolRegistry,
-        config,
-        eventBus,
-        storage,
-        workspaceRoot: effectiveRoot,
-        collectiveWorkspaceRoot: workspaceRoot,
-        authEngine,
-        pendingApprovalRegistry,
-        messageRouter: router,
-        serviceManager,
-        conversationStore: store,
-        processManager,
-        middlewareValidator: middlewareRegistry,
-        secretStore: secrets,
-        credentialStore: credentials,
+      const conversationId = requestedId ?? thread.id;
+      const context = {
+        ...buildToolContext(caller.participant, caller.effectiveRoot, conversationId, thread),
         signal: opts?.signal,
         cancelStream: opts?.cancelStream,
       };
-
-      const gen = toolRegistry.stream(toolName, args, toolCtx);
+      const gen = toolRegistry.stream(toolName, args, context);
       return { gen, conversationId };
     },
 

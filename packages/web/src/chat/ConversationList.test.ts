@@ -115,7 +115,7 @@ describe('ConversationList', () => {
 
   it('emits select(id) on row click', async () => {
     const wrapper = mount(ConversationList);
-    await wrapper.findAll('[data-test="conv-row"]')[0].trigger('click');
+    await wrapper.get('[data-id="c1"] button').trigger('click');
     expect(wrapper.emitted('select')?.[0]).toEqual(['c1']);
   });
 

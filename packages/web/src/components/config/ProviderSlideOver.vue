@@ -269,51 +269,66 @@ async function save() {
     :title="provider ? 'Edit provider' : 'Add provider'"
     @close="emit('close')"
   >
-    <div class="p-5 space-y-4">
-      <p v-if="error" data-test="provider-error" role="alert" class="text-xs text-danger">
-        {{ error }}
-      </p>
-      <div>
-        <label class="text-[10px] uppercase tracking-widest text-muted font-semibold block mb-1"
-          >Name</label
+    <div class="space-y-5 p-4 sm:p-5">
+      <fieldset class="min-w-0 space-y-3 rounded-lg border border-line p-3">
+        <legend class="px-1 text-sm font-semibold text-ink">Connection</legend>
+        <div>
+          <label for="provider-name" class="mb-1 block text-xs font-medium text-ink">Name</label>
+          <input
+            id="provider-name"
+            v-model="name"
+            data-test="provider-name"
+            :readonly="!!provider"
+            class="w-full bg-bg border border-line rounded px-3 py-1.5 text-sm text-ink font-mono outline-none"
+          />
+          <p class="text-[10px] text-faint mt-1">Cannot change after creation.</p>
+        </div>
+        <div>
+          <label for="provider-type" class="mb-1 block text-xs font-medium text-ink">Type</label>
+          <select
+            id="provider-type"
+            v-model="type"
+            class="w-full bg-bg border border-line rounded px-3 py-1.5 text-sm text-ink"
+          >
+            <option value="openai-compatible">openai-compatible</option>
+            <option value="openai-responses">openai-responses</option>
+            <option value="codex">codex</option>
+          </select>
+        </div>
+        <div v-if="type !== 'codex'">
+          <label for="provider-base-url" class="mb-1 block text-xs font-medium text-ink"
+            >Base URL</label
+          >
+          <input
+            id="provider-base-url"
+            v-model="baseUrl"
+            data-test="provider-base-url"
+            placeholder="https://api.openai.com/v1"
+            class="w-full bg-bg border border-line rounded px-3 py-1.5 text-sm text-ink font-mono outline-none"
+          />
+        </div>
+      </fieldset>
+      <fieldset class="min-w-0 rounded-lg border border-line p-3">
+        <legend class="px-1 text-sm font-semibold text-ink">Routing priority</legend>
+        <label for="provider-priority" class="mb-1 block text-xs font-medium text-ink"
+          >Priority</label
         >
         <input
-          v-model="name"
-          data-test="provider-name"
-          :readonly="!!provider"
-          class="w-full bg-bg border border-line rounded px-3 py-1.5 text-sm text-ink font-mono outline-none"
+          id="provider-priority"
+          v-model.number="priority"
+          type="number"
+          min="1"
+          class="w-24 rounded border border-line bg-bg px-3 py-1.5 text-sm text-ink"
         />
-        <p class="text-[10px] text-faint mt-1">Cannot change after creation.</p>
-      </div>
-      <div>
-        <label class="text-[10px] uppercase tracking-widest text-muted font-semibold block mb-1"
-          >Type</label
-        >
-        <select
-          v-model="type"
-          class="w-full bg-bg border border-line rounded px-3 py-1.5 text-sm text-ink"
-        >
-          <option value="openai-compatible">openai-compatible</option>
-          <option value="openai-responses">openai-responses</option>
-          <option value="codex">codex</option>
-        </select>
-      </div>
-      <div v-if="type !== 'codex'">
-        <label class="text-[10px] uppercase tracking-widest text-muted font-semibold block mb-1"
-          >Base URL</label
+        <p class="mt-1 text-xs text-muted">Lower numbers are used first in automatic routing.</p>
+      </fieldset>
+      <fieldset v-if="!isCodex" class="min-w-0 rounded-lg border border-line p-3">
+        <legend class="px-1 text-sm font-semibold text-ink">Credentials</legend>
+        <label for="provider-api-key" class="mb-1 block text-xs font-medium text-ink"
+          >API key</label
         >
         <input
-          v-model="baseUrl"
-          data-test="provider-base-url"
-          placeholder="https://api.openai.com/v1"
-          class="w-full bg-bg border border-line rounded px-3 py-1.5 text-sm text-ink font-mono outline-none"
-        />
-      </div>
-      <div v-if="type !== 'codex'">
-        <label class="text-[10px] uppercase tracking-widest text-muted font-semibold block mb-1"
-          >API Key</label
-        >
-        <input
+          id="provider-api-key"
           v-model="apiKey"
           data-test="provider-api-key"
           type="password"
@@ -323,8 +338,13 @@ async function save() {
         <p v-if="provider?.apiKey" class="text-[10px] text-faint mt-1">
           Leave blank to keep existing key.
         </p>
-      </div>
-      <div v-if="isCodex" data-test="codex-panel" class="border border-line rounded p-3 space-y-3">
+      </fieldset>
+      <fieldset
+        v-else
+        data-test="codex-panel"
+        class="min-w-0 space-y-3 rounded-lg border border-line p-3"
+      >
+        <legend class="px-1 text-sm font-semibold text-ink">ChatGPT sign-in</legend>
         <div class="flex items-center justify-between">
           <span class="text-[10px] uppercase tracking-widest text-muted font-semibold"
             >ChatGPT plan</span
@@ -396,7 +416,7 @@ async function save() {
               target="_blank"
               rel="noreferrer"
               data-test="codex-verification-url"
-              class="text-accent"
+              class="break-all text-accent"
               >{{ login.verificationUrl }}</a
             >
             and enter this code:
@@ -434,39 +454,34 @@ async function save() {
           </button>
           <p v-if="!name" class="text-[10px] text-faint">Enter a provider name first.</p>
         </template>
-      </div>
-
-      <div>
-        <label class="text-[10px] uppercase tracking-widest text-muted font-semibold block mb-1"
-          >Priority</label
-        >
-        <input
-          v-model.number="priority"
-          type="number"
-          min="1"
-          class="w-20 bg-bg border border-line rounded px-3 py-1.5 text-sm text-ink outline-none"
-        />
-        <p class="text-[10px] text-faint mt-1">
-          Lower number = higher priority (used for auto-routing).
-        </p>
-      </div>
+      </fieldset>
     </div>
     <template #footer>
-      <div class="flex justify-end gap-2 px-5 py-3">
-        <button
-          @click="emit('close')"
-          class="text-xs px-3 py-1.5 border border-line text-muted rounded"
+      <div data-test="provider-actions" class="space-y-2 px-4 py-3 sm:px-5">
+        <p
+          v-if="error"
+          data-test="provider-error"
+          role="alert"
+          class="break-words text-xs text-danger"
         >
-          Cancel
-        </button>
-        <button
-          data-test="provider-save"
-          @click="save"
-          :disabled="saving"
-          class="text-xs px-3 py-1.5 bg-accent text-on-accent font-bold rounded disabled:opacity-50"
-        >
-          {{ saving ? 'Saving…' : 'Save' }}
-        </button>
+          {{ error }}
+        </p>
+        <div class="flex justify-end gap-2">
+          <button
+            @click="emit('close')"
+            class="text-xs px-3 py-1.5 border border-line text-muted rounded"
+          >
+            Cancel
+          </button>
+          <button
+            data-test="provider-save"
+            @click="save"
+            :disabled="saving"
+            class="text-xs px-3 py-1.5 bg-accent text-on-accent font-bold rounded disabled:opacity-50"
+          >
+            {{ saving ? 'Saving…' : 'Save' }}
+          </button>
+        </div>
       </div>
     </template>
   </SlideOver>

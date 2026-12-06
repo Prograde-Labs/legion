@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [20, 22]
+        node: [22, 24]
     steps:
       - uses: actions/checkout@v4
 
@@ -29,7 +29,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Repo gate order per AGENTS.md: format:check -> typecheck -> test
       - name: Format check
         run: npm run format:check
 

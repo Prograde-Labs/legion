@@ -78,7 +78,7 @@ function stopApprovalsFallback(): void {
 watch(activity.error, (err) => {
   // The live stream recovered (error reset to null on restart): stop the
   // low-frequency polling so approvals are not fetched twice.
-  if (err) startApprovalsFallback();
+  if (err && isAuthenticated.value) startApprovalsFallback();
   else stopApprovalsFallback();
 });
 
@@ -89,6 +89,7 @@ watch(
   isAuthenticated,
   (authed) => {
     if (authed) void approvals.refresh().catch(() => {});
+    else stopApprovalsFallback();
   },
   { immediate: true },
 );
@@ -115,7 +116,7 @@ function onLogout(): void {
 }
 </script>
 <template>
-  <div class="flex h-screen flex-col bg-bg text-ink">
+  <div class="flex h-screen flex-col bg-bg text-ink supports-[height:100dvh]:h-dvh">
     <!-- Login screen renders bare (review fix): no nav chrome, no account slideover trigger. -->
     <nav v-if="isAuthenticated" class="flex items-center gap-1 border-b border-line px-3 py-2">
       <RouterLink to="/chat" class="px-3 py-1.5 rounded-md text-sm hover:bg-surface">
@@ -168,7 +169,13 @@ function onLogout(): void {
         </div>
       </div>
     </nav>
-    <main class="min-h-0 flex-1"><RouterView /></main>
+    <main class="min-h-0 flex-1">
+      <RouterView v-slot="{ Component }">
+        <KeepAlive :key="participantId ?? ''" :include="isAuthenticated ? 'ChatView' : []">
+          <component :is="Component" />
+        </KeepAlive>
+      </RouterView>
+    </main>
     <AccountSlideOver v-if="isAuthenticated" v-model:open="accountOpen" />
   </div>
 </template>

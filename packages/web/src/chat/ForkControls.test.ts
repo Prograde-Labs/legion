@@ -12,7 +12,8 @@ function mockCan(can: (tool: string) => 'auto' | 'requires_approval' | 'hidden')
 const message = {
   id: 'm1',
   content: 'active version',
-  alternates: [{ id: 'alt-1', content: 'other version', timestamp: '', status: 'active' }],
+  timestamp: '2026-12-06T10:00:00.000Z',
+  alternates: [{ id: 'alt-1', content: 'other version', timestamp: '2026-12-06T10:01:00.000Z' }],
 };
 
 describe('ForkControls', () => {
@@ -27,6 +28,30 @@ describe('ForkControls', () => {
   it('renders pager with correct position', () => {
     const wrapper = mount(ForkControls, { props: { conversationId: 'c1', message } });
     expect(wrapper.find('[data-test="fork-pager"]').text()).toBe('‹ 1/2 ›');
+  });
+
+  it('uses the same version order when another branch becomes the current message', async () => {
+    const second = message.alternates[0];
+    const third = { id: 'alt-2', content: 'third version', timestamp: '2026-12-06T10:02:00.000Z' };
+    const fetchMock = vi.fn(
+      async (_url: string, _options: RequestInit) =>
+        new Response(JSON.stringify({ result: { status: 'success' } })),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const wrapper = mount(ForkControls, {
+      props: { conversationId: 'c1', message: { ...second, alternates: [message, third] } },
+    });
+
+    expect(wrapper.get('[data-test="fork-pager"]').text()).toBe('‹ 2/3 ›');
+    await wrapper.get('[data-test="fork-next"]').trigger('click');
+    await flushPromises();
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1].body)).args.messageId).toBe(third.id);
+
+    await wrapper.setProps({ message: { ...third, alternates: [message, second] } });
+    expect(wrapper.get('[data-test="fork-pager"]').text()).toBe('‹ 3/3 ›');
+    await wrapper.get('[data-test="fork-next"]').trigger('click');
+    await flushPromises();
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1].body)).args.messageId).toBe(message.id);
   });
 
   it('calls switch_branch and emits switched', async () => {
@@ -45,7 +70,7 @@ describe('ForkControls', () => {
 
   it('renders nothing when there are no alternates', () => {
     const wrapper = mount(ForkControls, {
-      props: { conversationId: 'c1', message: { id: 'm1', content: 'x' } },
+      props: { conversationId: 'c1', message: { ...message, alternates: [] } },
     });
     expect(wrapper.find('[data-test="fork-pager"]').exists()).toBe(false);
   });

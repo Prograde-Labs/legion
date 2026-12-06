@@ -2,6 +2,16 @@ import { describe, expect, it } from 'vitest';
 import { ensureReady, render } from './markdown';
 
 describe('markdown', () => {
+  it('highlights the shell alias with the same grammar as bash', async () => {
+    await ensureReady();
+
+    const bash = render('```bash\nif true; then echo hello; fi\n```');
+    expect(bash).toContain('<span style=');
+    expect(render('```shell\nif true; then echo hello; fi\n```')).toBe(
+      bash.replace('language-bash', 'language-shell'),
+    );
+  });
+
   it('renders unloaded fence languages as safe copyable code blocks', async () => {
     const content = '**before**\n\n```foobar\n<script>alert(1)</script>\n```';
 

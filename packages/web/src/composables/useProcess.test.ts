@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { defineComponent } from 'vue';
 import { mount } from '@vue/test-utils';
-import { nextTick } from 'vue';
+import { nextTick, ref } from 'vue';
 
 // Capture the onChunk handler from useToolStream so tests can emit chunks
 let capturedOnChunk: ((chunk: unknown) => void) | null = null;
+let currentWatchArgs: (() => unknown) | null = null;
+const connection = ref<string | null>('conn-test');
 const startMock = vi.fn().mockResolvedValue(undefined);
 const cancelMock = vi.fn().mockResolvedValue(undefined);
 
@@ -23,13 +25,15 @@ vi.mock('./useToolStream.js', async () => {
   return {
     useToolStream: (
       _tool: string,
-      _args: () => unknown,
+      args: () => unknown,
       opts?: { onChunk?: (c: unknown) => void },
     ) => {
       capturedOnChunk = opts?.onChunk ?? null;
+      currentWatchArgs = args;
       return {
         start: startMock,
         cancel: cancelMock,
+        detach: vi.fn(),
         chunks: { value: [] },
         done: { value: false },
         error,
@@ -44,7 +48,7 @@ vi.mock('./useToolStream.js', async () => {
 
 vi.mock('./useWebSocket.js', () => ({
   useWebSocket: () => ({
-    getConnectionId: () => 'conn-test',
+    getConnectionId: () => connection.value,
     connect: vi.fn(),
     disconnect: vi.fn(),
     onMessage: vi.fn(() => () => {}),
@@ -87,6 +91,8 @@ function emitChunk(chunk: unknown): void {
 beforeEach(() => {
   vi.clearAllMocks();
   capturedOnChunk = null;
+  currentWatchArgs = null;
+  connection.value = 'conn-test';
   // Keep the refs themselves (the mock factory runs once per module graph);
   // clear only their values between tests.
   if (streamMocks.error) streamMocks.error.value = null;
@@ -95,6 +101,60 @@ beforeEach(() => {
 });
 
 describe('useProcess', () => {
+  it('restarts a gapped watch without waiting for the detached stream to cancel', async () => {
+    const { useProcess } = await import('./useProcess.js');
+    executeMock.mockResolvedValueOnce(RUNNING_HANDLE);
+    executeMock.mockResolvedValueOnce({ data: btoa('a'), from: 0 });
+    const w = mount(defineComponent({ setup: () => useProcess('proc-1'), template: '<div/>' }));
+    await new Promise((r) => setTimeout(r, 0));
+
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    cancelMock.mockReturnValueOnce(promise);
+    emitChunk({ type: 'process:output', offset: 4, data: btoa('e') });
+    emitChunk({ type: 'process:output', offset: 5, data: btoa('f') });
+    expect((w.vm as any).chunks.join('')).toBe('a');
+    await nextTick();
+    expect(startMock).toHaveBeenCalledTimes(2);
+    expect(currentWatchArgs?.()).toEqual({ processId: 'proc-1', from: 1 });
+    emitChunk({ type: 'process:output', offset: 1, replay: true, data: btoa('bcdef') });
+    expect((w.vm as any).chunks.join('')).toBe('abcdef');
+    resolve();
+    w.unmount();
+  });
+
+  it('resumes at the last byte without duplicating output or corrupting split UTF-8', async () => {
+    const { useProcess } = await import('./useProcess.js');
+    const bytes = new TextEncoder().encode('é中🙂');
+    const encoded = (part: Uint8Array) => btoa(String.fromCharCode(...part));
+    executeMock.mockResolvedValueOnce(RUNNING_HANDLE);
+    executeMock.mockResolvedValueOnce({ data: encoded(bytes.subarray(0, 1)), from: 0 });
+    const w = mount(defineComponent({ setup: () => useProcess('proc-1'), template: '<div/>' }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(currentWatchArgs?.()).toEqual({ processId: 'proc-1', from: 1 });
+    emitChunk({ type: 'process:output', offset: 0, data: encoded(bytes.subarray(0, 4)) });
+    connection.value = 'conn-reconnected';
+    await nextTick();
+    expect(startMock).toHaveBeenCalledTimes(2);
+    expect(currentWatchArgs?.()).toEqual({ processId: 'proc-1', from: 4 });
+    emitChunk({ type: 'process:output', offset: 4, data: encoded(bytes.subarray(4)) });
+    expect((w.vm as any).chunks.join('')).toBe('é中🙂');
+    w.unmount();
+  });
+
+  it('marks a truncated replay and skips any incomplete leading UTF-8 bytes', async () => {
+    const { useProcess } = await import('./useProcess.js');
+    executeMock.mockResolvedValueOnce(EXITED_HANDLE);
+    executeMock.mockResolvedValueOnce({ data: btoa('\xa9tail'), from: 4 });
+    const w = mount(defineComponent({ setup: () => useProcess('proc-1'), template: '<div/>' }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect((w.vm as any).truncated).toBe(true);
+    expect((w.vm as any).chunks.join('')).toBe('tail');
+    w.unmount();
+  });
+
   it('fetches handle on load', async () => {
     const { useProcess } = await import('./useProcess.js');
     executeMock.mockResolvedValueOnce(RUNNING_HANDLE);

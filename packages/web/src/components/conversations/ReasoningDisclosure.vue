@@ -6,21 +6,19 @@ defineProps<{ content: string; streaming: boolean }>();
 </script>
 
 <template>
-  <div
-    v-if="streaming"
-    data-reasoning
-    data-streaming-reasoning
-    class="mb-2 rounded border border-line bg-surface/60 px-2.5 py-2 text-muted"
-  >
-    <div class="mb-1 text-xs font-medium text-accent">Reasoning</div>
-    <MarkdownContent :content="content" class="text-xs leading-relaxed" />
-  </div>
   <details
-    v-else
     data-reasoning
-    class="mb-2 rounded border border-line bg-surface/60 px-2.5 py-2 text-muted"
+    :data-streaming-reasoning="streaming ? '' : undefined"
+    class="max-w-[85%] rounded border border-line bg-surface/60 px-2.5 py-2 text-muted"
   >
-    <summary class="cursor-pointer select-none text-xs font-medium text-accent">Reasoning</summary>
+    <summary class="cursor-pointer select-none text-xs font-medium text-accent">
+      Reasoning
+      <span
+        v-if="streaming"
+        class="ml-1 inline-block size-1.5 rounded-full bg-accent motion-safe:animate-pulse"
+        aria-hidden="true"
+      />
+    </summary>
     <MarkdownContent :content="content" class="mt-2 text-xs leading-relaxed" />
   </details>
 </template>

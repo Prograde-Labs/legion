@@ -26,14 +26,19 @@ describe('ReasoningDisclosure', () => {
     expect(wrapper.getComponent(MarkdownContent).props('content')).toBe('**analysis**');
   });
 
-  it('renders live reasoning forced open without details', () => {
+  it('keeps the same disclosure and the user’s open state when streaming ends', async () => {
     const wrapper = mount(ReasoningDisclosure, {
       props: { content: 'live thought', streaming: true },
       global,
     });
 
-    expect(wrapper.find('details').exists()).toBe(false);
-    expect(wrapper.get('[data-streaming-reasoning]').text()).toContain('Reasoning');
-    expect(wrapper.getComponent(MarkdownContent).props('content')).toBe('live thought');
+    const details = wrapper.get<HTMLDetailsElement>('details[data-streaming-reasoning]');
+    expect(details.element.open).toBe(false);
+    details.element.open = true;
+    await wrapper.setProps({ streaming: false, content: 'final thought' });
+    expect(wrapper.get('details[data-reasoning]').element).toBe(details.element);
+    expect(details.element.open).toBe(true);
+    expect(details.attributes('data-streaming-reasoning')).toBeUndefined();
+    expect(wrapper.getComponent(MarkdownContent).props('content')).toBe('final thought');
   });
 });

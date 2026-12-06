@@ -4,9 +4,9 @@ Playwright E2E suite for the Legion v2 web interface, HTTP API, and WebSocket la
 
 ## Prerequisites
 
-- Node >= 20
+- A supported Node.js version (see [Quick start](../../README.md#quick-start))
 - Monorepo dependencies installed: `npm install`
-- Runtime and web packages built: `npm run build`
+- Runtime and web packages built: `npm run build && npm run build --workspace=packages/web`
 - Playwright Chromium browser installed: `npx playwright install chromium`
 
 ## Running the full suite
