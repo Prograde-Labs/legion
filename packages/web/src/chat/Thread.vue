@@ -838,10 +838,7 @@ watch(
                 <div
                   class="group/actions flex flex-wrap items-center gap-2 text-muted has-[form]:self-stretch"
                 >
-                  <div
-                    v-if="msg.alternates?.length"
-                    class="contents group-has-[form]/actions:hidden"
-                  >
+                  <div class="contents group-has-[form]/actions:hidden">
                     <ForkControls
                       :conversation-id="conversationId"
                       :message="msg"
