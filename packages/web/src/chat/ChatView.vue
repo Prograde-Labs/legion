@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import ConversationList from './ConversationList.vue';
 import Thread from './Thread.vue';
@@ -54,13 +54,36 @@ onMounted(
 onMounted(() => void store.load().catch(() => {}));
 
 const drawerOpen = ref(false);
+const drawer = ref<HTMLElement | null>(null);
+const drawerToggle = ref<HTMLButtonElement | null>(null);
+const threadHeading = ref<HTMLElement | null>(null);
+const desktopSidebar = window.matchMedia('(min-width: 768px)');
+
+function closeDrawerOnWiden(event: MediaQueryListEvent): void {
+  if (event.matches) drawerOpen.value = false;
+}
+onMounted(() => desktopSidebar.addEventListener('change', closeDrawerOnWiden));
+onUnmounted(() => desktopSidebar.removeEventListener('change', closeDrawerOnWiden));
+
+async function openDrawer(): Promise<void> {
+  drawerOpen.value = true;
+  await nextTick();
+  drawer.value?.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
+}
+
+async function closeDrawer(selected = false): Promise<void> {
+  if (!drawerOpen.value) return;
+  drawerOpen.value = false;
+  await nextTick();
+  (selected ? threadHeading.value : drawerToggle.value)?.focus();
+}
 
 // Route param -> shared activeId
 watch(
   () => route.params.id as string | undefined,
   (id) => {
     store.select(id ?? null);
-    drawerOpen.value = false;
+    void closeDrawer(true);
     if (id) {
       // Reading a conversation marks it read (spec §4.1 unread dot clears).
       useReadState().markRead(id);
@@ -79,13 +102,18 @@ watch(
 );
 
 function onSelect(id: string | null): void {
-  drawerOpen.value = false;
+  void closeDrawer(true);
   void router.push(id ? `/chat/${id}` : '/chat');
 }
 
 // Ref values nested in a template expression do not auto-unwrap (only top-level
 // bindings do), so bind the thread/composer through this computed.
 const activeId = computed(() => store.activeId.value);
+const title = computed(
+  () =>
+    store.conversations.value.find((conversation) => conversation.id === activeId.value)?.title ||
+    (activeId.value ? 'Conversation' : 'New conversation'),
+);
 
 // Right dock (spec §5): one dock per ChatView; conversation switches restore
 // that conversation's persisted tab set. Watch extends the route->store glue
@@ -197,28 +225,47 @@ function onDockJump(messageId: string): void {
       v-if="drawerOpen"
       data-test="drawer-backdrop"
       class="fixed inset-0 z-30 bg-black/50 md:hidden"
-      @click="drawerOpen = false"
+      @click="closeDrawer()"
     />
     <!-- Conversation column: static on desktop, off-canvas drawer on mobile -->
     <aside
-      class="flex w-[17rem] flex-col border-r border-line bg-bg max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:w-72 max-md:-translate-x-full max-md:transition-transform"
-      :class="{ 'max-md:translate-x-0': drawerOpen }"
+      id="chat-conversations"
+      ref="drawer"
+      aria-labelledby="chat-conversations-heading"
+      class="flex w-[17rem] shrink-0 flex-col border-r border-line bg-surface max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:w-[min(20rem,90vw)]"
+      :class="{ 'max-md:hidden': !drawerOpen }"
+      @keydown.esc.stop="closeDrawer()"
     >
+      <div class="flex min-h-12 shrink-0 items-center justify-between gap-2 px-4">
+        <h2 id="chat-conversations-heading" class="text-sm font-semibold">Conversations</h2>
+        <button
+          type="button"
+          class="rounded-lg px-3 py-2 text-sm text-muted hover:bg-bg md:hidden"
+          @click="closeDrawer()"
+        >
+          Close
+        </button>
+      </div>
       <ConversationList @select="onSelect" />
     </aside>
     <!-- Main thread column -->
-    <div class="flex min-h-0 min-w-0 flex-1 flex-col">
-      <header class="flex items-center gap-2 border-b border-line px-3 py-2 md:hidden">
+    <div class="flex min-h-0 min-w-0 flex-1 flex-col" :inert="drawerOpen">
+      <header class="flex min-h-12 shrink-0 items-center gap-2 border-b border-line px-3 md:px-5">
         <button
+          ref="drawerToggle"
           type="button"
           data-test="drawer-toggle"
-          aria-label="Toggle conversations"
-          class="rounded-md px-2 py-1 text-sm hover:bg-surface"
-          @click="drawerOpen = true"
+          aria-label="Open conversations"
+          aria-controls="chat-conversations"
+          :aria-expanded="drawerOpen"
+          class="rounded-lg px-3 py-2 text-lg leading-none text-muted hover:bg-surface md:hidden"
+          @click="openDrawer"
         >
           ☰
         </button>
-        <span class="text-sm text-muted">Conversations</span>
+        <h1 ref="threadHeading" tabindex="-1" class="truncate text-sm font-semibold">
+          {{ title }}
+        </h1>
       </header>
       <Thread ref="threadRef" :conversation-id="activeId" @open="onChipOpen" @created="onCreated" />
       <div

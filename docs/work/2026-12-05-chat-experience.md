@@ -52,10 +52,11 @@ Chat file paths above are relative to `packages/web/src/chat/`, except `AppShell
 
 ## Tasks
 
-- [ ] 1. Make the chat frame fit desktop and phone viewports. Give the thread the available space and keep the in-flow composer reachable when the visual viewport shrinks. Preserve scroll ownership and existing routes.
+- [~] 1. Make the chat frame fit desktop and phone viewports. Give the thread the available space and keep the in-flow composer reachable when the visual viewport shrinks. Preserve scroll ownership and existing routes.
       files: `packages/web/src/shell/AppShell.vue`, `packages/web/src/chat/ChatView.vue`, `packages/web/src/chat/ChatView.test.ts`
-- [ ] 2. Make conversations easy to find and switch. Give the list a clear active state and consistent selection behavior. On mobile, label the drawer, support Escape and backdrop dismissal, and restore focus appropriately on dismiss or selection.
-      files: `packages/web/src/chat/ChatView.vue`, `packages/web/src/chat/ConversationList.vue`, `packages/web/src/chat/ChatView.test.ts`
+      commits: [6eee6f2]
+- [~] 2. Make conversations easy to find and switch. Give the list a clear active state and consistent selection behavior. On mobile, label the drawer, support Escape and backdrop dismissal, and restore focus appropriately on dismiss or selection.
+      files: `packages/web/src/chat/ChatView.vue`, `packages/web/src/chat/ConversationList.vue`, `packages/web/src/chat/ChatView.test.ts`, `packages/web/src/chat/ConversationList.test.ts`
 - [ ] 3. Refresh the visual hierarchy of the thread. Align the transcript and composer, make the primary and secondary controls visually distinct, and apply consistent spacing, type, surfaces, and empty states. Keep message and branch actions reachable on touch and keyboard, contain wide content, and retain shared rendering for live and saved replies.
       files: `packages/web/src/chat/Thread.vue`, `packages/web/src/chat/Thread.test.ts`
 - [ ] 4. Make following the conversation predictable. Keep the reader’s position across live updates, content resizing, and the saved-reply handoff. Add a keyboard-accessible “Jump to latest” control and preserve intentional deep-link jumps.

@@ -328,6 +328,21 @@ describe('ChatView draft flow', () => {
     expect(wrapper.find('[data-test="drawer-backdrop"]').exists()).toBe(false);
   });
 
+  it('focuses conversation search on open and returns focus on Escape', async () => {
+    vi.stubGlobal('fetch', stubExecute('conv-1'));
+    const router = makeRouter();
+    await router.push('/chat');
+    const wrapper = mount(ChatView, { attachTo: document.body, global: { plugins: [router] } });
+    const toggle = wrapper.get('[data-test="drawer-toggle"]');
+    await toggle.trigger('click');
+    const search = wrapper.get('[data-test="conv-search"]');
+    expect(document.activeElement).toBe(search.element);
+    await search.trigger('keydown.escape');
+    expect(document.activeElement).toBe(toggle.element);
+    expect(toggle.attributes('aria-expanded')).toBe('false');
+    wrapper.unmount();
+  });
+
   it('closes the mobile drawer when the route returns to the draft', async () => {
     vi.stubGlobal('fetch', stubExecute('conv-1'));
     const router = makeRouter();
