@@ -1,4 +1,5 @@
 import { test, expect } from '../../fixtures/index.js';
+import type { WebSocketRoute } from '@playwright/test';
 
 function data<T>(response: { result: { status: string; data?: T; error?: string } }): T {
   expect(response.result.status, response.result.error).toBe('success');
@@ -171,6 +172,64 @@ test.describe('Chat UI', () => {
     await jump.click();
     await expect(jump).toBeHidden();
     await expect(transcript.getByText('mock response', { exact: true }).last()).toBeInViewport();
+  });
+
+  test('keeps the draft and interruption notice while visiting Processes', async ({
+    authPage,
+    api,
+  }) => {
+    const { page } = authPage;
+    const agent = `interrupted-agent-${Date.now()}`;
+    data(
+      await api.execute(token, 'create_agent', {
+        id: agent,
+        name: 'Interrupted agent',
+        systemPrompt: 'You are a deterministic e2e agent.',
+        model: { provider: 'chat-e2e-provider', model: 'mock-model' },
+        tools: {},
+      }),
+    );
+    const { conversationId } = data<{ conversationId: string }>(
+      await api.execute(token, 'communicate', { to: agent, message: 'Initial message' }),
+    );
+    const socket = Promise.withResolvers<WebSocketRoute>();
+    await page.routeWebSocket('**/ws', (route) => {
+      route.connectToServer();
+      socket.resolve(route);
+    });
+    let sends = 0;
+    page.on('request', (request) => {
+      if (
+        request.url().endsWith('/api/execute') &&
+        request.postDataJSON()?.tool === 'communicate'
+      ) {
+        sends++;
+      }
+    });
+
+    await page.goto(`/#/chat/${conversationId}`);
+    const input = page.getByRole('textbox', { name: 'Message' });
+    await input.fill('E2E_REASONING_SCENARIO');
+    const send = page.getByRole('button', { name: 'Send', exact: true });
+    await send.click();
+    await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled();
+    await input.fill('Follow-up written during the reply');
+    await page.getByRole('link', { name: 'Processes' }).click();
+    await expect(page).toHaveURL(/#\/processes$/);
+    await (await socket.promise).close({ code: 1011, reason: 'Test connection interruption' });
+    await page.getByRole('link', { name: 'Chat', exact: true }).click();
+    await page.locator(`[data-id="${conversationId}"] button`).first().click();
+
+    const recovery = page.locator('[data-test="send-recovery"]');
+    await expect(recovery).toContainText('The connection was interrupted.');
+    await expect(input).toHaveValue('Follow-up written during the reply');
+    await expect(send).toBeDisabled();
+    await recovery.getByRole('button', { name: 'Refresh conversation', exact: true }).click();
+    await expect(send).toBeEnabled();
+    await expect(recovery.getByRole('button', { name: 'Dismiss', exact: true })).toHaveCount(0);
+    await recovery.getByRole('button', { name: 'Put earlier text back in draft' }).click();
+    await expect(input).toHaveValue('E2E_REASONING_SCENARIO\n\nFollow-up written during the reply');
+    expect(sends).toBe(1);
   });
 
   test.describe('phone chat', () => {

@@ -176,6 +176,10 @@ describe('ChatView draft flow', () => {
     viewport.dispatchEvent(new Event('resize'));
     await flushPromises();
     expect(frame.style.maxHeight).toBe('312px');
+    await wrapper.get('[data-test="drawer-toggle"]').trigger('click');
+    expect((wrapper.get('#chat-conversations').element as HTMLElement).style.maxHeight).toBe(
+      '360px',
+    );
 
     viewport.height = window.innerHeight;
     viewport.dispatchEvent(new Event('resize'));
@@ -243,6 +247,40 @@ describe('ChatView draft flow', () => {
     expect(input.element.value).toBe('draft for the first conversation');
     wrapper.unmount();
   });
+
+  it.each(['success', 'error'] as const)(
+    'moves the first send and follow-up into the created thread after switching away (%s)',
+    async (status) => {
+      vi.stubGlobal('fetch', stubExecute('new-conv'));
+      const router = makeRouter();
+      await router.push('/chat');
+      const wrapper = mount(ChatView, { global: { plugins: [router] } });
+      await flushPromises();
+      const picker = wrapper.get('[data-test="recipient-picker"] input');
+      await picker.trigger('focus');
+      await picker.setValue('agent');
+      await wrapper.findAll('[data-test="recipient-picker"] [data-option]')[0].trigger('click');
+      const input = wrapper.get('textarea');
+      await input.setValue('First message');
+      await input.trigger('keydown', { key: 'Enter' });
+      await flushPromises();
+      await input.setValue('Follow-up to new thread');
+      await router.push('/chat/other-thread');
+      mocks.streamChunkHandler?.({
+        type: 'stream:done',
+        result: { status, error: 'deadline exceeded', data: { conversationId: 'new-conv' } },
+      });
+      await flushPromises();
+      expect(router.currentRoute.value.path).toBe('/chat/other-thread');
+      expect(wrapper.find('[data-test="send-recovery"]').exists()).toBe(false);
+      await router.push('/chat/new-conv');
+      expect(input.element.value).toBe('Follow-up to new thread');
+      expect(wrapper.find('[data-test="send-recovery"]').exists()).toBe(status === 'error');
+      await router.push('/chat');
+      expect(input.element.value).toBe('');
+      wrapper.unmount();
+    },
+  );
 
   it('keeps failed text with its original conversation and requires a delivery check', async () => {
     const execute = stubExecute('conv-1');

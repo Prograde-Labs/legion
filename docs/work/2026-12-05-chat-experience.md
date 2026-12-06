@@ -77,7 +77,7 @@ Chat file paths above are relative to `packages/web/src/chat/`, except `AppShell
   files: `packages/web/src/chat/Composer.vue`, `packages/web/src/chat/Composer.test.ts`
   commits: [51325fc]
 - [~] 9. Exercise the finished flow in Chromium at desktop and narrow touch viewports. Cover switch-and-return with drafts, composing during streaming, reading position and handoff, focus, and recovery from failure or interruption. Inspect screenshots with the right pane open and the composer empty, multiline, and streaming. Check a reduced-height viewport and record what remains unverified on physical devices.
-      files: `packages/e2e/tests/web-ui/chat.spec.ts`, `packages/e2e/tests/web-ui/dock.spec.ts`, `packages/web/src/chat/ChatView.vue`, `packages/web/src/chat/ChatView.test.ts`, `packages/web/src/chat/ConversationList.vue`, `packages/web/src/chat/Thread.vue`, `packages/web/src/composables/useConversations.ts`, `packages/web/src/panels/ToolDetailPanel.vue`
+  files: `packages/e2e/tests/web-ui/chat.spec.ts`, `packages/e2e/tests/web-ui/dock.spec.ts`, `packages/web/src/chat/ChatView.vue`, `packages/web/src/chat/ChatView.test.ts`, `packages/web/src/chat/ConversationList.vue`, `packages/web/src/chat/Thread.vue`, `packages/web/src/composables/useConversations.ts`, `packages/web/src/panels/ToolDetailPanel.vue`
 
 ## Log
 
@@ -87,3 +87,4 @@ Chat file paths above are relative to `packages/web/src/chat/`, except `AppShell
 - User asked to match the Processes directory style. Conversation navigation uses the same desktop widths, inset search, top action, and selected-row treatment.
 - Inspected desktop and phone screenshots from Chromium. Gave untitled chats participant-name labels, moved compaction into the desktop/mobile thread header, and opened tool results by default. On phones, moving focus to the directory heading avoids opening the keyboard until the reader selects Search.
 - All six focused Chromium cases passed against the built web client. Physical-device keyboard behavior has not been tested.
+- Consolidated review caught early-history duplication, loss of the draft on app navigation, recovery routed to the wrong conversation after a failed first send, late or abandoned watches, and overflow inside long sub-chats. Kept chat state across app sections for the signed-in identity, reconciled reply rows during the gap before the terminal packet, checked the known conversation after failure, and released obsolete watch IDs even when their responses arrive late. Also kept narrow search above the keyboard, preserved earlier text until restored, handled overlapped refreshes, and bounded the dock’s keyboard resize value.

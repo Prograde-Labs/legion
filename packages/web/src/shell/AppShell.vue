@@ -169,7 +169,13 @@ function onLogout(): void {
         </div>
       </div>
     </nav>
-    <main class="min-h-0 flex-1"><RouterView /></main>
+    <main class="min-h-0 flex-1">
+      <RouterView v-slot="{ Component }">
+        <KeepAlive :key="participantId ?? ''" :include="isAuthenticated ? 'ChatView' : []">
+          <component :is="Component" />
+        </KeepAlive>
+      </RouterView>
+    </main>
     <AccountSlideOver v-if="isAuthenticated" v-model:open="accountOpen" />
   </div>
 </template>

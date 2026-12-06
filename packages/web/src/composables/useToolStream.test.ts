@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('./useWebSocket.js', () => ({
   useWebSocket: () => ({
+    ignoreStream: vi.fn(),
     getConnectionId: () => mocks.connectionId,
     onStreamChunk: vi.fn(
       (_streamId: string, handler: (chunk: { type: string; result?: unknown }) => void) => {
@@ -128,6 +129,59 @@ describe('useToolStream', () => {
           }),
         ),
       );
+    });
+
+    it('releases a watch whose startup response arrives after its conversation changes', async () => {
+      let respondToOldWatch!: (response: Response) => void;
+      const oldResponse = new Promise<Response>((resolve) => (respondToOldWatch = resolve));
+      const execute = vi.fn((_url: string, options?: RequestInit) => {
+        const request = JSON.parse(String(options?.body));
+        if (request.tool === 'cancel_stream') {
+          return Promise.resolve(new Response(JSON.stringify({ result: { status: 'success' } })));
+        }
+        return request.args.conversationId === 'old'
+          ? oldResponse
+          : Promise.resolve(new Response(JSON.stringify({ streamId: 'watch-new' })));
+      });
+      vi.stubGlobal('fetch', execute);
+      const { useToolStream } = await import('./useToolStream.js');
+      let conversationId = 'old';
+      let stream!: ReturnType<typeof useToolStream>;
+      const onChunk = vi.fn();
+      const wrapper = mount(
+        defineComponent({
+          setup() {
+            stream = useToolStream('watch_activity', () => ({ conversationId }), {
+              releaseOnAbort: true,
+              onChunk,
+            });
+            return () => null;
+          },
+        }),
+      );
+      const oldScope = new AbortController();
+      const oldStart = stream.start(oldScope.signal);
+      expect(execute.mock.calls[0][1]?.signal).toBeUndefined();
+      oldScope.abort();
+
+      conversationId = 'new';
+      const newScope = new AbortController();
+      await stream.start(newScope.signal);
+      const newHandler = mocks.streamChunkHandler;
+      respondToOldWatch(new Response(JSON.stringify({ streamId: 'watch-old' })));
+      await oldStart;
+      expect(mocks.streamChunkHandlers).toEqual([newHandler]);
+      expect(stream.active.value).toBe(true);
+      expect(JSON.parse(String(execute.mock.calls[2][1]?.body))).toEqual({
+        tool: 'cancel_stream',
+        args: { streamId: 'watch-old' },
+      });
+
+      newScope.abort();
+      newHandler?.({ type: 'iteration' });
+      expect(onChunk).not.toHaveBeenCalled();
+      expect(stream.active.value).toBe(false);
+      wrapper.unmount();
     });
 
     it('is inactive before start and after stream:done', async () => {

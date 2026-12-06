@@ -888,6 +888,76 @@ describe('Thread', () => {
     ).toHaveLength(1);
   });
 
+  it('keeps one text reply when history arrives before its terminal chunk', async () => {
+    let persisted = false;
+    const reply = {
+      id: 'stored-reply',
+      role: 'assistant',
+      senderId: 'agent-a',
+      recipientId: 'user-1',
+      content: 'A single reply',
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, options?: RequestInit) => {
+        const tool = JSON.parse(String(options?.body)).tool;
+        return new Response(
+          JSON.stringify(
+            tool === 'communicate'
+              ? { streamId: 's1' }
+              : {
+                  result: {
+                    status: 'success',
+                    data: { id: 'c1', messages: persisted ? [...CHAIN, reply] : CHAIN },
+                  },
+                },
+          ),
+        );
+      }),
+    );
+    const wrapper = mount(Thread, { props: { conversationId: 'c1' } });
+    await flushPromises();
+    await wrapper.vm.send('agent-a', 'hello');
+    mocks.streamChunkHandler?.({ type: 'text_delta', delta: 'A single' });
+    persisted = true;
+    await wrapper.vm.refresh();
+    await flushPromises();
+    const preview = wrapper.get('[data-test="streaming-part"]').element;
+    expect(wrapper.find('[data-message-id="stored-reply"]').exists()).toBe(false);
+    mocks.streamChunkHandler?.({ type: 'text_delta', delta: ' reply' });
+    mocks.streamChunkHandler?.({
+      type: 'stream:done',
+      result: {
+        status: 'success',
+        data: { conversationId: 'c1', storedMessageId: 'stored-reply' },
+      },
+    });
+    await flushPromises();
+    expect(wrapper.get('[data-message-id="stored-reply"]').element).toBe(preview);
+  });
+
+  it('waits for the newer history response when an event supersedes a recovery refresh', async () => {
+    const wrapper = mount(Thread, { props: { conversationId: 'c1' } });
+    await flushPromises();
+    const requests: Array<(response: Response) => void> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise<Response>((resolve) => requests.push(resolve))),
+    );
+    const checking = wrapper.vm.refresh();
+    conversationMocks.onChunk?.({ type: 'message:delivered', data: {} });
+    expect(requests).toHaveLength(2);
+    const history = () =>
+      new Response(
+        JSON.stringify({
+          result: { status: 'success', data: { id: 'c1', messages: CHAIN } },
+        }),
+      );
+    requests[0](history());
+    requests[1](history());
+    await expect(checking).resolves.toBe(true);
+  });
+
   it('keeps draft messages in place when the conversation is created', async () => {
     // Draft mount: conversationId null, so the only fetch is the streaming POST.
     const fetchMock = vi

@@ -1,5 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import {
+  computed,
+  nextTick,
+  onActivated,
+  onDeactivated,
+  onMounted,
+  onUnmounted,
+  ref,
+  watch,
+} from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import ConversationList from './ConversationList.vue';
 import Thread from './Thread.vue';
@@ -19,16 +28,22 @@ const router = useRouter();
 const store = useConversations();
 const frame = ref<HTMLElement | null>(null);
 const maxHeight = ref<string>();
+const drawerViewport = ref<{ maxHeight: string; top: string }>();
 const viewport = window.visualViewport;
 
 function fitVisualViewport(): void {
   // The keyboard can shrink only the visual viewport; dvh then stays unchanged.
   if (!viewport || !frame.value || viewport.scale !== 1 || viewport.height >= window.innerHeight) {
     maxHeight.value = undefined;
+    drawerViewport.value = undefined;
     return;
   }
   const available = viewport.height + viewport.offsetTop - frame.value.getBoundingClientRect().top;
   maxHeight.value = `${Math.max(0, Math.floor(available))}px`;
+  drawerViewport.value = {
+    maxHeight: `${Math.floor(viewport.height)}px`,
+    top: `${viewport.offsetTop}px`,
+  };
 }
 
 onMounted(() => {
@@ -36,6 +51,7 @@ onMounted(() => {
   viewport?.addEventListener('resize', fitVisualViewport);
   viewport?.addEventListener('scroll', fitVisualViewport);
 });
+onActivated(fitVisualViewport);
 onUnmounted(() => {
   viewport?.removeEventListener('resize', fitVisualViewport);
   viewport?.removeEventListener('scroll', fitVisualViewport);
@@ -55,6 +71,8 @@ onMounted(
 onMounted(() => void store.load().catch(() => {}));
 
 const drawerOpen = ref(false);
+const inChat = computed(() => route.path === '/chat' || route.path.startsWith('/chat/'));
+let deferredCreated: string | null = null;
 const drawer = ref<HTMLElement | null>(null);
 const drawerToggle = ref<HTMLButtonElement | null>(null);
 const threadHeading = ref<HTMLElement | null>(null);
@@ -96,8 +114,18 @@ function wrapDrawerFocus(event: KeyboardEvent): void {
 
 // Route param -> shared activeId
 watch(
-  () => route.params.id as string | undefined,
-  (id) => {
+  () => [inChat.value, route.params.id as string | undefined] as const,
+  ([active, id]) => {
+    if (!active) {
+      drawerOpen.value = false;
+      return;
+    }
+    const created = deferredCreated;
+    deferredCreated = null;
+    if (!id && created) {
+      void router.replace(`/chat/${created}`);
+      return;
+    }
     store.select(id ?? null);
     void closeDrawer(true);
     if (id) {
@@ -112,6 +140,7 @@ watch(
 watch(
   () => store.activeId.value,
   (id) => {
+    if (!inChat.value) return;
     const target = id ? `/chat/${id}` : '/chat';
     if (route.path !== target) void router.push(target);
   },
@@ -159,11 +188,16 @@ function updateDockLayout(event: MediaQueryListEvent): void {
 }
 onMounted(() => wideDock.addEventListener('change', updateDockLayout));
 onUnmounted(() => wideDock.removeEventListener('change', updateDockLayout));
+onDeactivated(() => {
+  dock.isOpen.value = false;
+});
 
 watch(dock.isOpen, async (open) => {
   if (open) return;
   await nextTick();
-  (dockOpener?.isConnected ? dockOpener : dockToggle.value)?.focus({ preventScroll: true });
+  if (inChat.value) {
+    (dockOpener?.isConnected ? dockOpener : dockToggle.value)?.focus({ preventScroll: true });
+  }
   dockOpener = null;
 });
 
@@ -190,7 +224,7 @@ watch(
 // mounted), the conversation is created server-side, and the new id arrives
 // via Thread's `created` emit — the route then replaces /chat → /chat/<id>.
 const recipientId = ref<string | null>(null);
-const isDraft = computed(() => !route.params.id);
+const isDraft = computed(() => activeId.value === null);
 
 const { participants } = useParticipants();
 
@@ -315,14 +349,13 @@ const conversationRecipient = computed<string | null>(() => {
 // sidebar list (loaded before this conversation existed) so it appears and the
 // reply-recipient derivation can find it.
 function onCreated(conversationId: string): void {
-  if (isDraft.value) {
-    const followUp = drafts.value.get(null);
-    if (followUp) {
-      setDraft(conversationId, followUp);
-      setDraft(null, '');
-    }
-    void router.replace(`/chat/${conversationId}`);
+  const followUp = drafts.value.get(null);
+  if (followUp) {
+    setDraft(conversationId, followUp);
+    setDraft(null, '');
   }
+  if (isDraft.value && inChat.value) void router.replace(`/chat/${conversationId}`);
+  else if (isDraft.value) deferredCreated = conversationId;
   void store.load().catch(() => {});
 }
 
@@ -369,6 +402,7 @@ function onDockJump(messageId: string): void {
       :aria-modal="drawerOpen || undefined"
       class="flex w-72 shrink-0 flex-col border-r border-line bg-bg max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:w-[min(20rem,90vw)] lg:w-80"
       :class="{ 'max-md:hidden': !drawerOpen }"
+      :style="drawerOpen ? drawerViewport : undefined"
       @keydown.esc.stop="closeDrawer()"
       @keydown.tab="wrapDrawerFocus"
     >
@@ -512,7 +546,7 @@ function onDockJump(messageId: string): void {
               Put earlier text back in draft
             </button>
             <button
-              v-if="recovery.checked"
+              v-if="recovery.checked && !recovery.earlierText"
               type="button"
               class="py-1 text-muted"
               @click="recoveries.delete(activeId)"

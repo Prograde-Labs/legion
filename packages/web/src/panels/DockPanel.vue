@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { lookupPanel, useDock } from './registry.js';
 
 const props = defineProps<{ overlay?: boolean }>();
@@ -22,7 +22,20 @@ function setPresentation(): void {
   }
 }
 
-onMounted(setPresentation);
+onMounted(() => {
+  setPresentation();
+  const parent = panel.value?.parentElement;
+  if (!parent || typeof ResizeObserver === 'undefined') return;
+  const observeWidth = (): void => {
+    if (!parent.clientWidth) return;
+    const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    maxWidth.value = Math.max(minWidth, Math.min(42 * rem, parent.clientWidth - 48 * rem));
+  };
+  resizeObserver = new ResizeObserver(observeWidth);
+  resizeObserver.observe(parent);
+  observeWidth();
+});
+onUnmounted(() => resizeObserver?.disconnect());
 watch(() => props.overlay, setPresentation, { flush: 'post' });
 
 const activeTab = computed(() => dock.tabs.value.find((t) => t.id === dock.activeId.value) ?? null);
@@ -47,11 +60,15 @@ async function closeTab(id: string): Promise<void> {
 }
 
 const minWidth = 280;
-const maxWidth = 672;
+const maxWidth = ref(672);
+const renderedWidth = computed(() =>
+  Math.max(minWidth, Math.min(maxWidth.value, dock.width.value)),
+);
+let resizeObserver: ResizeObserver | undefined;
 let resize: { x: number; width: number } | null = null;
 
 function setWidth(width: number): void {
-  dock.width.value = Math.max(minWidth, Math.min(maxWidth, Math.round(width)));
+  dock.width.value = Math.max(minWidth, Math.min(maxWidth.value, Math.round(width)));
 }
 
 function startResize(event: PointerEvent): void {
@@ -89,7 +106,7 @@ function resizeWithKeyboard(event: KeyboardEvent): void {
         ? 'fixed inset-0 w-full max-w-none'
         : 'relative max-w-[min(42rem,calc(100%_-_48rem))] min-w-[280px] shrink-0 border-l border-line'
     "
-    :style="overlay ? undefined : { width: `${dock.width.value}px` }"
+    :style="overlay ? undefined : { width: `${renderedWidth}px` }"
     @cancel.prevent="emit('close')"
   >
     <header
@@ -168,8 +185,8 @@ function resizeWithKeyboard(event: KeyboardEvent): void {
       aria-orientation="vertical"
       :aria-valuemin="minWidth"
       :aria-valuemax="maxWidth"
-      :aria-valuenow="dock.width.value"
-      :aria-valuetext="`${dock.width.value} pixels`"
+      :aria-valuenow="renderedWidth"
+      :aria-valuetext="`${renderedWidth} pixels`"
       class="absolute inset-y-0 left-0 w-1.5 cursor-ew-resize touch-none hover:bg-accent/20 focus-visible:bg-accent/20"
       @pointerdown="startResize"
       @pointermove="moveResize"

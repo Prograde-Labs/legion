@@ -48,6 +48,7 @@ interface ConversationResponse {
 }
 
 const messages = ref<MessageWithAlternates[]>([]);
+let latestLoad: Promise<boolean> | null = null;
 const error = ref<string | null>(null);
 const streamError = ref<string | null>(null);
 const streamTimedOut = ref<number | null>(null);
@@ -100,7 +101,28 @@ const savedRows = computed(() =>
 const rows = computed(() => {
   const run = visibleRun.value;
   if (!run) return savedRows.value;
-  const saved = [...savedRows.value];
+  const turn = currentTurn.value;
+  // History can already include a reply before the terminal chunk supplies its stored ID.
+  // Leave the preview in its existing row until reconciliation can use that ID.
+  const saved = savedRows.value.filter(({ message }) => {
+    if (
+      !turn ||
+      turn.savedId ||
+      run.priorMessageIds.has(message.id) ||
+      savedRowKeys.has(message.id)
+    ) {
+      return true;
+    }
+    if (run.replyId) return message.id !== run.replyId;
+    const preview = turn.message.content;
+    return !(
+      preview &&
+      message.senderId === turn.message.senderId &&
+      message.recipientId === turn.message.recipientId &&
+      message.role === 'assistant' &&
+      message.content.startsWith(preview)
+    );
+  });
   const draft = run.outbound.conversationId === '';
   if (draft) {
     saved.push({
@@ -160,11 +182,15 @@ function reconcileLiveRows(saved: MessageWithAlternates[], conversationId: strin
   if (run.finished) liveRun.value = null;
 }
 
-async function load(): Promise<boolean> {
+function load(): Promise<boolean> {
   const conversationId = props.conversationId;
-  if (!conversationId) return false;
+  if (!conversationId) return Promise.resolve(false);
   error.value = null;
-  const seq = ++loadSeq;
+  latestLoad = fetchHistory(conversationId, ++loadSeq);
+  return latestLoad;
+}
+
+async function fetchHistory(conversationId: string, seq: number): Promise<boolean> {
   try {
     const data = await execute<ConversationResponse>('get_conversation', { conversationId });
     if (seq !== loadSeq) return false;
@@ -177,6 +203,17 @@ async function load(): Promise<boolean> {
   } finally {
     if (seq === loadSeq) loadingSavedReply.value = false;
   }
+}
+
+async function refresh(): Promise<boolean> {
+  const conversationId = props.conversationId;
+  let request = load();
+  while (!(await request)) {
+    if (conversationId !== props.conversationId || !latestLoad || latestLoad === request)
+      return false;
+    request = latestLoad;
+  }
+  return conversationId === props.conversationId;
 }
 
 // Attach each pending approval to exactly one message: the first tool call in
@@ -288,6 +325,7 @@ const activityStream = useToolStream(
   'watch_activity',
   () => (props.conversationId ? { conversationId: props.conversationId } : {}),
   {
+    releaseOnAbort: true,
     onChunk: (chunk) => {
       noteActivity();
       if (chunk.type === 'iteration') {
@@ -310,6 +348,7 @@ const conversationStream = useToolStream(
   'watch_conversation',
   () => (props.conversationId ? { conversationId: props.conversationId } : {}),
   {
+    releaseOnAbort: true,
     onChunk: (chunk) => {
       const run = visibleRun.value;
       // The reply can be announced before communicate returns its stored ID.
@@ -342,23 +381,16 @@ watch(
 
 watch(
   () => [useWebSocket().getConnectionId(), props.conversationId] as const,
-  ([id, conversationId], previous, onCleanup) => {
+  ([id, conversationId], _previous, onCleanup) => {
     // A conversation switch must not carry the previous thread's thinking
     // indicator (or its quiet-period deadline) into the new conversation.
     thinking.value = false;
     clearThinkingTimer();
-    if (previous?.[0] && previous[0] !== id) {
-      activityStream.detach();
-      conversationStream.detach();
-    }
     if (id && conversationId) {
       const controller = new AbortController();
       onCleanup(() => controller.abort());
       void activityStream.start(controller.signal).catch(() => undefined);
       void conversationStream.start(controller.signal).catch(() => undefined);
-    } else {
-      void activityStream.cancel().catch(() => {});
-      void conversationStream.cancel().catch(() => {});
     }
   },
   { immediate: true },
@@ -444,10 +476,9 @@ function finishRun(reason?: string): void {
     error?: string;
     data?: { conversationId?: string; storedMessageId?: string };
   } | null;
+  const conversationId = result?.data?.conversationId;
+  const origin = run.conversationId ?? conversationId ?? null;
   run.finished = true;
-  if (reason) {
-    emit('sendFailed', { conversationId: run.conversationId, original: run.original, reason });
-  }
   run.replyId = result?.data?.storedMessageId;
   if (run.conversationId) {
     if (inView) {
@@ -457,8 +488,7 @@ function finishRun(reason?: string): void {
       liveRun.value = null;
     }
   } else {
-    const conversationId = result?.data?.conversationId;
-    if (conversationId && !reason) {
+    if (conversationId) {
       if (inView) {
         loadingSavedReply.value = true;
         run.conversationId = conversationId;
@@ -470,6 +500,7 @@ function finishRun(reason?: string): void {
       liveRun.value = null;
     }
   }
+  if (reason) emit('sendFailed', { conversationId: origin, original: run.original, reason });
 }
 
 watch(stream.done, (done) => {
@@ -526,7 +557,7 @@ defineExpose({
   cancelStream: async (): Promise<void> => {
     if (streaming.value) await stream.cancel().catch(() => undefined);
   },
-  refresh: load,
+  refresh,
   send: async (
     to: string,
     message: string,
@@ -601,6 +632,7 @@ watch(
   () => props.conversationId,
   (conversationId) => {
     loadSeq++;
+    latestLoad = null;
     lastHighlight = undefined;
     savedRowKeys.clear();
     messages.value = [];

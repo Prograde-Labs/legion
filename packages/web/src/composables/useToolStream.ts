@@ -8,6 +8,8 @@ export interface UseToolStreamOptions<TChunk extends StreamChunk> {
   onChunk?: (chunk: TChunk) => void;
   cancelOnUnmount?: boolean;
   retainChunks?: boolean;
+  /** Keep reading the startup response after abort so the server watch can be cancelled by ID. */
+  releaseOnAbort?: boolean;
 }
 
 export interface UseToolStreamReturn<TChunk extends StreamChunk> {
@@ -57,6 +59,12 @@ export function useToolStream<TChunk extends StreamChunk = StreamChunk>(
   let generation = 0;
   let terminalGeneration: number | null = null;
   let cancelRequest: Promise<void> | null = null;
+  let removeAbortListener: (() => void) | null = null;
+
+  function release(streamId: string): void {
+    ws.ignoreStream(streamId);
+    void requestCancel(streamId).catch(() => undefined);
+  }
 
   async function start(signal?: AbortSignal): Promise<void> {
     // Cancel any in-flight stream before starting a new one. A denied cancel
@@ -100,14 +108,14 @@ export function useToolStream<TChunk extends StreamChunk = StreamChunk>(
           'X-Stream-Connection': cid,
         },
         body: JSON.stringify({ tool: toolName, args: getArgs() }),
-        ...(signal ? { signal } : {}),
+        ...(signal && !options.releaseOnAbort ? { signal } : {}),
       });
     } catch (err) {
       if (signal?.aborted) throw err;
       error.value = `Network error: ${String(err)}`;
       return;
     }
-    signal?.throwIfAborted();
+    if (!options.releaseOnAbort || !res.ok) signal?.throwIfAborted();
 
     if (res.status === 401) {
       // Match useLegionApi.execute: an expired/invalid session must clear the
@@ -123,6 +131,10 @@ export function useToolStream<TChunk extends StreamChunk = StreamChunk>(
     }
 
     const body = (await res.json()) as { streamId: string; conversationId: string };
+    if (options.releaseOnAbort && signal?.aborted) {
+      release(body.streamId);
+      return;
+    }
     signal?.throwIfAborted();
     const streamGeneration = ++generation;
     terminalGeneration = null;
@@ -133,6 +145,14 @@ export function useToolStream<TChunk extends StreamChunk = StreamChunk>(
     });
 
     active.value = true;
+    if (options.releaseOnAbort && signal) {
+      const abort = (): void => {
+        release(body.streamId);
+        cleanup(streamGeneration);
+      };
+      signal.addEventListener('abort', abort, { once: true });
+      removeAbortListener = () => signal.removeEventListener('abort', abort);
+    }
     const unsubscribe = ws.onStreamChunk(activeStreamId, (chunk: StreamChunk) => {
       if (streamGeneration !== generation || activeStreamId !== body.streamId) return;
       if (chunk.type === 'stream:done') {
@@ -161,12 +181,34 @@ export function useToolStream<TChunk extends StreamChunk = StreamChunk>(
     if (streamGeneration !== generation) return;
     unregister?.();
     unregister = null;
+    removeAbortListener?.();
+    removeAbortListener = null;
     activeStreamId = null;
     active.value = false;
     cancelling.value = false;
     resolveStreamCompletion?.();
     resolveStreamCompletion = null;
     streamCompletion = null;
+  }
+
+  async function requestCancel(
+    sid: string,
+  ): Promise<{ status?: string; error?: string } | undefined> {
+    const token = getToken();
+    if (!token) throw new Error('Cancel failed: Not authenticated');
+    const response = await fetch('/api/execute?stream=false', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ tool: 'cancel_stream', args: { streamId: sid } }),
+    });
+    if (!response.ok) throw new Error(`Cancel failed: ${response.status}`);
+    const payload = (await response.json()) as {
+      result?: { status?: string; error?: string };
+    };
+    return payload.result;
   }
 
   async function cancel(): Promise<void> {
@@ -179,21 +221,7 @@ export function useToolStream<TChunk extends StreamChunk = StreamChunk>(
 
     const request = (async () => {
       try {
-        const token = getToken();
-        if (!token) throw new Error('Cancel failed: Not authenticated');
-        const response = await fetch('/api/execute?stream=false', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ tool: 'cancel_stream', args: { streamId: sid } }),
-        });
-        if (!response.ok) throw new Error(`Cancel failed: ${response.status}`);
-        const payload = (await response.json()) as {
-          result?: { status?: string; error?: string };
-        };
-        const cancelResult = payload.result;
+        const cancelResult = await requestCancel(sid);
         if (cancelResult?.status !== 'success') {
           if (
             cancelResult?.error === 'Stream not found or already complete' &&
