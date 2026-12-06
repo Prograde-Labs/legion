@@ -381,8 +381,12 @@ async function onStop(): Promise<void> {
 // ToolDetailPanel entry (registry fallback, 13a).
 function onChipOpen(tool: string, payload: Record<string, unknown>): void {
   const entry = lookupPanel(tool);
+  const { messageId, callId } = payload;
   dock.open({
-    id: toolCallTabId(payload),
+    id:
+      typeof messageId === 'string' && typeof callId === 'string'
+        ? toolCallTabId(messageId, callId)
+        : undefined,
     kind: entry.component === CommunicatePanel ? 'communicate' : 'tool-detail',
     title: entry.title(payload),
     icon: '🔧',

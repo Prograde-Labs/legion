@@ -37,9 +37,7 @@ export function lookupPanel(toolName: string): PanelEntry {
   return panels.get(toolName) ?? fallbackPanel;
 }
 
-export function toolCallTabId(payload: Record<string, unknown>): string | undefined {
-  const { callId, messageId } = payload;
-  if (typeof callId !== 'string' || typeof messageId !== 'string') return;
+export function toolCallTabId(messageId: string, callId: string): string {
   return `call:${JSON.stringify([messageId, callId])}`;
 }
 
@@ -112,7 +110,7 @@ export function useDock() {
     const id =
       tab.id ??
       `${tab.kind}:${String(tab.payload['tool'] ?? tab.payload['conversationId'] ?? 'tab')}`;
-    const existing = tabs.value.find((t) => t.id === id || toolCallTabId(t.payload) === id);
+    const existing = tabs.value.find((t) => t.id === id);
     if (existing) {
       existing.payload = tab.payload;
       activeId.value = existing.id;
@@ -128,23 +126,17 @@ export function useDock() {
     messages: Pick<MessageData, 'id' | 'toolResults'>[],
   ): void {
     if (conversationId.value !== id || tabs.value.length === 0) return;
-    type ResultLocation = { messageId: string; callId: string; result: ToolResult };
-    const byTabId = new Map<string, ResultLocation>();
-    const legacyTabs = new Map<string, ResultLocation | null>();
+    const byTabId = new Map<string, ToolResult>();
     for (const message of messages) {
       for (const { id: callId, result } of message.toolResults ?? []) {
-        const location = { messageId: message.id, callId, result };
-        byTabId.set(toolCallTabId(location)!, location);
-        // Old tabs stored only the call ID. Adopt a message ID only if the call is unambiguous.
-        const legacyId = `call:${callId}`;
-        legacyTabs.set(legacyId, legacyTabs.has(legacyId) ? null : location);
+        byTabId.set(toolCallTabId(message.id, callId), result);
       }
     }
     if (!byTabId.size) return;
+    // Legacy tabs lack message IDs, so keep their snapshots instead of guessing a branch.
     tabs.value = tabs.value.map((tab) => {
-      const key = toolCallTabId(tab.payload);
-      const location = key ? byTabId.get(key) : legacyTabs.get(tab.id);
-      return location ? { ...tab, payload: { ...tab.payload, ...location } } : tab;
+      const result = byTabId.get(tab.id);
+      return result ? { ...tab, payload: { ...tab.payload, result } } : tab;
     });
   }
 

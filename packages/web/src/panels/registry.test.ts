@@ -68,11 +68,11 @@ describe('useDock', () => {
     dock.setConversation('c1');
     const pending = { status: 'pending_approval' };
     dock.open({
-      id: 'call:tc',
+      id: toolCallTabId('m1', 'tc'),
       kind: 'tool-detail',
       title: 'A',
       icon: 'T',
-      payload: { tool: 'a', args: { keep: true }, result: pending },
+      payload: { tool: 'a', args: { keep: true }, messageId: 'm1', callId: 'tc', result: pending },
     });
     dock.open({ kind: 'tool-detail', title: 'B', icon: 'T', payload: { tool: 'b' } });
     const completed = {
@@ -99,9 +99,15 @@ describe('useDock', () => {
     dock.setConversation('c1');
     expect(dock.tabs.value[0].payload['result']).toEqual(completed.result);
     const payload = { tool: 'a', callId: 'tc', messageId: 'm1', result: completed.result };
-    dock.open({ id: toolCallTabId(payload), kind: 'tool-detail', title: 'A', icon: 'T', payload });
+    dock.open({
+      id: toolCallTabId('m1', 'tc'),
+      kind: 'tool-detail',
+      title: 'A',
+      icon: 'T',
+      payload,
+    });
     expect(dock.tabs.value).toHaveLength(2);
-    expect(dock.activeId.value).toBe('call:tc');
+    expect(dock.activeId.value).toBe(toolCallTabId('m1', 'tc'));
   });
 
   it('keeps results from separate turns distinct even when the provider repeats a call ID', () => {
@@ -118,7 +124,7 @@ describe('useDock', () => {
     const messages = ['first', 'second'].map((messageId) => {
       const payload = { tool: 'a', messageId, callId: 'tc', args: { turn: messageId } };
       dock.open({
-        id: toolCallTabId(payload),
+        id: toolCallTabId(messageId, 'tc'),
         kind: 'tool-detail',
         title: 'A',
         icon: 'T',
@@ -138,6 +144,10 @@ describe('useDock', () => {
       messages[0].toolResults[0].result,
       messages[1].toolResults[0].result,
     ]);
+
+    // One copy of a call ID on the active branch doesn't identify a legacy tab.
+    dock.refreshToolResults('c1', messages.slice(1));
+    expect(dock.tabs.value[0].payload['result']).toEqual(legacy);
   });
 
   it('falls back to the first tab when the persisted activeId is stale', () => {

@@ -224,17 +224,18 @@ test.describe('Tool dock', () => {
     const pending = { status: 'pending_approval', approvalId: 'waiting' };
     await page.addInitScript(
       ({ id, tool, pending }) => {
+        const tabId = `call:${JSON.stringify(['tool-reply', 'ls'])}`;
         localStorage.setItem(
           `legion-dock-${id}`,
           JSON.stringify({
-            activeId: 'call:ls',
+            activeId: tabId,
             tabs: [
               {
-                id: 'call:ls',
+                id: tabId,
                 kind: 'tool-detail',
                 title: tool,
                 icon: '🔧',
-                payload: { tool, callId: 'ls', args: {}, result: pending },
+                payload: { tool, messageId: 'tool-reply', callId: 'ls', args: {}, result: pending },
               },
             ],
           }),
