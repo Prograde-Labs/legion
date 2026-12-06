@@ -73,11 +73,19 @@ describe('MessageActions', () => {
   it('re-run calls generate and emits mutated', async () => {
     const fetchMock = okFetch();
     vi.stubGlobal('fetch', fetchMock);
-    const wrapper = mount(MessageActions, { props: { conversationId: 'c1', message } });
+    const wrapper = mount(MessageActions, {
+      props: {
+        conversationId: 'c1',
+        message: { ...message, role: 'assistant', senderId: 'agent-a' },
+      },
+    });
     await wrapper.find('[data-test="actions-toggle"]').trigger('click');
     await wrapper.find('[data-test="action-rerun"]').trigger('click');
     await flushPromises(); // emit('mutated') fires after execute()'s fetch + json microtasks
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body).tool).toBe('generate');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+      tool: 'generate',
+      args: { conversationId: 'c1', agentId: 'agent-a', messageId: 'm1' },
+    });
     expect(wrapper.emitted('mutated')).toBeTruthy();
   });
 
@@ -98,7 +106,7 @@ describe('MessageActions', () => {
     await flushPromises();
     const body = JSON.parse(String((fetchMock.mock.calls[0] as [string, RequestInit])[1].body));
     expect(body.tool).toBe('generate');
-    expect(body.args).toEqual({ conversationId: 'c1', agentId: 'agent-a' });
+    expect(body.args).toEqual({ conversationId: 'c1', agentId: 'agent-a', messageId: 'm1' });
   });
 
   it('surfaces an error and does not call generate when no agent is available', async () => {
@@ -117,7 +125,7 @@ describe('MessageActions', () => {
     );
   });
 
-  it('falls back to an active agent when the addressed agent is retired', async () => {
+  it('does not send a selected message to an unrelated agent when its agent is retired', async () => {
     const fetchMock = okFetch();
     vi.stubGlobal('fetch', fetchMock);
     useParticipants().__setParticipantsForTests([
@@ -133,8 +141,8 @@ describe('MessageActions', () => {
     await wrapper.find('[data-test="actions-toggle"]').trigger('click');
     await wrapper.find('[data-test="action-rerun"]').trigger('click');
     await flushPromises();
-    const body = JSON.parse(String((fetchMock.mock.calls[0] as [string, RequestInit])[1].body));
-    expect(body.args.agentId).toBe('agent-b');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(wrapper.get('[data-test="actions-error"]').text()).toContain('No agent available');
   });
 
   it('failed edit surfaces the tool error and does not emit mutated', async () => {

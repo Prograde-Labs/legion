@@ -70,4 +70,42 @@ test.describe('Message forks', () => {
     // The edited node remains in the tree (fork pager still shows 2 siblings).
     await expect(pager).toContainText('1/2');
   });
+
+  test('re-running an assistant message creates an alternative that survives reload', async ({
+    authPage,
+    api,
+  }) => {
+    const { page } = authPage;
+    const agent = `rerun-agent-${Date.now()}`;
+    data(
+      await api.execute(token, 'create_agent', {
+        id: agent,
+        name: agent,
+        systemPrompt: 'You are a deterministic e2e agent.',
+        model: { provider: 'fork-e2e-provider', model: 'mock-model' },
+        tools: {},
+      }),
+    );
+    const { conversationId } = data<{ conversationId: string }>(
+      await api.execute(token, 'communicate', { to: agent, message: 'Regenerate this answer' }),
+    );
+    const { messages } = data<{ messages: { id: string; role: string }[] }>(
+      await api.execute(token, 'get_conversation', { conversationId }),
+    );
+    const original = messages.find((message) => message.role === 'assistant')!;
+    await page.goto(`/#/chat/${conversationId}`);
+    const originalRow = page.locator(`[data-message-id="${original.id}"]`);
+    await originalRow.getByRole('button', { name: 'Message actions' }).click();
+    await page.getByRole('button', { name: 'Re-run', exact: true }).click();
+
+    const pager = page.locator('[data-test="fork-pager"]');
+    await expect(pager).toContainText('1/2');
+    await expect(originalRow).toHaveCount(0);
+
+    await page.reload();
+    await expect(pager).toContainText('1/2');
+    await page.locator('[data-test="fork-next"]').click();
+    await expect(originalRow).toBeVisible();
+    await expect(pager).toContainText('2/2');
+  });
 });

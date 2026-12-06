@@ -20,7 +20,7 @@ const emit = defineEmits<{ mutated: [] }>();
 
 const { execute } = useLegionApi();
 const toolAccess = useToolAccess();
-const { participants, byId } = useParticipants();
+const { byId } = useParticipants();
 
 const open = ref(false);
 const editing = ref(false);
@@ -78,26 +78,20 @@ function saveEdit(): void {
   );
 }
 
-// Re-run needs an agentId (generate requires it). Prefer the agent this
-// message was addressed to/by; fall back to the first active agent, mirroring
-// Thread's compaction summarizer choice.
-const agentId = computed<string | null>(() => {
-  const candidate =
-    props.message.role === 'user' ? props.message.recipientId : props.message.senderId;
-  const addressed = candidate ? byId(candidate) : undefined;
-  if (candidate && addressed?.type === 'agent' && addressed.status !== 'retired') {
-    return candidate;
-  }
-  return participants.value.find((p) => p.type === 'agent' && p.status !== 'retired')?.id ?? null;
-});
-
 function rerun(): void {
-  const id = agentId.value;
-  if (!id) {
+  const id = props.message.role === 'user' ? props.message.recipientId : props.message.senderId;
+  const agent = id ? byId(id) : undefined;
+  if (!id || agent?.type !== 'agent' || agent.status === 'retired') {
     error.value = 'No agent available to re-run this message.';
     return;
   }
-  void run(() => execute('generate', { conversationId: props.conversationId, agentId: id }));
+  void run(() =>
+    execute('generate', {
+      conversationId: props.conversationId,
+      agentId: id,
+      messageId: props.message.id,
+    }),
+  );
 }
 
 function prune(): void {
