@@ -1364,16 +1364,15 @@ export class MessageRouter implements MessageRouterPort {
       if (!turn.toolResults?.some(({ result }) => result.status === 'pending_approval')) {
         const approvals = toolContext.pendingApprovalRegistry as
           PendingApprovalRegistry | undefined;
-        const pending = approvals
-          ?.listPending(conversationId)
-          .find(
-            (request) =>
-              request.continuation?.kind === 'middleware' &&
-              request.continuation.checkpoint.branchDetached &&
-              request.continuation.checkpoint.branchHead === tail.id,
-          );
-        if (pending)
-          return { conversationId, status: 'pending_approval', approvalRequests: [pending] };
+        const approvalId = approvals?.findOpenBranchCheckpoint(conversationId, tail.id);
+        if (approvalId) {
+          const pending = approvals?.get(approvalId);
+          return {
+            conversationId,
+            status: 'pending_approval',
+            ...(pending ? { approvalRequests: [pending] } : {}),
+          };
+        }
       }
       thread = thread.atBranch(tail.id, tail.id, true);
     }

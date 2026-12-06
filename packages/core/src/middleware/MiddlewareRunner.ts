@@ -983,6 +983,7 @@ export class MiddlewareRunner {
       } else {
         let result: ToolResult;
         try {
+          if (thread.branchHead !== undefined) await this.refreshThread(thread);
           result = this.safeToolResult(
             await this.dependencies.toolRegistry.execute(request.tool, actionInput.args, {
               ...this.dependencies.buildToolContext(

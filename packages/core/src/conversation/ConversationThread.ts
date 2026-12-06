@@ -123,7 +123,7 @@ export class ConversationThread {
     const doAppend = async () => {
       if (signal?.aborted) throw new Error('Conversation append aborted before persistence');
       let appendedId = '';
-      let followedNoticeId: string | undefined;
+      const deliveryPath: string[] = [];
       const result = await this.store.mutate(
         this.data.id,
         (conversation) => {
@@ -138,7 +138,7 @@ export class ConversationThread {
               current.messages[branch.head]?.toolResults?.map(({ result }) => result.approvalId),
             );
             // The approval may have been submitted while its delivery notice was in flight.
-            followedNoticeId = Object.values(current.messages).find(
+            const notice = Object.values(current.messages).find(
               (message) =>
                 message.parentId === branch.head &&
                 message.status === 'active' &&
@@ -147,17 +147,33 @@ export class ConversationThread {
                   ({ result }) =>
                     result.approvalId !== undefined && pendingCallIds.has(result.approvalId),
                 ),
-            )?.id;
+            );
+            if (notice) {
+              let tail = notice;
+              deliveryPath.push(tail.id);
+              for (;;) {
+                const reply = Object.values(current.messages).find(
+                  (message) =>
+                    message.parentId === tail.id &&
+                    message.status === 'active' &&
+                    message.role === 'assistant' &&
+                    message.senderId === notice.recipientId,
+                );
+                if (!reply) break;
+                tail = reply;
+                deliveryPath.push(tail.id);
+              }
+            }
           }
-          const appendHead = followedNoticeId ?? branch?.head;
+          const deliveryTail = deliveryPath.at(-1);
+          const appendHead = deliveryTail ?? branch?.head;
           const next = appendMessage(
             appendHead ? { ...current, activeBranchHead: appendHead } : current,
             input,
           );
           appendedId = next.activeBranchHead;
           if (!branch) return next;
-          const headChanged =
-            current.activeBranchHead !== (followedNoticeId ?? branch.observedHead);
+          const headChanged = current.activeBranchHead !== (deliveryTail ?? branch.observedHead);
           // Keep one active child at the fork, as editing and branch switching do.
           for (const sibling of Object.values(current.messages)) {
             if (sibling.parentId !== appendHead || sibling.status !== 'active') continue;
@@ -176,8 +192,7 @@ export class ConversationThread {
       if (this.branch) {
         this.branch.head = appendedId;
         this.branch.observedHead = appendedId;
-        if (followedNoticeId) this.branch.path.push(followedNoticeId);
-        this.branch.path.push(appendedId);
+        this.branch.path.push(...deliveryPath, appendedId);
       }
       return this.data.messages[appendedId];
     };

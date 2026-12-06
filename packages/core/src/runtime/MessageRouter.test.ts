@@ -4593,18 +4593,34 @@ describe('MessageRouter: generate()', () => {
         status: 'superseded',
         supersededBy: original.activeBranchHead,
       };
-      const notified = appendMessage(fork, {
-        id: 'approval-notice',
-        senderId: 'mock-1',
-        recipientId: 'op',
-        role: 'user',
-        content: 'approval pending',
-        internal: true,
-      });
-      return { ...notified, activeBranchHead: original.activeBranchHead };
+      return { ...fork, activeBranchHead: original.activeBranchHead };
     });
     const handle = vi.fn(async (_incoming: MessageData, context: RuntimeContext) => {
-      expect(context.conversation.latest?.id).toBe('approval-notice');
+      expect(context.conversation.latest?.id).toBe('paused-alternative');
+      await store.mutate(conversationId, (conversation) => {
+        const notified = appendMessage(
+          { ...conversation, activeBranchHead: 'paused-alternative' },
+          {
+            id: 'approval-notice',
+            senderId: 'mock-1',
+            recipientId: 'op',
+            role: 'user',
+            content: 'approval pending',
+            internal: true,
+            toolResults: [
+              { id: 'call', name: 'test-tool', result: { status: 'pending_approval', approvalId } },
+            ],
+          },
+        );
+        const answered = appendMessage(notified, {
+          id: 'notice-reply',
+          senderId: 'op',
+          recipientId: 'mock-1',
+          role: 'assistant',
+          content: 'Reviewing',
+        });
+        return { ...answered, activeBranchHead: original.activeBranchHead };
+      });
       return { kind: 'response' as const, content: 'approved branch response' };
     });
     vi.spyOn(registry, 'build').mockReturnValueOnce({ handle });
@@ -4626,8 +4642,9 @@ describe('MessageRouter: generate()', () => {
     expect(resumed.activeBranchHead).toBe(original.activeBranchHead);
     expect(Object.values(resumed.messages)).toContainEqual(
       expect.objectContaining({
-        parentId: 'approval-notice',
+        parentId: 'notice-reply',
         content: 'approved branch response',
+        status: 'active',
       }),
     );
   });

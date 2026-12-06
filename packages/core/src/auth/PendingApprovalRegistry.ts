@@ -1917,6 +1917,17 @@ export class PendingApprovalRegistry {
       .map((record) => cloneJsonSafe(record, '$.pending'));
   }
 
+  findOpenBranchCheckpoint(conversationId: string, branchHead: string): string | undefined {
+    return Object.values(this.data.records).find(
+      (record) =>
+        record.conversationId === conversationId &&
+        record.lifecycle !== 'acknowledged' &&
+        record.continuation?.kind === 'middleware' &&
+        record.continuation.checkpoint.branchDetached &&
+        record.continuation.checkpoint.branchHead === branchHead,
+    )?.approvalId;
+  }
+
   async discardUnpersisted(approvalIds: readonly string[]): Promise<void> {
     const ids = [...new Set(approvalIds)];
     await this.mutate((data) => {
