@@ -845,7 +845,7 @@ watch(
                       :conversation-id="conversationId"
                       :message="msg"
                       @switching="switchingBranch = $event"
-                      @switched="void load().finally(() => (switchingBranch = false))"
+                      @switched="void refresh().finally(() => (switchingBranch = false))"
                     />
                   </div>
                   <MessageActions

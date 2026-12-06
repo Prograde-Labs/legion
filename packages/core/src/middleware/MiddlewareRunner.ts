@@ -780,11 +780,15 @@ export class MiddlewareRunner {
             return abortResult(failure.error, checkpoint.persistedMessageId);
           }
         }
+        const savedCheckpoint =
+          checkpoint.branchDetached && checkpoint.message
+            ? { ...checkpoint, message: authoritative.data.messages[checkpoint.message.id] }
+            : checkpoint;
         const resumedCheckpoint =
           checkpoint.runtimeResume === undefined
-            ? checkpoint
+            ? savedCheckpoint
             : {
-                ...checkpoint,
+                ...savedCheckpoint,
                 runtimeResume: {
                   ...checkpoint.runtimeResume,
                   actions: cloneJsonSafe(actions, '$.runtimeResume.actions'),
@@ -881,7 +885,18 @@ export class MiddlewareRunner {
     if (checkpoint.phase === 'afterReceive' || checkpoint.phase === 'afterSend') {
       if (!checkpoint.message || !checkpoint.persistedMessageId) return false;
       const stored = thread.data.messages[checkpoint.persistedMessageId];
-      if (!stored || !isDeepStrictEqual(stored, checkpoint.message)) return false;
+      if (!stored) return false;
+      if (checkpoint.branchDetached) {
+        const { status: _status, supersededBy: _supersededBy, ...payload } = stored;
+        const {
+          status: _oldStatus,
+          supersededBy: _oldSupersededBy,
+          ...oldPayload
+        } = checkpoint.message;
+        if (!isDeepStrictEqual(payload, oldPayload)) return false;
+      } else if (!isDeepStrictEqual(stored, checkpoint.message)) {
+        return false;
+      }
     }
     if (checkpoint.phase === 'buildSystemPrompt') {
       if (!checkpoint.persistedMessageId || !thread.data.messages[checkpoint.persistedMessageId])
@@ -1799,6 +1814,7 @@ export class MiddlewareRunner {
           result = this.safeToolFailure('error');
         } else {
           try {
+            if (input.thread.branchHead !== undefined) await this.refreshThread(input.thread);
             const rawResult = await this.dependencies.toolRegistry.execute(
               request.tool,
               actionInput.args,

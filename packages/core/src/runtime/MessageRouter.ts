@@ -1292,7 +1292,13 @@ export class MessageRouter implements MessageRouterPort {
     if (approvalIds?.length) {
       const key = `approval:${JSON.stringify([conversationId, participantId])}`;
       return this.withLock(key, () =>
-        this.resumeTurn(conversationId, participantId, toolContext, approvalIds),
+        // A recorded approval is committed work, independent of the caller disconnecting.
+        this.resumeTurn(
+          conversationId,
+          participantId,
+          { ...toolContext, signal: undefined },
+          approvalIds,
+        ),
       );
     }
     return this.resumeTurn(conversationId, participantId, toolContext);
@@ -1334,21 +1340,40 @@ export class MessageRouter implements MessageRouterPort {
       }
       let tail = turn;
       for (;;) {
-        const next = Object.values(thread.data.messages).find(
-          (message) =>
-            message.parentId === tail.id &&
-            message.status === 'active' &&
-            (message.internal || message.role === 'assistant'),
+        const children = Object.values(thread.data.messages).filter(
+          (message) => message.parentId === tail.id,
         );
-        if (!next) break;
         if (
-          next.role === 'assistant' &&
-          next.senderId === participantId &&
-          !next.toolCalls?.length
+          children.some(
+            (message) =>
+              (message.status === 'active' || message.status === 'superseded') &&
+              message.role === 'assistant' &&
+              message.senderId === participantId &&
+              !message.toolCalls?.length,
+          )
         ) {
           return { conversationId, status: 'success' };
         }
+        const next = children.find(
+          (message) =>
+            message.status === 'active' && (message.internal || message.role === 'assistant'),
+        );
+        if (!next) break;
         tail = next;
+      }
+      if (!turn.toolResults?.some(({ result }) => result.status === 'pending_approval')) {
+        const approvals = toolContext.pendingApprovalRegistry as
+          PendingApprovalRegistry | undefined;
+        const pending = approvals
+          ?.listPending(conversationId)
+          .find(
+            (request) =>
+              request.continuation?.kind === 'middleware' &&
+              request.continuation.checkpoint.branchDetached &&
+              request.continuation.checkpoint.branchHead === tail.id,
+          );
+        if (pending)
+          return { conversationId, status: 'pending_approval', approvalRequests: [pending] };
       }
       thread = thread.atBranch(tail.id, tail.id, true);
     }
@@ -2318,7 +2343,9 @@ export class MessageRouter implements MessageRouterPort {
     if (checkpoint.phase === 'beforeReceive') {
       return continueInbound(resumed.value as MessageDraft, resumed.actions);
     }
-    const message = checkpoint.message!;
+    const message = checkpoint.branchDetached
+      ? thread.data.messages[checkpoint.persistedMessageId!]
+      : checkpoint.message!;
     if (checkpoint.phase === 'afterSend') {
       const recipient = this.collective.get(message.recipientId);
       if (!recipient) {
