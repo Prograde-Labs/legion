@@ -63,6 +63,7 @@ export interface PendingApprovalInput {
   requesterId: string;
   tool: string;
   args: unknown;
+  branchScoped?: true;
   continuation?: ApprovalContinuation;
 }
 
@@ -679,6 +680,7 @@ function validateCheckpoint(value: unknown): void {
       'middlewareConfig',
       'branchHead',
       'branchPath',
+      'branchDetached',
     ],
   );
   for (const field of [
@@ -705,6 +707,11 @@ function validateCheckpoint(value: unknown): void {
     }
     checkpoint.branchPath.forEach((id, index) =>
       requiredString(id, `$.continuation.checkpoint.branchPath[${index}]`),
+    );
+  }
+  if (checkpoint.branchDetached !== undefined && checkpoint.branchDetached !== true) {
+    throw new TypeError(
+      'Value at $.continuation.checkpoint.branchDetached must be true when present',
     );
   }
   if (
@@ -970,11 +977,15 @@ function snapshotInput(input: PendingApprovalInput): PendingApprovalInput {
     '$.input',
     new Set(['continuation']),
   ) as PendingApprovalInput;
+  if (cloned.branchScoped !== undefined && cloned.branchScoped !== true) {
+    throw new TypeError('Pending approval branchScoped must be true when present');
+  }
   const snapshot = {
     conversationId: requiredString(cloned.conversationId, 'conversationId'),
     requesterId: requiredString(cloned.requesterId, 'requesterId'),
     tool: requiredString(cloned.tool, 'tool'),
     args: cloneJsonSafe(cloned.args, '$.input.args'),
+    ...(cloned.branchScoped === true ? { branchScoped: true as const } : {}),
     ...(cloned.continuation === undefined
       ? {}
       : { continuation: snapshotContinuation(cloned.continuation) }),

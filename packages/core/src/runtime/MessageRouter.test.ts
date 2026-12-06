@@ -4569,6 +4569,7 @@ describe('MessageRouter: generate()', () => {
       requesterId: 'mock-1',
       tool: 'test-tool',
       args: {},
+      branchScoped: true,
     });
     await store.mutate(conversationId, (conversation) => {
       const fork = appendMessage(
@@ -4592,10 +4593,18 @@ describe('MessageRouter: generate()', () => {
         status: 'superseded',
         supersededBy: original.activeBranchHead,
       };
-      return { ...fork, activeBranchHead: original.activeBranchHead };
+      const notified = appendMessage(fork, {
+        id: 'approval-notice',
+        senderId: 'mock-1',
+        recipientId: 'op',
+        role: 'user',
+        content: 'approval pending',
+        internal: true,
+      });
+      return { ...notified, activeBranchHead: original.activeBranchHead };
     });
     const handle = vi.fn(async (_incoming: MessageData, context: RuntimeContext) => {
-      expect(context.conversation.latest?.id).toBe('paused-alternative');
+      expect(context.conversation.latest?.id).toBe('approval-notice');
       return { kind: 'response' as const, content: 'approved branch response' };
     });
     vi.spyOn(registry, 'build').mockReturnValueOnce({ handle });
@@ -4617,7 +4626,7 @@ describe('MessageRouter: generate()', () => {
     expect(resumed.activeBranchHead).toBe(original.activeBranchHead);
     expect(Object.values(resumed.messages)).toContainEqual(
       expect.objectContaining({
-        parentId: 'paused-alternative',
+        parentId: 'approval-notice',
         content: 'approved branch response',
       }),
     );

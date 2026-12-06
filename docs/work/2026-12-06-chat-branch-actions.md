@@ -38,7 +38,7 @@ Re-run appears to append to the existing assistant reply, and the working edit-a
   files: `packages/web/src/chat/MessageActions.vue`, `packages/web/src/chat/MessageActions.test.ts`, `packages/e2e/tests/web-ui/forks.spec.ts`
   commits: [2630b9f]
 - [~] 3. Polish the inline branch editor's layout, keyboard focus, and submission feedback while preserving the existing edit tool behavior.
-  files: `packages/web/src/chat/MessageActions.vue`, `packages/web/src/chat/MessageActions.test.ts`, `packages/web/src/chat/Thread.vue`, `packages/e2e/tests/web-ui/forks.spec.ts`
+  files: `packages/web/src/chat/MessageActions.vue`, `packages/web/src/chat/MessageActions.test.ts`, `packages/web/src/chat/Thread.vue`, `packages/web/src/chat/ForkControls.vue`, `packages/e2e/tests/web-ui/forks.spec.ts`
   commits: [6dfa1c2]
 
 ## Log
@@ -49,3 +49,4 @@ Re-run appears to append to the existing assistant reply, and the working edit-a
 - Task 3: The editor is a full-width inline form with accessible focus, actions, pending and error feedback. Component tests pass. The browser check covers desktop and phone sizing and cancellation.
 - Consolidated review caught branch changes during model-tool approvals, missing middleware approval delivery, orphaned approvals after a failed tool-turn append, same-head compaction, accidental creation on an invalid conversation ID, and a fork switch interrupting an open editor. Repairs use the shared approval routes, reject inactive model-tool approvals until their branch is shown, and hide fork navigation while the inline editor is open. Browser coverage now checks descendant restoration.
 - Re-review found that a branch can switch between a decision and its resume, and two decisions can overlap on the same tool turn. Approval resumption now follows the saved call's branch even if another branch is open, preserves the reader's selection, and serializes resumption for the requester. Runtime waits for every decision in the turn before running its approved calls. Middleware can resume after the approval recipient replies to the notice. Fork controls throughout the transcript stay hidden during editing.
+- Connector compatibility: normal `communicate` and `approval_response` calls keep their existing behavior and response shapes. Only model-tool approvals created during a targeted run opt in to the branch-scoped resume path. Both external connectors are verified in scratch copies linked to this branch's built Legion packages; their repositories are untouched.

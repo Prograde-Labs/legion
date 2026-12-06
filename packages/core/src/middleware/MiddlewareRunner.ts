@@ -1590,6 +1590,7 @@ export class MiddlewareRunner {
       ...(input.thread.branchHead === undefined
         ? {}
         : { branchHead: input.thread.branchHead, branchPath: input.thread.branchPath }),
+      ...(input.thread.continuesApprovalBranch ? { branchDetached: true } : {}),
       ...(phase === 'beforeSend' || phase === 'beforeReceive'
         ? {
             draft: cloneDraft(value as MessageDraft, '$.checkpoint.draft'),
@@ -1632,6 +1633,16 @@ export class MiddlewareRunner {
     const signal = input.signal ?? new AbortController().signal;
     if (signal.aborted) return { kind: 'cancelled', snapshots };
     try {
+      if (input.thread.branchHead !== undefined) {
+        await this.refreshThread(input.thread);
+        // Re-running a past reply must not compact the currently selected history.
+        if (
+          instance.type === 'builtin:auto-compaction' &&
+          request.tool === 'compact_conversation'
+        ) {
+          return { kind: 'continue', snapshots };
+        }
+      }
       requireNonEmptyString(request.requestId, 'requestId');
       requireNonEmptyString(request.tool, 'tool');
       cloneJsonSafe(request.arguments, '$.request.arguments');

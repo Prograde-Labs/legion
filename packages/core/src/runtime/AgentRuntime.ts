@@ -273,7 +273,25 @@ export class AgentRuntime implements Runtime {
     );
 
     if (lastAssistantMsg) {
-      const stillPending = await this.processResumedApprovals(lastAssistantMsg, context);
+      const branchScoped = lastAssistantMsg.toolResults?.some(({ result }) =>
+        result.approvalId
+          ? context.pendingApprovalRegistry.getRecord(result.approvalId)?.branchScoped === true
+          : false,
+      );
+      if (branchScoped && !context.conversation.continuesApprovalBranch) {
+        return this.withActions(
+          {
+            kind: 'middleware_abort',
+            error: 'Resolve the re-run approval before continuing this branch',
+          },
+          actions,
+        );
+      }
+      const stillPending = await this.processResumedApprovals(
+        lastAssistantMsg,
+        context,
+        branchScoped,
+      );
       if (stillPending !== null) {
         return this.withActions(
           { kind: 'pending_approval', approvalRequests: stillPending },
@@ -455,6 +473,7 @@ export class AgentRuntime implements Runtime {
               requesterId: this.participantId,
               tool: tc.name,
               args: tc.arguments,
+              ...(context.conversation.branchHead === undefined ? {} : { branchScoped: true }),
             });
             unpersistedApprovalIds.add(approvalId);
             if (context.signal?.aborted) return await cancellationResult();
@@ -536,8 +555,10 @@ export class AgentRuntime implements Runtime {
       if (context.signal?.aborted) {
         return await cancellationResult();
       }
-      const cleanupError = await discardUnpersistedApprovals('approval');
-      if (cleanupError) return cleanupError;
+      if (context.conversation.branchHead !== undefined) {
+        const cleanupError = await discardUnpersistedApprovals('approval');
+        if (cleanupError) return cleanupError;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       return this.withActions(
         {
@@ -565,14 +586,18 @@ export class AgentRuntime implements Runtime {
   private async processResumedApprovals(
     lastMsg: MessageData,
     context: RuntimeContext,
+    branchScoped = false,
   ): Promise<PendingApproval[] | null> {
     const updatedResults: ToolCallResult[] = [...(lastMsg.toolResults ?? [])];
-    const stillPending = updatedResults.flatMap(({ result }) => {
-      if (result.status !== 'pending_approval' || !result.approvalId) return [];
-      const pending = context.pendingApprovalRegistry.get(result.approvalId);
-      return pending ? [pending] : [];
-    });
-    if (stillPending.length) return stillPending;
+    const stillPending: PendingApproval[] = [];
+    if (branchScoped) {
+      for (const { result } of updatedResults) {
+        if (result.status !== 'pending_approval' || !result.approvalId) continue;
+        const pending = context.pendingApprovalRegistry.get(result.approvalId);
+        if (pending) stillPending.push(pending);
+      }
+      if (stillPending.length) return stillPending;
+    }
 
     for (let i = 0; i < updatedResults.length; i++) {
       const tr = updatedResults[i];
@@ -583,7 +608,11 @@ export class AgentRuntime implements Runtime {
 
       const decision = context.pendingApprovalRegistry.getDecision(approvalId);
 
-      if (!decision) continue;
+      if (!decision) {
+        const pending = context.pendingApprovalRegistry.get(approvalId);
+        if (pending) stillPending.push(pending);
+        continue;
+      }
 
       if (!decision.approved) {
         updatedResults[i] = {
@@ -658,13 +687,15 @@ export class AgentRuntime implements Runtime {
       });
     }
 
-    if (context.signal?.aborted) return stillPending;
+    if (stillPending.length || context.signal?.aborted) return stillPending;
 
     // All resolved — update the conversation message in place.
     await (context.conversation as ConversationThread).updateToolResults(
       lastMsg.id,
       updatedResults.map((entry, index) => {
-        const approvalId = lastMsg.toolResults?.[index].result.approvalId;
+        const approvalId = branchScoped
+          ? lastMsg.toolResults?.[index].result.approvalId
+          : undefined;
         return approvalId ? { ...entry, result: { ...entry.result, approvalId } } : entry;
       }),
     );

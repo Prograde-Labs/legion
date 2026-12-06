@@ -158,6 +158,7 @@ export interface MiddlewareCheckpoint {
   observedHead: string;
   branchHead?: string;
   branchPath?: string[];
+  branchDetached?: true;
   persistedMessageId?: string;
   runtimeResume?: {
     kind: 'agent_provider';

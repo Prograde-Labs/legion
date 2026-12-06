@@ -42,11 +42,7 @@ import {
   type ResponseStreamTransformer,
 } from '../middleware/MiddlewareLifecycle.js';
 import type { MiddlewareRunner } from '../middleware/MiddlewareRunner.js';
-import {
-  compactRange,
-  findPendingToolTurn,
-  getActiveChain,
-} from '../conversation/conversation-ops.js';
+import { compactRange, getActiveChain } from '../conversation/conversation-ops.js';
 
 const DEFAULT_DEPTH_LIMIT = 10;
 const DEFAULT_REPLY_TIMEOUT_MS = 30 * 60 * 1000;
@@ -1336,16 +1332,34 @@ export class MessageRouter implements MessageRouterPort {
           error: 'No saved tool turn matches this approval',
         };
       }
-      if (!turn.toolResults?.some(({ result }) => result.status === 'pending_approval')) {
-        return { conversationId, status: 'success' };
+      let tail = turn;
+      for (;;) {
+        const next = Object.values(thread.data.messages).find(
+          (message) =>
+            message.parentId === tail.id &&
+            message.status === 'active' &&
+            (message.internal || message.role === 'assistant'),
+        );
+        if (!next) break;
+        if (
+          next.role === 'assistant' &&
+          next.senderId === participantId &&
+          !next.toolCalls?.length
+        ) {
+          return { conversationId, status: 'success' };
+        }
+        tail = next;
       }
-      const selected = findPendingToolTurn(thread.activeChain, participantId);
-      const head = selected?.id === turn.id ? thread.data.activeBranchHead : turn.id;
-      thread = thread.atBranch(head, head, true);
+      thread = thread.atBranch(tail.id, tail.id, true);
     }
     const lastIncoming = [...thread.activeChain]
       .reverse()
-      .find((m) => m.recipientId === participantId && m.role === 'user');
+      .find(
+        (m) =>
+          m.recipientId === participantId &&
+          m.role === 'user' &&
+          (!approvalIds?.length || !m.internal),
+      );
 
     if (!lastIncoming) {
       return {

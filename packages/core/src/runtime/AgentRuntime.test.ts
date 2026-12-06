@@ -997,22 +997,30 @@ describe('AgentRuntime: auth – requires_approval policy', () => {
   it('discards the approval when its tool turn cannot be saved', async () => {
     const { runtime, incoming, context, thread, pendingApprovalRegistry } =
       await setupApprovalScenario(dir);
-    vi.spyOn(thread, 'append').mockRejectedValueOnce(new Error('Conversation branch changed'));
+    const root = await thread.append(incoming);
+    const branch = thread.atBranch(root.id);
+    context.conversation = branch;
+    vi.spyOn(branch, 'append').mockRejectedValueOnce(new Error('Conversation branch changed'));
 
     await expect(runtime.handle(incoming, context)).resolves.toMatchObject({
       kind: 'response',
       content: expect.stringContaining('Conversation branch changed'),
     });
     expect(pendingApprovalRegistry.listPending()).toEqual([]);
-    expect(thread.activeChain).toHaveLength(0);
+    expect(thread.activeChain).toHaveLength(1);
   });
 
   it('waits for every decision on a paused turn and records which calls executed', async () => {
     const { runtime, incoming, context, thread, pendingApprovalRegistry } =
       await setupApprovalScenario(dir, 2);
+    const root = await thread.append(incoming);
+    context.conversation = thread.atBranch(root.id);
     const initial = await runtime.handle(incoming, context);
     if (initial.kind !== 'pending_approval') throw new Error('Expected a tool turn to pause');
     const [first, second] = initial.approvalRequests;
+    await thread.reload();
+    const head = thread.data.activeBranchHead;
+    context.conversation = thread.atBranch(head, head, true);
     const execute = vi.spyOn(context.toolRegistry, 'execute');
     const decision = {
       approved: true,
@@ -1029,6 +1037,7 @@ describe('AgentRuntime: auth – requires_approval policy', () => {
     await pendingApprovalRegistry.resolve(second.approvalId, decision);
     await expect(runtime.handle(incoming, context)).resolves.toMatchObject({ kind: 'response' });
     expect(execute).toHaveBeenCalledTimes(2);
+    await thread.reload();
     expect(
       thread.latest?.toolResults?.map(({ result }) => [result.status, result.approvalId]),
     ).toEqual([

@@ -45,6 +45,10 @@ export class ConversationThread {
     return this.branch?.head;
   }
 
+  get continuesApprovalBranch(): boolean {
+    return this.branch?.keepAfterSwitch === true;
+  }
+
   get branchPath(): string[] | undefined {
     return this.branch?.path.slice();
   }
@@ -74,7 +78,7 @@ export class ConversationThread {
     approvalId: string,
   ): ConversationThread | undefined {
     const head = this.data.activeBranchHead;
-    if (head !== checkpoint.observedHead) {
+    if (!checkpoint.branchDetached && head !== checkpoint.observedHead) {
       // Approval delivery can add the notice and the recipient's reply or tool
       // turns to the visible branch before the regeneration checkpoint resumes.
       const chain = this.activeChain;
@@ -98,7 +102,9 @@ export class ConversationThread {
       }
     }
     if (checkpoint.branchHead === undefined) return this;
-    const thread = this.atBranch(checkpoint.branchHead, head);
+    const thread = checkpoint.branchDetached
+      ? this.atBranch(checkpoint.branchHead, checkpoint.branchHead, true)
+      : this.atBranch(checkpoint.branchHead, head);
     const path = thread.branchPath!;
     if (!path.length || (checkpoint.branchPath && !samePath(path, checkpoint.branchPath))) {
       return undefined;

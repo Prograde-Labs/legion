@@ -53,6 +53,7 @@ const error = ref<string | null>(null);
 const streamError = ref<string | null>(null);
 const streamTimedOut = ref<number | null>(null);
 const loadingSavedReply = ref(false);
+const switchingBranch = ref(false);
 const tailEl = ref<HTMLElement | null>(null);
 const transcriptEl = ref<HTMLElement | null>(null);
 const followTail = ref(true);
@@ -835,12 +836,16 @@ watch(
               @open="(tool, payload) => emit('open', tool, payload)"
             >
               <template v-if="conversationId && !live" #actions="{ message: msg }">
-                <div class="flex flex-wrap items-center gap-2 text-muted has-[form]:self-stretch">
+                <div
+                  class="flex flex-wrap items-center gap-2 text-muted has-[form]:self-stretch"
+                  :inert="switchingBranch"
+                >
                   <div class="contents group-has-[[data-test=edit-area]]/transcript:hidden">
                     <ForkControls
                       :conversation-id="conversationId"
                       :message="msg"
-                      @switched="load"
+                      @switching="switchingBranch = $event"
+                      @switched="void load().finally(() => (switchingBranch = false))"
                     />
                   </div>
                   <MessageActions
