@@ -678,6 +678,7 @@ function validateCheckpoint(value: unknown): void {
       'runtimeResume',
       'middlewareConfig',
       'branchHead',
+      'branchPath',
     ],
   );
   for (const field of [
@@ -695,6 +696,16 @@ function validateCheckpoint(value: unknown): void {
   }
   if (checkpoint.branchHead !== undefined) {
     requiredString(checkpoint.branchHead, '$.continuation.checkpoint.branchHead');
+  }
+  if (checkpoint.branchPath !== undefined) {
+    if (!Array.isArray(checkpoint.branchPath) || !checkpoint.branchPath.length) {
+      throw new TypeError(
+        'Value at $.continuation.checkpoint.branchPath must be a non-empty array',
+      );
+    }
+    checkpoint.branchPath.forEach((id, index) =>
+      requiredString(id, `$.continuation.checkpoint.branchPath[${index}]`),
+    );
   }
   if (
     !['beforeSend', 'beforeReceive', 'afterReceive', 'buildSystemPrompt', 'afterSend'].includes(

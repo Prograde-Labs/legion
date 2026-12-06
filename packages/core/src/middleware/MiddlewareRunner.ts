@@ -737,13 +737,13 @@ export class MiddlewareRunner {
       undefined,
       async () => {
         const savedThread = await this.loadAuthoritativeThread(checkpoint.conversationId);
-        const authoritative =
-          checkpoint.branchHead === undefined
-            ? savedThread
-            : savedThread.atBranch(checkpoint.branchHead, checkpoint.observedHead);
+        const authoritative = savedThread.atApprovalCheckpoint(checkpoint, approvalId);
         const participant = this.dependencies.collective?.get(checkpoint.participantId);
         const instance = participant?.middleware?.[checkpoint.nextHookIndex - 1];
-        if (!this.checkpointCurrent(checkpoint, thread, authoritative, participant, instance)) {
+        if (
+          !authoritative ||
+          !this.checkpointCurrent(checkpoint, thread, authoritative, participant, instance)
+        ) {
           if (claim.record.resumeResult === undefined) {
             await this.dependencies.pendingApprovals.recordResumeResult(approvalId, {
               status: 'error',
@@ -859,8 +859,6 @@ export class MiddlewareRunner {
     instance: MiddlewareInstanceConfig | undefined,
   ): boolean {
     if (suppliedThread.id !== checkpoint.conversationId) return false;
-    if (thread.data.activeBranchHead !== checkpoint.observedHead) return false;
-    if (checkpoint.branchHead !== undefined && !thread.activeChain.length) return false;
     if (!participant || (participant.status ?? 'active') !== 'active') return false;
     if ((participant.middlewareRevision ?? 0) !== checkpoint.middlewareRevision) return false;
     if (
@@ -1589,7 +1587,9 @@ export class MiddlewareRunner {
       },
       actions: cloneJsonSafe(actions, '$.actions'),
       observedHead: input.thread.observedHead,
-      ...(input.thread.branchHead === undefined ? {} : { branchHead: input.thread.branchHead }),
+      ...(input.thread.branchHead === undefined
+        ? {}
+        : { branchHead: input.thread.branchHead, branchPath: input.thread.branchPath }),
       ...(phase === 'beforeSend' || phase === 'beforeReceive'
         ? {
             draft: cloneDraft(value as MessageDraft, '$.checkpoint.draft'),

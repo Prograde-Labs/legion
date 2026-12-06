@@ -42,7 +42,10 @@ async function decide(approved: boolean): Promise<void> {
       !outcome ||
       !['approve', 'reject', 'acknowledged', 'already_acknowledged'].includes(outcome)
     ) {
-      error.value = `Approval not applied: ${outcome ?? 'unknown'}`;
+      error.value =
+        outcome === 'switch_to_approval_branch'
+          ? 'Switch to the branch that requested this approval.'
+          : `Approval not applied: ${outcome ?? 'unknown'}`;
       return;
     }
     emit('resolved', approved);

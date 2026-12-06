@@ -29,7 +29,8 @@ import { MiddlewareRunner } from '../middleware/MiddlewareRunner.js';
 import type { Provider, ProviderMessage } from '../providers/Provider.js';
 import type { ModelRouter } from '../providers/ModelRouter.js';
 import { createCompactConversationTool } from '../tools/automation-tools.js';
-import { appendMessage } from '../conversation/conversation-ops.js';
+import { approvalResponseTool } from '../tools/approval-response-tool.js';
+import { appendMessage, compactRange } from '../conversation/conversation-ops.js';
 
 /**
  * File-local equivalent of the ES2024 `Promise.withResolvers()` — that API
@@ -3316,6 +3317,8 @@ describe('MessageRouter: middleware lifecycle', () => {
         return { kind: 'response', content: needsApproval ? 'regenerated' : 'original' };
       },
     }));
+    const receiveNotice = vi.fn(async (_message: MessageData) => ({ kind: 'void' as const }));
+    runtimeRegistry.registerFactory('user', () => ({ handle: receiveNotice }));
     const { conversationId } = await router.send({
       senderId: 'op',
       recipientId: 'mock-1',
@@ -3330,7 +3333,21 @@ describe('MessageRouter: middleware lifecycle', () => {
     const approvals = baseContext.pendingApprovalRegistry as PendingApprovalRegistry;
     const [pending] = approvals.listPending(conversationId);
     expect(pending).toBeDefined();
-    expect(await store.load(conversationId)).toEqual(original);
+    const withNotice = (await store.load(conversationId))!;
+    expect(withNotice.messages[withNotice.activeBranchHead]).toMatchObject({
+      parentId: original.activeBranchHead,
+      internal: true,
+    });
+    expect(receiveNotice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toolResults: [
+          expect.objectContaining({
+            result: { status: 'pending_approval', approvalId: pending.approvalId },
+          }),
+        ],
+      }),
+      expect.anything(),
+    );
     await approvals.resolve(pending.approvalId, {
       approved: true,
       decidedByParticipantId: 'op',
@@ -4524,6 +4541,117 @@ describe('MessageRouter: generate()', () => {
     });
     await router.drain();
     expect(await store.load(conversationId)).toEqual(before);
+    expect(await router.generate('missing', 'mock-1', baseContext, 'missing')).toMatchObject({
+      status: 'error',
+    });
+    expect(await store.load('missing')).toBeNull();
+  });
+
+  it('does not apply a model-tool approval while its reply branch is inactive', async () => {
+    const { router, baseContext, store, collective, registry } = await setup(dir);
+    const { conversationId } = await router.send({
+      senderId: 'op',
+      recipientId: 'mock-1',
+      message: 'original',
+      context: baseContext,
+    });
+    const original = (await store.load(conversationId))!;
+    const approvals = baseContext.pendingApprovalRegistry as PendingApprovalRegistry;
+    const { approvalId } = await approvals.create({
+      conversationId,
+      requesterId: 'mock-1',
+      tool: 'test-tool',
+      args: {},
+    });
+    const { after: withFork } = await store.mutate(conversationId, (conversation) => {
+      const fork = appendMessage(
+        {
+          ...conversation,
+          activeBranchHead: conversation.messages[original.activeBranchHead].parentId!,
+        },
+        {
+          id: 'paused-alternative',
+          role: 'assistant',
+          senderId: 'mock-1',
+          recipientId: 'mock-1',
+          content: '',
+          toolResults: [
+            { id: 'call', name: 'test-tool', result: { status: 'pending_approval', approvalId } },
+          ],
+        },
+      );
+      return { ...fork, activeBranchHead: original.activeBranchHead };
+    });
+    const build = vi.spyOn(registry, 'build');
+    const context = {
+      ...baseContext,
+      participant: {
+        ...collective.getOrThrow('op'),
+        approvalAuthority: { tools: '*', participants: '*' },
+      },
+      conversationStore: store,
+      messageRouter: router,
+    } as ToolContext;
+    const decisions = [{ approvalId, decision: 'approve' }];
+    await expect(approvalResponseTool.execute({ decisions }, context)).resolves.toMatchObject({
+      data: { results: [{ approvalId, outcome: 'switch_to_approval_branch' }] },
+    });
+    expect(approvals.getDecision(approvalId)).toBeUndefined();
+    await expect(
+      router.resume(conversationId, 'mock-1', context, [approvalId]),
+    ).resolves.toMatchObject({
+      status: 'error',
+    });
+    expect(build).not.toHaveBeenCalled();
+    expect(await store.load(conversationId)).toEqual(withFork);
+
+    await store.mutate(conversationId, (conversation) => ({
+      ...conversation,
+      activeBranchHead: 'paused-alternative',
+    }));
+    await expect(approvalResponseTool.execute({ decisions }, context)).resolves.toMatchObject({
+      data: { results: [{ approvalId, outcome: 'approve' }] },
+    });
+    const resumed = (await store.load(conversationId))!;
+    expect(resumed.messages[resumed.activeBranchHead].parentId).toBe('paused-alternative');
+  });
+
+  it('does not regenerate from stale history when compaction keeps the same saved head', async () => {
+    const { router, baseContext, store, registry } = await setup(dir);
+    const { conversationId } = await router.send({
+      senderId: 'op',
+      recipientId: 'mock-1',
+      message: 'first turn',
+      context: baseContext,
+    });
+    const original = (await store.load(conversationId))!;
+    await router.send({
+      senderId: 'op',
+      recipientId: 'mock-1',
+      message: 'second turn',
+      conversationId,
+      context: baseContext,
+    });
+    const target = (await store.load(conversationId))!.activeBranchHead;
+    const started = withResolvers();
+    const finish = withResolvers();
+    vi.spyOn(registry, 'build').mockReturnValueOnce({
+      async handle() {
+        started.resolve();
+        await finish.promise;
+        return { kind: 'response', content: 'regenerated' };
+      },
+    });
+    await router.generate(conversationId, 'mock-1', baseContext, target);
+    await started.promise;
+    const { after: compacted } = await store.mutate(conversationId, (conversation) =>
+      compactRange(conversation, Object.keys(original.messages), 'summary'),
+    );
+    finish.resolve();
+    await router.drain();
+
+    expect(compacted.activeBranchHead).toBe(target);
+    expect(await store.load(conversationId)).toEqual(compacted);
   });
 
   it('delivers generated responses to the incoming message replyTo target', async () => {

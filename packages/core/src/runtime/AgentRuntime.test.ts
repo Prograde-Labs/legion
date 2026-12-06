@@ -992,6 +992,19 @@ describe('AgentRuntime: auth – requires_approval policy', () => {
     expect(thread.activeChain).toHaveLength(1);
   });
 
+  it('discards the approval when its tool turn cannot be saved', async () => {
+    const { runtime, incoming, context, thread, pendingApprovalRegistry } =
+      await setupApprovalScenario(dir);
+    vi.spyOn(thread, 'append').mockRejectedValueOnce(new Error('Conversation branch changed'));
+
+    await expect(runtime.handle(incoming, context)).resolves.toMatchObject({
+      kind: 'response',
+      content: expect.stringContaining('Conversation branch changed'),
+    });
+    expect(pendingApprovalRegistry.listPending()).toEqual([]);
+    expect(thread.activeChain).toHaveLength(0);
+  });
+
   it('reports cleanup failure instead of silently orphaning approval', async () => {
     const { runtime, incoming, context, pendingApprovalRegistry } =
       await setupApprovalScenario(dir);

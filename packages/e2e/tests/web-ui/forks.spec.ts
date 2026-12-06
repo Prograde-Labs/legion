@@ -86,6 +86,11 @@ test.describe('Message forks', () => {
     ).toBeVisible();
     // The edited node remains in the tree (fork pager still shows 2 siblings).
     await expect(pager).toContainText('1/2');
+    await actions.click();
+    await page.getByRole('button', { name: 'Edit as new branch' }).click();
+    await expect(pager).toBeHidden();
+    await editor.press('Escape');
+    await expect(pager).toBeVisible();
   });
 
   test('re-running an assistant message creates an alternative that survives reload', async ({
@@ -110,19 +115,25 @@ test.describe('Message forks', () => {
       await api.execute(token, 'get_conversation', { conversationId }),
     );
     const original = messages.find((message) => message.role === 'assistant')!;
+    const followUp = 'Original branch follow-up';
+    data(await api.execute(token, 'communicate', { to: agent, message: followUp, conversationId }));
     await page.goto(`/#/chat/${conversationId}`);
     const originalRow = page.locator(`[data-message-id="${original.id}"]`);
+    const followUpRow = page.locator('[data-test="bubble"]').getByText(followUp, { exact: true });
+    await expect(followUpRow).toBeVisible();
     await originalRow.getByRole('button', { name: 'Message actions' }).click();
     await page.getByRole('button', { name: 'Re-run', exact: true }).click();
 
     const pager = page.locator('[data-test="fork-pager"]');
     await expect(pager).toContainText('1/2');
     await expect(originalRow).toHaveCount(0);
+    await expect(followUpRow).toHaveCount(0);
 
     await page.reload();
     await expect(pager).toContainText('1/2');
     await page.locator('[data-test="fork-next"]').click();
     await expect(originalRow).toBeVisible();
+    await expect(followUpRow).toBeVisible();
     await expect(pager).toContainText('1/2');
   });
 });

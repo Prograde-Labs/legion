@@ -21,6 +21,7 @@ import type {
 import type { UsageCalculator } from '../providers/UsageCalculator.js';
 import type { PendingApproval } from '../auth/PendingApprovalRegistry.js';
 import type { ConversationThread } from '../conversation/ConversationThread.js';
+import { findPendingToolTurn } from '../conversation/conversation-ops.js';
 import { snapshotMiddlewareActions } from '../auth/PendingApprovalRegistry.js';
 
 const DEFAULT_MAX_ITERATIONS = 20;
@@ -266,15 +267,10 @@ export class AgentRuntime implements Runtime {
     // Process resolved decisions; return pending_approval if any remain outstanding.
     // -------------------------------------------------------------------------
     await context.conversation.reload();
-    const chain = context.conversation.activeChain;
-    const lastAssistantMsg = [...chain]
-      .reverse()
-      .find(
-        (m) =>
-          m.role === 'assistant' &&
-          m.senderId === this.participantId &&
-          m.toolResults?.some((tr) => tr.result.status === 'pending_approval'),
-      );
+    const lastAssistantMsg = findPendingToolTurn(
+      context.conversation.activeChain,
+      this.participantId,
+    );
 
     if (lastAssistantMsg) {
       const stillPending = await this.processResumedApprovals(lastAssistantMsg, context);
@@ -303,7 +299,9 @@ export class AgentRuntime implements Runtime {
       }));
 
     const unpersistedApprovalIds = new Set<string>();
-    const cancellationResult = async (): Promise<RuntimeResult> => {
+    const discardUnpersistedApprovals = async (
+      reason: 'cancellation' | 'approval',
+    ): Promise<RuntimeResult | undefined> => {
       try {
         if (unpersistedApprovalIds.size > 0) {
           await context.pendingApprovalRegistry.discardUnpersisted([...unpersistedApprovalIds]);
@@ -312,12 +310,15 @@ export class AgentRuntime implements Runtime {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         return this.withActions(
-          { kind: 'middleware_abort', error: `Runtime cancellation cleanup failed: ${message}` },
+          { kind: 'middleware_abort', error: `Runtime ${reason} cleanup failed: ${message}` },
           actions,
         );
       }
-      return this.withActions({ kind: 'middleware_abort', error: 'Runtime cancelled' }, actions);
+      return undefined;
     };
+    const cancellationResult = async (): Promise<RuntimeResult> =>
+      (await discardUnpersistedApprovals('cancellation')) ??
+      this.withActions({ kind: 'middleware_abort', error: 'Runtime cancelled' }, actions);
 
     try {
       const firstIteration = start.iteration ?? 0;
@@ -535,6 +536,8 @@ export class AgentRuntime implements Runtime {
       if (context.signal?.aborted) {
         return await cancellationResult();
       }
+      const cleanupError = await discardUnpersistedApprovals('approval');
+      if (cleanupError) return cleanupError;
       const msg = err instanceof Error ? err.message : String(err);
       return this.withActions(
         {

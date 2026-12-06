@@ -3,6 +3,7 @@ import type { MessageRouterResult, Tool, ToolContext } from './Tool.js';
 import type { PendingApprovalRegistry, ApprovalDecision } from '../auth/PendingApprovalRegistry.js';
 import type { AuthEngine } from '../auth/AuthEngine.js';
 import type { ApprovalLog } from '../auth/ApprovalLog.js';
+import { findPendingToolTurn, getActiveChain } from '../conversation/conversation-ops.js';
 
 interface ApprovalDecisionInput {
   approvalId: string;
@@ -121,6 +122,21 @@ export const approvalResponseTool: Tool = {
         continue;
       }
 
+      if (!record.continuation && context.conversationStore) {
+        const conversation = await context.conversationStore.load(record.conversationId);
+        const turn =
+          conversation && findPendingToolTurn(getActiveChain(conversation), record.requesterId);
+        if (
+          !turn?.toolResults?.some(
+            ({ result }) =>
+              result.status === 'pending_approval' && result.approvalId === approvalId,
+          )
+        ) {
+          results.push({ approvalId, outcome: 'switch_to_approval_branch' });
+          continue;
+        }
+      }
+
       const approvalDecision: ApprovalDecision = {
         approved: decision === 'approve',
         decidedByParticipantId: context.participant.id,
@@ -204,6 +220,7 @@ export const approvalResponseTool: Tool = {
           pending.conversationId,
           pending.requesterId,
           context,
+          pending.approvalIds,
         );
         resumeSucceeded = result.status !== 'error';
         recordResume(result);

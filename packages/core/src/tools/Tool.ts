@@ -84,6 +84,7 @@ export interface MessageRouterPort {
     conversationId: string,
     participantId: string,
     context: ToolContext,
+    approvalIds?: readonly string[],
   ): Promise<MessageRouterResult>;
 
   /** Resume durable middleware approval continuation without replaying runtime input. */

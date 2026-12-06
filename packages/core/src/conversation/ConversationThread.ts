@@ -2,6 +2,7 @@ import type {
   ConversationData,
   JSONValue,
   MessageData,
+  MiddlewareCheckpoint,
   ToolCallResult,
 } from '@legion-collective/types';
 import { ConflictError, ConversationNotFoundError } from '../errors/LegionError.js';
@@ -17,7 +18,7 @@ export class ConversationThread {
     private store: ConversationStore,
     private appendGuard?: AppendGuard,
     private appendSignal?: AbortSignal,
-    private branch?: { head: string; observedHead: string },
+    private branch?: { head: string; observedHead: string; path: string[] },
   ) {}
 
   get id(): string {
@@ -38,6 +39,10 @@ export class ConversationThread {
     return this.branch?.head;
   }
 
+  get branchPath(): string[] | undefined {
+    return this.branch?.path.slice();
+  }
+
   get observedHead(): string {
     return this.branch?.observedHead ?? this.data.activeBranchHead;
   }
@@ -47,7 +52,37 @@ export class ConversationThread {
     return new ConversationThread(this.data, this.store, this.appendGuard, this.appendSignal, {
       head,
       observedHead,
+      path: getActiveChain({ ...this.data, activeBranchHead: head }).map((message) => message.id),
     });
+  }
+
+  atApprovalCheckpoint(
+    checkpoint: MiddlewareCheckpoint,
+    approvalId: string,
+  ): ConversationThread | undefined {
+    const head = this.data.activeBranchHead;
+    if (head !== checkpoint.observedHead) {
+      // Background delivery can append this approval's notice without changing
+      // the branch being regenerated.
+      const notice = this.data.messages[head];
+      if (
+        checkpoint.branchHead === undefined ||
+        notice?.parentId !== checkpoint.observedHead ||
+        !notice.internal ||
+        !notice.toolResults?.some(
+          ({ result }) => result.status === 'pending_approval' && result.approvalId === approvalId,
+        )
+      ) {
+        return undefined;
+      }
+    }
+    if (checkpoint.branchHead === undefined) return this;
+    const thread = this.atBranch(checkpoint.branchHead, head);
+    const path = thread.branchPath!;
+    if (!path.length || (checkpoint.branchPath && !samePath(path, checkpoint.branchPath))) {
+      return undefined;
+    }
+    return thread;
   }
 
   async append(
@@ -68,13 +103,8 @@ export class ConversationThread {
               ? { ...conversation, status: 'active' as const }
               : conversation;
           if (!this.branch) return appendMessage(current, input);
+          this.assertBranchCurrent(current);
           const branch = { ...current, activeBranchHead: this.branch.head };
-          if (
-            current.activeBranchHead !== this.branch.observedHead ||
-            !getActiveChain(branch).length
-          ) {
-            throw new ConflictError('Conversation branch changed during regeneration');
-          }
           const next = appendMessage(branch, input);
           // Keep one active child at the fork, as editing and branch switching do.
           for (const sibling of Object.values(current.messages)) {
@@ -94,6 +124,7 @@ export class ConversationThread {
       if (this.branch) {
         this.branch.head = this.data.activeBranchHead;
         this.branch.observedHead = this.data.activeBranchHead;
+        this.branch.path.push(this.data.activeBranchHead);
       }
       return this.data.messages[this.data.activeBranchHead];
     };
@@ -150,10 +181,32 @@ export class ConversationThread {
   async reload(): Promise<void> {
     this.throwIfAborted('reload');
     const fresh = await this.store.load(this.data.id);
-    if (fresh) this.data = fresh;
+    if (fresh) {
+      this.assertBranchCurrent(fresh);
+      this.data = fresh;
+    }
+  }
+
+  private assertBranchCurrent(conversation: ConversationData): void {
+    if (!this.branch) return;
+    const { head, observedHead, path } = this.branch;
+    const currentPath = getActiveChain({ ...conversation, activeBranchHead: head }).map(
+      (message) => message.id,
+    );
+    if (
+      conversation.activeBranchHead !== observedHead ||
+      currentPath.length === 0 ||
+      !samePath(currentPath, path)
+    ) {
+      throw new ConflictError('Conversation branch changed during generation');
+    }
   }
 
   private throwIfAborted(operation: string): void {
     if (this.appendSignal?.aborted) throw new Error(`Conversation ${operation} aborted`);
   }
+}
+
+function samePath(left: string[], right: string[]): boolean {
+  return left.length === right.length && left.every((id, index) => id === right[index]);
 }

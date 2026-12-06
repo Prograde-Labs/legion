@@ -42,7 +42,11 @@ import {
   type ResponseStreamTransformer,
 } from '../middleware/MiddlewareLifecycle.js';
 import type { MiddlewareRunner } from '../middleware/MiddlewareRunner.js';
-import { compactRange, getActiveChain } from '../conversation/conversation-ops.js';
+import {
+  compactRange,
+  findPendingToolTurn,
+  getActiveChain,
+} from '../conversation/conversation-ops.js';
 
 const DEFAULT_DEPTH_LIMIT = 10;
 const DEFAULT_REPLY_TIMEOUT_MS = 30 * 60 * 1000;
@@ -1287,8 +1291,9 @@ export class MessageRouter implements MessageRouterPort {
     conversationId: string,
     participantId: string,
     toolContext: ToolContext,
+    approvalIds?: readonly string[],
   ): Promise<MessageRouterResult> {
-    const thread = await this.getThread(conversationId);
+    let thread = await this.getThread(conversationId);
     const participant = this.collective.get(participantId);
     if (!participant) {
       return {
@@ -1301,6 +1306,24 @@ export class MessageRouter implements MessageRouterPort {
     // Find the last user message addressed to this participant — that is the
     // 'incoming' message the participant was responding to when it paused.
     const chain = thread.activeChain;
+    if (approvalIds?.length) {
+      const turn = findPendingToolTurn(chain, participantId);
+      if (
+        !approvalIds.every((approvalId) =>
+          turn?.toolResults?.some(
+            ({ result }) =>
+              result.status === 'pending_approval' && result.approvalId === approvalId,
+          ),
+        )
+      ) {
+        return {
+          conversationId,
+          status: 'error',
+          error: 'Switch to the branch that requested this approval',
+        };
+      }
+      thread = thread.atBranch(thread.data.activeBranchHead);
+    }
     const lastIncoming = [...chain]
       .reverse()
       .find((m) => m.recipientId === participantId && m.role === 'user');
@@ -1603,7 +1626,14 @@ export class MessageRouter implements MessageRouterPort {
       const thread =
         checkpoint.branchHead === undefined
           ? savedThread
-          : savedThread.atBranch(checkpoint.branchHead, checkpoint.observedHead);
+          : savedThread.atApprovalCheckpoint(checkpoint, approvalId);
+      if (!thread) {
+        return {
+          conversationId: checkpoint.conversationId,
+          status: 'error',
+          error: 'Middleware approval checkpoint is stale',
+        };
+      }
       const runtime = this.registry.build(participant.type, participant.id);
       if (!runtime.resumeFromMiddleware) {
         return {
@@ -2165,7 +2195,14 @@ export class MessageRouter implements MessageRouterPort {
     const thread =
       checkpoint.branchHead === undefined
         ? savedThread
-        : savedThread.atBranch(checkpoint.branchHead, checkpoint.observedHead);
+        : savedThread.atApprovalCheckpoint(checkpoint, approvalId);
+    if (!thread) {
+      return {
+        conversationId: checkpoint.conversationId,
+        status: 'error',
+        error: 'Middleware approval checkpoint is stale',
+      };
+    }
     const continueInbound = async (draft: MessageDraft, actions: MiddlewareActionResult[]) => {
       const sender = this.collective.get(draft.senderId);
       const recipient = this.collective.get(draft.recipientId);
@@ -2455,7 +2492,13 @@ export class MessageRouter implements MessageRouterPort {
     messageId?: string,
   ): Promise<MessageRouterResult> {
     return this.withLock(conversationId, async () => {
-      let thread = await this.getThread(conversationId);
+      const stored = messageId === undefined ? undefined : await this.store.load(conversationId);
+      if (messageId !== undefined && !stored) {
+        return { conversationId, status: 'error', error: 'Conversation not found' };
+      }
+      let thread = stored
+        ? new ConversationThread(stored, this.store)
+        : await this.getThread(conversationId);
       const participant = this.collective.get(participantId);
       if (!participant) {
         return {
@@ -2655,16 +2698,18 @@ export class MessageRouter implements MessageRouterPort {
       );
       if (
         completed.result.status === 'pending_approval' &&
-        completed.result.approvalRequests?.length &&
-        // A regeneration checkpoint already publishes its durable approval. A notice
-        // appended here would move the saved head and invalidate that checkpoint.
-        !(backgroundThread.branchHead !== undefined && completed.result.checkpointId)
+        completed.result.approvalRequests?.length
       ) {
-        await this.dispatchApprovalRequests(
-          backgroundThread,
-          opts,
-          completed.result.approvalRequests,
-        );
+        // Keep a middleware approval notice on the visible branch until the
+        // checkpoint resumes at the regenerated branch.
+        const noticeThread =
+          backgroundThread.branchHead !== undefined && completed.result.checkpointId
+            ? backgroundThread.atBranch(
+                backgroundThread.observedHead,
+                backgroundThread.observedHead,
+              )
+            : backgroundThread;
+        await this.dispatchApprovalRequests(noticeThread, opts, completed.result.approvalRequests);
       }
       if (completed.message) {
         await this.deliverReplyTo(backgroundThread, completed.message, opts, depth);

@@ -137,7 +137,7 @@ describe('approval_response tool', () => {
     const data = result.data as { results: { approvalId: string; outcome: string }[] };
     expect(data.results[0].outcome).toBe('approve');
     expect(reg.getDecision(approvalId)?.approved).toBe(true);
-    expect(resumeSpy).toHaveBeenCalledWith('c1', 'agent-b', context);
+    expect(resumeSpy).toHaveBeenCalledWith('c1', 'agent-b', context, [approvalId]);
   });
 
   it('returns resumed replies so connectors can deliver them', async () => {
@@ -821,8 +821,8 @@ describe('approval_response tool', () => {
     );
 
     expect(resume).toHaveBeenCalledTimes(2);
-    expect(resume).toHaveBeenCalledWith('c-shared', 'agent-a', context);
-    expect(resume).toHaveBeenCalledWith('c-shared', 'agent-b', context);
+    expect(resume).toHaveBeenCalledWith('c-shared', 'agent-a', context, [first, second]);
+    expect(resume).toHaveBeenCalledWith('c-shared', 'agent-b', context, [third]);
   });
 
   it('releases a generic resume lease when router returns an error result', async () => {

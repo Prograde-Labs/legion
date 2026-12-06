@@ -77,6 +77,20 @@ export function getActiveChain(conversation: ConversationData): MessageData[] {
   return chain;
 }
 
+export function findPendingToolTurn(
+  chain: MessageData[],
+  participantId: string,
+): MessageData | undefined {
+  return [...chain]
+    .reverse()
+    .find(
+      (message) =>
+        message.role === 'assistant' &&
+        message.senderId === participantId &&
+        message.toolResults?.some(({ result }) => result.status === 'pending_approval'),
+    );
+}
+
 function requireMessage(conversation: ConversationData, messageId: string): MessageData {
   const message = conversation.messages[messageId];
   if (!message) {
