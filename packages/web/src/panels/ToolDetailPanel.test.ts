@@ -14,7 +14,8 @@ describe('ToolDetailPanel', () => {
 
     expect(panel.get('[data-test="readable-result"]').element.textContent).toBe(content);
     expect(panel.get('[data-test="tool-data"]').text()).toContain('"count": 2');
-    expect(panel.get('[data-test="model-output"] pre').element.textContent).toBe(content);
+    expect(panel.get('details > summary').text()).toBe('Inputs');
+    expect(panel.get('[data-test="tool-result-details"] > summary').text()).toBe('Tool Result');
     await panel.get('button').trigger('click');
     await flushPromises();
     expect(copy).toHaveBeenCalledWith(content);
@@ -28,7 +29,6 @@ describe('ToolDetailPanel', () => {
     });
 
     expect(panel.get('[data-test="readable-result"]').text()).toBe('Empty output.');
-    expect(panel.get('[data-test="model-output"]').text()).toContain('Empty output.');
     await panel.get('button').trigger('click');
     expect(copy).toHaveBeenCalledWith('');
   });
@@ -44,27 +44,25 @@ describe('ToolDetailPanel', () => {
     expect(copy).toHaveBeenCalledWith('{"status":"success","data":{"count":2}}');
   });
 
-  it('shows errors and leaves model output available if copying fails', async () => {
-    vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('Copy blocked'));
+  it('shows errors and reports when copying the raw result fails', async () => {
+    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('Blocked'));
     const panel = mount(ToolDetailPanel, {
       props: { payload: { result: { status: 'error', error: 'File not found' } } },
     });
 
     expect(panel.get('[data-test="panel-status"]').text()).toBe('error');
     expect(panel.text()).toContain('File not found');
-    expect(panel.get('[data-test="model-output"] pre').element.textContent).toBe(
-      '{"status":"error","error":"File not found"}',
-    );
     await panel.get('button').trigger('click');
     await flushPromises();
+    expect(copy).toHaveBeenCalledWith('{"status":"error","error":"File not found"}');
     expect(panel.get('[role="status"]').text()).toBe('Could not copy.');
   });
 
-  it('does not offer model output before there is a result', () => {
+  it('does not offer a result section or copy action before there is a result', () => {
     const panel = mount(ToolDetailPanel, { props: { payload: {} } });
 
     expect(panel.get('[data-test="panel-status"]').text()).toBe('pending');
-    expect(panel.find('[data-test="model-output"]').exists()).toBe(false);
+    expect(panel.find('[data-test="tool-result-details"]').exists()).toBe(false);
     expect(panel.find('button').exists()).toBe(false);
   });
 });

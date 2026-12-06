@@ -1,5 +1,6 @@
 import { ref, watch } from 'vue';
 import type { Component, Ref } from 'vue';
+import type { ToolCallResult } from '@legion-collective/types';
 import ToolDetailPanel from './ToolDetailPanel.vue';
 import CommunicatePanel from './CommunicatePanel.vue';
 
@@ -115,6 +116,15 @@ export function useDock() {
     isOpen.value = true;
   }
 
+  function refreshToolResults(id: string, results: ToolCallResult[]): void {
+    if (conversationId.value !== id || tabs.value.length === 0 || results.length === 0) return;
+    const byTabId = new Map(results.map(({ id, result }) => [`call:${id}`, result]));
+    tabs.value = tabs.value.map((tab) => {
+      const result = byTabId.get(tab.id);
+      return result ? { ...tab, payload: { ...tab.payload, result } } : tab;
+    });
+  }
+
   function close(id: string): void {
     const index = tabs.value.findIndex((t) => t.id === id);
     if (index < 0) return;
@@ -146,6 +156,7 @@ export function useDock() {
     reorder,
     width,
     setConversation,
+    refreshToolResults,
     __resetForTests(): void {
       tabs.value = [];
       activeId.value = null;

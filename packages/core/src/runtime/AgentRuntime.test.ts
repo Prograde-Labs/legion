@@ -817,9 +817,10 @@ describe('AgentRuntime: auth – hidden tool (absent from map)', () => {
     // Provider: first call hallucinates a call to echo (which it never saw);
     // second call returns plain text after the hidden-guard error result.
     let toolsSeenByProvider: string[] = [];
+    let toolOutput: string | null | undefined;
     let call = 0;
     const provider: Provider = {
-      async *stream(_msgs, tools) {
+      async *stream(messages, tools) {
         call++;
         toolsSeenByProvider = (tools ?? []).map((t) => t.name);
         if (call === 1) {
@@ -828,6 +829,7 @@ describe('AgentRuntime: auth – hidden tool (absent from map)', () => {
           yield { type: 'tool_call_args_delta', index: 0, delta: JSON.stringify({ text: 'hi' }) };
           yield { type: 'done', stopReason: 'tool_calls' };
         } else {
+          toolOutput = messages.find((message) => message.role === 'tool')?.content;
           yield { type: 'text_delta', delta: 'Recovered' };
           yield { type: 'done', stopReason: 'stop' };
         }
@@ -895,6 +897,7 @@ describe('AgentRuntime: auth – hidden tool (absent from map)', () => {
     expect(hiddenResult).toBeDefined();
     expect(hiddenResult?.result.status).toBe('error');
     expect(hiddenResult?.result.error).toMatch(/not available/i);
+    expect(toolOutput).toBe(JSON.stringify(hiddenResult!.result));
   });
 });
 

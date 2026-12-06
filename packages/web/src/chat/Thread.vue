@@ -14,7 +14,12 @@ import { useAuth } from '../composables/useAuth.js';
 import { useToolAccess } from '../composables/useToolAccess.js';
 import { useParticipants } from '../composables/useParticipants.js';
 import { friendlyToolError } from '../composables/friendlyToolError.js';
-import type { DetailLevel, MessageData, StreamChunk } from '@legion-collective/types';
+import type {
+  DetailLevel,
+  MessageData,
+  StreamChunk,
+  ToolCallResult,
+} from '@legion-collective/types';
 
 // Shape returned by the get_conversation tool (messages already as ordered array).
 type MessageWithAlternates = MessageData & {
@@ -30,6 +35,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   open: [tool: string, payload: Record<string, unknown>];
   created: [conversationId: string];
+  toolResultsLoaded: [conversationId: string, results: ToolCallResult[]];
   sendFailed: [failure: { conversationId: string | null; original: string; reason: string }];
 }>();
 
@@ -207,6 +213,11 @@ async function fetchHistory(conversationId: string, seq: number): Promise<boolea
     if (seq !== loadSeq) return false;
     reconcileLiveRows(data.messages, conversationId);
     messages.value = data.messages;
+    emit(
+      'toolResultsLoaded',
+      conversationId,
+      data.messages.flatMap((message) => message.toolResults ?? []),
+    );
     return true;
   } catch (err) {
     if (seq === loadSeq) error.value = friendlyToolError(err);

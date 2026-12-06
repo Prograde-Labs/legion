@@ -63,6 +63,40 @@ describe('useDock', () => {
     expect(dock.width.value).toBe(500);
   });
 
+  it('refreshes results on open or restored call tabs without changing selection', () => {
+    const dock = useDock();
+    dock.setConversation('c1');
+    const pending = { status: 'pending_approval' };
+    dock.open({
+      id: 'call:tc',
+      kind: 'tool-detail',
+      title: 'A',
+      icon: 'T',
+      payload: { tool: 'a', args: { keep: true }, result: pending },
+    });
+    dock.open({ kind: 'tool-detail', title: 'B', icon: 'T', payload: { tool: 'b' } });
+    const completed = {
+      id: 'tc',
+      name: 'a',
+      result: { status: 'success' as const, content: 'ok' },
+    };
+
+    dock.refreshToolResults('another-conversation', [completed]);
+    expect(dock.tabs.value[0].payload['result']).toEqual(pending);
+    dock.refreshToolResults('c1', [completed, { ...completed, id: 'unopened' }]);
+
+    expect(dock.tabs.value).toHaveLength(2);
+    expect(dock.activeId.value).toBe('tool-detail:b');
+    expect(dock.tabs.value[0].payload).toEqual({
+      tool: 'a',
+      args: { keep: true },
+      result: completed.result,
+    });
+    dock.setConversation('other');
+    dock.setConversation('c1');
+    expect(dock.tabs.value[0].payload['result']).toEqual(completed.result);
+  });
+
   it('falls back to the first tab when the persisted activeId is stale', () => {
     localStorage.setItem(
       'legion-dock-c1',

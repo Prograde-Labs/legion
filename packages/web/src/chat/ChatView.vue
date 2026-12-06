@@ -480,6 +480,7 @@ function onDockJump(messageId: string): void {
         compact-target="#chat-thread-actions"
         @open="onChipOpen"
         @created="onCreated"
+        @tool-results-loaded="dock.refreshToolResults"
         @send-failed="onSendFailed"
         @click.capture="rememberChip"
       >
