@@ -134,9 +134,13 @@ describe('useToolStream', () => {
     it('releases a watch whose startup response arrives after its conversation changes', async () => {
       let respondToOldWatch!: (response: Response) => void;
       const oldResponse = new Promise<Response>((resolve) => (respondToOldWatch = resolve));
+      let oldWatchCancellations = 0;
       const execute = vi.fn((_url: string, options?: RequestInit) => {
         const request = JSON.parse(String(options?.body));
         if (request.tool === 'cancel_stream') {
+          if (request.args.streamId === 'watch-old' && ++oldWatchCancellations === 1) {
+            return Promise.resolve(new Response(null, { status: 503 }));
+          }
           return Promise.resolve(new Response(JSON.stringify({ result: { status: 'success' } })));
         }
         return request.args.conversationId === 'old'
@@ -176,6 +180,7 @@ describe('useToolStream', () => {
         tool: 'cancel_stream',
         args: { streamId: 'watch-old' },
       });
+      await vi.waitFor(() => expect(oldWatchCancellations).toBe(2));
 
       newScope.abort();
       newHandler?.({ type: 'iteration' });

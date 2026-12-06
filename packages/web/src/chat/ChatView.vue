@@ -73,6 +73,7 @@ onMounted(() => void store.load().catch(() => {}));
 const drawerOpen = ref(false);
 const inChat = computed(() => route.path === '/chat' || route.path.startsWith('/chat/'));
 let deferredCreated: string | null = null;
+let selection: Promise<unknown> | null = null;
 const drawer = ref<HTMLElement | null>(null);
 const drawerToggle = ref<HTMLButtonElement | null>(null);
 const threadHeading = ref<HTMLElement | null>(null);
@@ -148,7 +149,11 @@ watch(
 
 function onSelect(id: string | null): void {
   void closeDrawer(true);
-  void router.push(id ? `/chat/${id}` : '/chat');
+  const requested = router.push(id ? `/chat/${id}` : '/chat');
+  selection = requested;
+  void requested.finally(() => {
+    if (selection === requested) selection = null;
+  });
 }
 
 // Ref values nested in a template expression do not auto-unwrap (only top-level
@@ -351,11 +356,16 @@ const conversationRecipient = computed<string | null>(() => {
 function onCreated(conversationId: string): void {
   const followUp = drafts.value.get(null);
   if (followUp) {
-    setDraft(conversationId, followUp);
+    setDraft(
+      conversationId,
+      [followUp, drafts.value.get(conversationId)].filter(Boolean).join('\n\n'),
+    );
     setDraft(null, '');
   }
-  if (isDraft.value && inChat.value) void router.replace(`/chat/${conversationId}`);
-  else if (isDraft.value) deferredCreated = conversationId;
+  if (isDraft.value && !selection) {
+    if (inChat.value) void router.replace(`/chat/${conversationId}`);
+    else deferredCreated = conversationId;
+  }
   void store.load().catch(() => {});
 }
 

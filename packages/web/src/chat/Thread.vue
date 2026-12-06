@@ -48,7 +48,7 @@ interface ConversationResponse {
 }
 
 const messages = ref<MessageWithAlternates[]>([]);
-let latestLoad: Promise<boolean> | null = null;
+const latestLoad = shallowRef<Promise<boolean> | null>(null);
 const error = ref<string | null>(null);
 const streamError = ref<string | null>(null);
 const streamTimedOut = ref<number | null>(null);
@@ -101,30 +101,10 @@ const savedRows = computed(() =>
 const rows = computed(() => {
   const run = visibleRun.value;
   if (!run) return savedRows.value;
-  const turn = currentTurn.value;
-  // History can already include a reply before the terminal chunk supplies its stored ID.
-  // Leave the preview in its existing row until reconciliation can use that ID.
-  const saved = savedRows.value.filter(({ message }) => {
-    if (
-      !turn ||
-      turn.savedId ||
-      run.priorMessageIds.has(message.id) ||
-      savedRowKeys.has(message.id)
-    ) {
-      return true;
-    }
-    if (run.replyId) return message.id !== run.replyId;
-    const preview = turn.message.content;
-    return !(
-      preview &&
-      message.senderId === turn.message.senderId &&
-      message.recipientId === turn.message.recipientId &&
-      message.role === 'assistant' &&
-      message.content.startsWith(preview)
-    );
-  });
+  const reservedId = earlyReplyId(run, currentTurn.value);
+  const saved = savedRows.value.filter(({ message }) => message.id !== reservedId);
   const draft = run.outbound.conversationId === '';
-  if (draft) {
+  if (draft && !messages.value.some((message) => isDraftOutbound(message, run))) {
     saved.push({
       key: run.outbound.id,
       message: run.outbound,
@@ -149,17 +129,44 @@ const rows = computed(() => {
   return saved;
 });
 
+function earlyReplyId(run: LiveRun, turn: LiveTurn | undefined): string | undefined {
+  if (!turn || turn.savedId) return;
+  if (run.replyId) return run.replyId;
+  const preview = turn.message.content;
+  const reasoning = turn.message.reasoning ?? '';
+  if (!preview && !reasoning) return;
+  // History may include the reply before its text has streamed. Keep the preview
+  // until the terminal packet supplies the exact ID for the keyed handoff.
+  return [...messages.value]
+    .reverse()
+    .find(
+      (message) =>
+        !run.priorMessageIds.has(message.id) &&
+        !savedRowKeys.has(message.id) &&
+        message.senderId === turn.message.senderId &&
+        message.recipientId === turn.message.recipientId &&
+        message.role === 'assistant' &&
+        (preview
+          ? message.content.startsWith(preview)
+          : !message.reasoning || message.reasoning.startsWith(reasoning)),
+    )?.id;
+}
+
+function isDraftOutbound(message: MessageData, run: LiveRun): boolean {
+  return (
+    message.role === 'user' &&
+    message.senderId === run.outbound.senderId &&
+    message.recipientId === run.outbound.recipientId &&
+    message.content === run.outbound.content
+  );
+}
+
 function reconcileLiveRows(saved: MessageWithAlternates[], conversationId: string): void {
   const run = liveRun.value;
   if (!run || run.conversationId !== conversationId) return;
 
   if (run.outbound.conversationId === '' && run.finished) {
-    const outbound = saved.find(
-      (message) =>
-        message.role === 'user' &&
-        message.senderId === run.outbound.senderId &&
-        message.recipientId === run.outbound.recipientId,
-    );
+    const outbound = saved.find((message) => isDraftOutbound(message, run));
     if (outbound) savedRowKeys.set(outbound.id, run.outbound.id);
   }
   for (const turn of run.turns) {
@@ -186,8 +193,9 @@ function load(): Promise<boolean> {
   const conversationId = props.conversationId;
   if (!conversationId) return Promise.resolve(false);
   error.value = null;
-  latestLoad = fetchHistory(conversationId, ++loadSeq);
-  return latestLoad;
+  const request = fetchHistory(conversationId, ++loadSeq);
+  latestLoad.value = request;
+  return request;
 }
 
 async function fetchHistory(conversationId: string, seq: number): Promise<boolean> {
@@ -205,15 +213,26 @@ async function fetchHistory(conversationId: string, seq: number): Promise<boolea
   }
 }
 
-async function refresh(): Promise<boolean> {
+function refresh(): Promise<boolean> {
   const conversationId = props.conversationId;
-  let request = load();
-  while (!(await request)) {
-    if (conversationId !== props.conversationId || !latestLoad || latestLoad === request)
-      return false;
-    request = latestLoad;
-  }
-  return conversationId === props.conversationId;
+  if (!conversationId) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const stop = watch(latestLoad, waitForHistory, { flush: 'sync' });
+    function finish(success: boolean): void {
+      stop();
+      resolve(success);
+    }
+    function waitForHistory(request: Promise<boolean> | null): void {
+      if (!request || conversationId !== props.conversationId) {
+        finish(false);
+        return;
+      }
+      void request.then((success) => {
+        if (latestLoad.value === request) finish(success);
+      });
+    }
+    void load();
+  });
 }
 
 // Attach each pending approval to exactly one message: the first tool call in
@@ -489,9 +508,10 @@ function finishRun(reason?: string): void {
     }
   } else {
     if (conversationId) {
-      if (inView) {
+      if (inView || props.conversationId === conversationId) {
         loadingSavedReply.value = true;
         run.conversationId = conversationId;
+        if (props.conversationId === conversationId) void load();
       } else {
         liveRun.value = null;
       }
@@ -533,6 +553,8 @@ watch(connectionId, (id, previous) => {
   if (id) void load();
 });
 onUnmounted(() => {
+  loadSeq++;
+  latestLoad.value = null;
   startingSend.value?.abort();
   if (stream.active.value) stream.detach();
 });
@@ -632,7 +654,7 @@ watch(
   () => props.conversationId,
   (conversationId) => {
     loadSeq++;
-    latestLoad = null;
+    latestLoad.value = null;
     lastHighlight = undefined;
     savedRowKeys.clear();
     messages.value = [];

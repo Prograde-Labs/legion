@@ -888,53 +888,64 @@ describe('Thread', () => {
     ).toHaveLength(1);
   });
 
-  it('keeps one text reply when history arrives before its terminal chunk', async () => {
-    let persisted = false;
-    const reply = {
-      id: 'stored-reply',
-      role: 'assistant',
-      senderId: 'agent-a',
-      recipientId: 'user-1',
-      content: 'A single reply',
-    };
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (_url: string, options?: RequestInit) => {
-        const tool = JSON.parse(String(options?.body)).tool;
-        return new Response(
-          JSON.stringify(
-            tool === 'communicate'
-              ? { streamId: 's1' }
-              : {
-                  result: {
-                    status: 'success',
-                    data: { id: 'c1', messages: persisted ? [...CHAIN, reply] : CHAIN },
+  it.each([
+    { type: 'text_delta', delta: 'A single' },
+    { type: 'reasoning_delta', delta: 'Work in progress' },
+  ])(
+    'keeps one reply when history arrives after $type and before the terminal chunk',
+    async (chunk) => {
+      let persisted = false;
+      const reply = {
+        id: 'stored-reply',
+        role: 'assistant',
+        senderId: 'agent-a',
+        recipientId: 'user-1',
+        content: 'A single reply',
+        reasoning: 'Work in progress with more detail',
+      };
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: string, options?: RequestInit) => {
+          const tool = JSON.parse(String(options?.body)).tool;
+          return new Response(
+            JSON.stringify(
+              tool === 'communicate'
+                ? { streamId: 's1' }
+                : {
+                    result: {
+                      status: 'success',
+                      data: { id: 'c1', messages: persisted ? [...CHAIN, reply] : CHAIN },
+                    },
                   },
-                },
-          ),
-        );
-      }),
-    );
-    const wrapper = mount(Thread, { props: { conversationId: 'c1' } });
-    await flushPromises();
-    await wrapper.vm.send('agent-a', 'hello');
-    mocks.streamChunkHandler?.({ type: 'text_delta', delta: 'A single' });
-    persisted = true;
-    await wrapper.vm.refresh();
-    await flushPromises();
-    const preview = wrapper.get('[data-test="streaming-part"]').element;
-    expect(wrapper.find('[data-message-id="stored-reply"]').exists()).toBe(false);
-    mocks.streamChunkHandler?.({ type: 'text_delta', delta: ' reply' });
-    mocks.streamChunkHandler?.({
-      type: 'stream:done',
-      result: {
-        status: 'success',
-        data: { conversationId: 'c1', storedMessageId: 'stored-reply' },
-      },
-    });
-    await flushPromises();
-    expect(wrapper.get('[data-message-id="stored-reply"]').element).toBe(preview);
-  });
+            ),
+          );
+        }),
+      );
+      const wrapper = mount(Thread, { props: { conversationId: 'c1' } });
+      await flushPromises();
+      await wrapper.vm.send('agent-a', 'hello');
+      mocks.streamChunkHandler?.(chunk);
+      persisted = true;
+      await wrapper.vm.refresh();
+      await flushPromises();
+      const preview = wrapper.get('[data-test="streaming-part"]').element;
+      expect(wrapper.find('[data-message-id="stored-reply"]').exists()).toBe(false);
+      mocks.streamChunkHandler?.({
+        type: 'message_snapshot',
+        content: reply.content,
+        reasoning: reply.reasoning,
+      });
+      mocks.streamChunkHandler?.({
+        type: 'stream:done',
+        result: {
+          status: 'success',
+          data: { conversationId: 'c1', storedMessageId: 'stored-reply' },
+        },
+      });
+      await flushPromises();
+      expect(wrapper.get('[data-message-id="stored-reply"]').element).toBe(preview);
+    },
+  );
 
   it('waits for the newer history response when an event supersedes a recovery refresh', async () => {
     const wrapper = mount(Thread, { props: { conversationId: 'c1' } });
@@ -953,9 +964,9 @@ describe('Thread', () => {
           result: { status: 'success', data: { id: 'c1', messages: CHAIN } },
         }),
       );
-    requests[0](history());
     requests[1](history());
     await expect(checking).resolves.toBe(true);
+    requests[0](history());
   });
 
   it('keeps draft messages in place when the conversation is created', async () => {

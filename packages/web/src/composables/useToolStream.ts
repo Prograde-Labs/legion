@@ -25,6 +25,12 @@ export interface UseToolStreamReturn<TChunk extends StreamChunk> {
   result: Ref<unknown>;
 }
 
+class CancelHttpError extends Error {
+  constructor(readonly status: number) {
+    super(`Cancel failed: ${status}`);
+  }
+}
+
 /**
  * Vue composable for streaming a tool call over WebSocket.
  *
@@ -61,9 +67,19 @@ export function useToolStream<TChunk extends StreamChunk = StreamChunk>(
   let cancelRequest: Promise<void> | null = null;
   let removeAbortListener: (() => void) | null = null;
 
-  function release(streamId: string): void {
+  async function release(streamId: string, connectionId: string): Promise<void> {
+    if (ws.getConnectionId() !== connectionId) return;
     ws.ignoreStream(streamId);
-    void requestCancel(streamId).catch(() => undefined);
+    for (let attempt = 0; attempt < 3 && ws.getConnectionId() === connectionId; attempt++) {
+      try {
+        // A tool-level denial is final. Retry only transport or temporary HTTP failures.
+        await requestCancel(streamId, AbortSignal.timeout(3_000));
+        return;
+      } catch (error) {
+        if (error instanceof CancelHttpError && error.status < 500 && error.status !== 429) return;
+        if (attempt < 2) await new Promise<void>((done) => setTimeout(done, 125 * (attempt + 1)));
+      }
+    }
   }
 
   async function start(signal?: AbortSignal): Promise<void> {
@@ -132,7 +148,7 @@ export function useToolStream<TChunk extends StreamChunk = StreamChunk>(
 
     const body = (await res.json()) as { streamId: string; conversationId: string };
     if (options.releaseOnAbort && signal?.aborted) {
-      release(body.streamId);
+      void release(body.streamId, cid);
       return;
     }
     signal?.throwIfAborted();
@@ -147,7 +163,7 @@ export function useToolStream<TChunk extends StreamChunk = StreamChunk>(
     active.value = true;
     if (options.releaseOnAbort && signal) {
       const abort = (): void => {
-        release(body.streamId);
+        void release(body.streamId, cid);
         cleanup(streamGeneration);
       };
       signal.addEventListener('abort', abort, { once: true });
@@ -193,6 +209,7 @@ export function useToolStream<TChunk extends StreamChunk = StreamChunk>(
 
   async function requestCancel(
     sid: string,
+    signal?: AbortSignal,
   ): Promise<{ status?: string; error?: string } | undefined> {
     const token = getToken();
     if (!token) throw new Error('Cancel failed: Not authenticated');
@@ -203,8 +220,9 @@ export function useToolStream<TChunk extends StreamChunk = StreamChunk>(
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({ tool: 'cancel_stream', args: { streamId: sid } }),
+      ...(signal ? { signal } : {}),
     });
-    if (!response.ok) throw new Error(`Cancel failed: ${response.status}`);
+    if (!response.ok) throw new CancelHttpError(response.status);
     const payload = (await response.json()) as {
       result?: { status?: string; error?: string };
     };

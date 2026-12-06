@@ -248,9 +248,17 @@ describe('ChatView draft flow', () => {
     wrapper.unmount();
   });
 
-  it.each(['success', 'error'] as const)(
-    'moves the first send and follow-up into the created thread after switching away (%s)',
-    async (status) => {
+  it.each([
+    { status: 'success', target: 'other-thread', destinationDraft: '' },
+    { status: 'error', target: 'other-thread', destinationDraft: '' },
+    {
+      status: 'success',
+      target: 'new-conv',
+      destinationDraft: 'Another draft in the created thread',
+    },
+  ])(
+    'moves the follow-up when the first send ends with $status while viewing $target',
+    async ({ status, target, destinationDraft }) => {
       vi.stubGlobal('fetch', stubExecute('new-conv'));
       const router = makeRouter();
       await router.push('/chat');
@@ -265,16 +273,19 @@ describe('ChatView draft flow', () => {
       await input.trigger('keydown', { key: 'Enter' });
       await flushPromises();
       await input.setValue('Follow-up to new thread');
-      await router.push('/chat/other-thread');
+      await router.push(`/chat/${target}`);
+      if (destinationDraft) await input.setValue(destinationDraft);
       mocks.streamChunkHandler?.({
         type: 'stream:done',
         result: { status, error: 'deadline exceeded', data: { conversationId: 'new-conv' } },
       });
       await flushPromises();
-      expect(router.currentRoute.value.path).toBe('/chat/other-thread');
+      expect(router.currentRoute.value.path).toBe(`/chat/${target}`);
       expect(wrapper.find('[data-test="send-recovery"]').exists()).toBe(false);
       await router.push('/chat/new-conv');
-      expect(input.element.value).toBe('Follow-up to new thread');
+      expect(input.element.value).toBe(
+        ['Follow-up to new thread', destinationDraft].filter(Boolean).join('\n\n'),
+      );
       expect(wrapper.find('[data-test="send-recovery"]').exists()).toBe(status === 'error');
       await router.push('/chat');
       expect(input.element.value).toBe('');
