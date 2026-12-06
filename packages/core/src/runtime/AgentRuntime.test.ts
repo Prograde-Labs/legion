@@ -411,21 +411,24 @@ describe('AgentRuntime', () => {
     expect(toolTurn.toolResults![0].result.data).toBe('hello world');
   });
 
-  it.each(['  plain text for the model\n', ''])('sends ToolResult.content verbatim: %j', async (text) => {
-    const { context, inbound, router, providerRequests } = await makeSetup([
-      {
-        content: null,
-        toolCalls: [{ id: 'tc-1', name: 'echo_content', arguments: { text } }],
-        stopReason: 'tool_calls',
-      },
-      { content: 'done', toolCalls: [], stopReason: 'stop' },
-    ]);
-    const runtime = new AgentRuntime('agent-1', router);
-    await runtime.handle(inbound, context);
+  it.each(['  plain text for the model\n', ''])(
+    'sends ToolResult.content verbatim: %j',
+    async (text) => {
+      const { context, inbound, router, providerRequests } = await makeSetup([
+        {
+          content: null,
+          toolCalls: [{ id: 'tc-1', name: 'echo_content', arguments: { text } }],
+          stopReason: 'tool_calls',
+        },
+        { content: 'done', toolCalls: [], stopReason: 'stop' },
+      ]);
+      const runtime = new AgentRuntime('agent-1', router);
+      await runtime.handle(inbound, context);
 
-    const toolMessage = providerRequests[1].find((m) => m.role === 'tool');
-    expect(toolMessage?.content).toBe(text);
-  });
+      const toolMessage = providerRequests[1].find((m) => m.role === 'tool');
+      expect(toolMessage?.content).toBe(text);
+    },
+  );
 
   it('falls back to JSON.stringify when ToolResult.content is absent', async () => {
     const { context, inbound, router, providerRequests } = await makeSetup([
