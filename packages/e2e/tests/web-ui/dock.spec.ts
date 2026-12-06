@@ -6,6 +6,7 @@ function data<T>(response: { result: { status: string; data?: T; error?: string 
 }
 
 test.describe('Tool dock', () => {
+  test.use({ hasTouch: true });
   let token: string;
 
   test.beforeAll(async ({ api, connInfo }) => {
@@ -49,7 +50,10 @@ test.describe('Tool dock', () => {
     );
 
     await page.goto(`/#/chat/${sent.conversationId}`);
+    const summary = page.locator('[data-test="tool-group"] > summary');
     const chip = page.locator('[data-test="tool-chip"]').first();
+    await expect(summary).toHaveText('1 tool call');
+    await summary.click();
     await expect(chip).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('[data-test="dock-root"]')).toBeHidden();
 
@@ -80,6 +84,10 @@ test.describe('Tool dock', () => {
     await page.keyboard.press('Escape');
     await expect(dock).toBeHidden();
     await expect(chip).toBeFocused();
+    await summary.tap();
+    await expect(chip).toBeHidden();
+    await summary.tap();
+    await expect(chip).toBeVisible();
     await chip.click();
     await dialog.locator('[data-test="dock-tab-close"]').first().click();
     await expect(dialog).toBeHidden();
@@ -140,6 +148,7 @@ test.describe('Tool dock', () => {
       });
     });
     await page.goto(`/#/chat/${parent}`);
+    await page.locator('[data-test="tool-group"] > summary').click();
     await page.locator('[data-test="tool-chip"]').click();
     const subChat = page
       .getByRole('complementary', { name: 'Chat details' })

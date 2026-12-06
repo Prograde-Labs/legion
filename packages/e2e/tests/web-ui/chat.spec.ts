@@ -70,7 +70,7 @@ test.describe('Chat UI', () => {
     });
   });
 
-  test('keeps reasoning open as a live reply becomes conversation history', async ({
+  test('keeps reasoning and tool activity open as a live reply becomes history', async ({
     authPage,
     api,
   }, info) => {
@@ -101,6 +101,9 @@ test.describe('Chat UI', () => {
     await page.keyboard.press('Enter');
 
     const reasoning = page.locator('details[data-reasoning]', { hasText: 'final reasoning' });
+    const toolGroup = page.locator('[data-test="tool-group"]');
+    const toolSummary = toolGroup.locator(':scope > summary');
+    const chip = toolGroup.locator('[data-test="tool-chip"]');
     try {
       await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled();
       await page.screenshot({ path: info.outputPath('desktop-streaming.png') });
@@ -112,6 +115,12 @@ test.describe('Chat UI', () => {
       });
       await expect(liveReply.getByText('final reasoning answer', { exact: true })).toBeVisible();
       await expect(page.getByText('temporary preface', { exact: true })).toBeVisible();
+      await expect(toolSummary).toContainText('1 tool call');
+      await expect(chip).toBeHidden();
+      await toolSummary.press('Enter');
+      await expect(toolGroup).toHaveJSProperty('open', true);
+      await expect(chip).toBeVisible();
+      await expect(chip).toBeDisabled();
       const composer = page.locator('[data-test="composer-input"]');
       await composer.fill('follow-up');
       await composer.press('Enter');
@@ -123,8 +132,19 @@ test.describe('Chat UI', () => {
     await expect(page.locator('[data-test="streaming-part"]')).toHaveCount(0);
     await expect(reasoning).toHaveJSProperty('open', true);
     await expect(page.getByText('final reasoning answer', { exact: true })).toHaveCount(1);
-    await expect(page.getByRole('button', { name: 'list_participants' })).toBeEnabled();
+    await expect(toolGroup).toHaveJSProperty('open', true);
+    await expect(toolSummary).toHaveText('1 tool call');
+    await expect(chip).toBeVisible();
+    await expect(chip).toBeEnabled();
     await expect(page.locator('[data-test="composer-send"]')).toBeEnabled();
+
+    await page.reload();
+    await expect(toolSummary).toHaveText('1 tool call');
+    await expect(chip).toBeHidden();
+    await toolSummary.press('Space');
+    await expect(chip).toBeVisible();
+    await toolSummary.press('Space');
+    await expect(chip).toBeHidden();
   });
 
   test('keeps a desktop reader in place through a second reply', async ({
