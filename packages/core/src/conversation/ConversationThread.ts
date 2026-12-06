@@ -75,7 +75,18 @@ export class ConversationThread {
           ) {
             throw new ConflictError('Conversation branch changed during regeneration');
           }
-          return appendMessage(branch, input);
+          const next = appendMessage(branch, input);
+          // Keep one active child at the fork, as editing and branch switching do.
+          for (const sibling of Object.values(current.messages)) {
+            if (sibling.parentId === this.branch.head && sibling.status === 'active') {
+              next.messages[sibling.id] = {
+                ...sibling,
+                status: 'superseded',
+                supersededBy: next.activeBranchHead,
+              };
+            }
+          }
+          return next;
         },
         { signal },
       );

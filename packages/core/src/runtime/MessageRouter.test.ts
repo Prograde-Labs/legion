@@ -4469,7 +4469,13 @@ describe('MessageRouter: generate()', () => {
       parentId: before.messages[original].parentId,
       content: 'original: original',
     });
-    expect(after.messages).toMatchObject(before.messages);
+    const { [original]: originalReply, ...otherMessages } = before.messages;
+    expect(after.messages).toMatchObject(otherMessages);
+    expect(after.messages[original]).toEqual({
+      ...originalReply,
+      status: 'superseded',
+      supersededBy: after.activeBranchHead,
+    });
     expect(Object.keys(after.messages)).toHaveLength(Object.keys(before.messages).length + 1);
   });
 
