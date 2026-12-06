@@ -233,6 +233,11 @@ describe('Thread', () => {
     const chip = group.get('[data-test="tool-chip"]');
     expect(chip.text()).toContain('mcp__filesystem__read_file');
     expect(group.get('[data-test="tool-call"] details').text()).toContain('file-a');
+    await group.get('summary').trigger('click');
+    // Find in Page can reveal the native disclosure without clicking its summary.
+    group.element.open = true;
+    await group.get('summary').trigger('click');
+    expect(group.element.open).toBe(false);
   });
 
   it('groups adjacent saved tools across iterations without crossing visible text', async () => {
@@ -297,10 +302,12 @@ describe('Thread', () => {
     expect(groups[0].element.open).toBe(false);
     expect(groups[0].get('summary').text()).toContain('2 tool calls');
     expect(wrapper.get('[data-test="fork-pager"]').element.closest('details')).toBeNull();
-    const actions = wrapper.get('[aria-label="Message actions for tool turn 2: second_tool"]');
+    const actions = wrapper.get('[aria-label="Message actions: Tool turn 2: second_tool"]');
     expect(actions.element.closest('details')).toBeNull();
     await actions.trigger('click');
-    expect(wrapper.get('[data-test="action-rerun"]').text()).toBe('Re-run');
+    const rerun = wrapper.get('[data-test="action-rerun"]');
+    expect(rerun.text()).toBe('Re-run');
+    expect(rerun.element.parentElement?.textContent).toContain('Tool turn 2: second_tool');
   });
 
   it('preserves open tool details when an approval splits or rejoins a group', async () => {

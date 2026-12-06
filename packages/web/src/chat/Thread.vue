@@ -322,10 +322,13 @@ function isToolGroupOpen(group: ToolGroup): boolean {
   return group.batches.some(({ row }) => openToolRows.value.has(row.key));
 }
 
-function toggleToolGroup(group: ToolGroup): void {
-  const open = !isToolGroupOpen(group);
+function toggleToolGroup(group: ToolGroup, event: MouseEvent): void {
+  // The browser can reveal a closed disclosure during Find in Page.
+  const summary = event.currentTarget as HTMLElement;
+  const details = summary.parentElement as HTMLDetailsElement;
+  details.open = !details.open;
   for (const { row } of group.batches) {
-    if (open) openToolRows.value.add(row.key);
+    if (details.open) openToolRows.value.add(row.key);
     else openToolRows.value.delete(row.key);
   }
 }
@@ -961,7 +964,7 @@ watch(
             >
               <summary
                 class="cursor-pointer rounded-lg px-3 py-2 text-muted hover:text-ink focus-visible:outline-accent"
-                @click.prevent="toggleToolGroup(entry)"
+                @click.prevent="toggleToolGroup(entry, $event)"
               >
                 {{ entry.count }} {{ entry.count === 1 ? 'tool call' : 'tool calls' }}
                 <span v-if="entry.running"> · {{ entry.running }} running</span>
@@ -995,7 +998,7 @@ watch(
                   v-if="toolOnly && !row.live"
                   :conversation-id="conversationId"
                   :message="row.message"
-                  :label="`Message actions for tool turn ${index + 1}: ${pairs.map(({ call }) => call.name).join(', ')}`"
+                  :context-label="`Tool turn ${index + 1}: ${pairs.map(({ call }) => call.name).join(', ')}`"
                   @mutated="load"
                 />
               </template>

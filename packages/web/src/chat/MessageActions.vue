@@ -7,7 +7,7 @@ import { friendlyToolError } from '../composables/friendlyToolError.js';
 
 const props = defineProps<{
   conversationId: string;
-  label?: string;
+  contextLabel?: string;
   message: {
     id: string;
     content?: string;
@@ -134,8 +134,8 @@ function prune(): void {
       type="button"
       data-test="actions-toggle"
       class="rounded px-1 text-xs text-faint hover:bg-surface hover:text-accent"
-      :aria-label="label ?? 'Message actions'"
-      :title="label"
+      :aria-label="contextLabel ? `Message actions: ${contextLabel}` : 'Message actions'"
+      :title="contextLabel"
       :aria-expanded="open"
       @click="toggleMenu"
     >
@@ -145,6 +145,12 @@ function prune(): void {
       v-if="open"
       class="absolute left-0 top-6 z-10 w-44 rounded-md border border-line bg-surface-raised py-1 text-xs"
     >
+      <p
+        v-if="contextLabel"
+        class="border-b border-line px-2 py-1 text-muted [overflow-wrap:anywhere]"
+      >
+        {{ contextLabel }}
+      </p>
       <button
         v-if="!editing && toolAccess.can('edit_message') === 'auto'"
         type="button"
