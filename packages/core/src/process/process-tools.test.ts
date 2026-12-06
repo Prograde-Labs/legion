@@ -209,11 +209,11 @@ describe('process tools', () => {
       expect(pm.writeInput).not.toHaveBeenCalled();
     });
 
-    it('rejects mixed input and resize requests', async () => {
+    it.each([{ data: 'x' }, { eof: 'true' }])('rejects invalid resize requests (%j)', async (extra) => {
       const ctx = makeCtx();
       const pm = (ctx as any).processManager;
       const result = await getTool('write_process_input').execute(
-        { id: 'proc-test', data: 'x', resize: { cols: 120, rows: 40 } },
+        { id: 'proc-test', ...extra, resize: { cols: 120, rows: 40 } },
         ctx,
       );
       expect(result.status).toBe('error');
