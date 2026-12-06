@@ -1,5 +1,5 @@
 ---
-status: approved
+status: done
 base: 50c820a
 rigor:
   tests: tdd
@@ -31,15 +31,15 @@ Re-run appears to append to the existing assistant reply, and the working edit-a
 
 ## Tasks
 
-- [~] 1. Add an optional selected-reply target to `generate`. Validate the target, use its branch context and persist the replacement as a sibling. Keep untargeted generation compatible; cover failure and intervening branch changes so generation does not append to an unrelated head.
-  files: `packages/core/src/tools/management-tools.ts`, `packages/core/src/tools/management-tools.test.ts`, `packages/core/src/tools/Tool.ts`, `packages/core/src/runtime/MessageRouter.ts`, `packages/core/src/runtime/MessageRouter.test.ts`, `packages/core/src/conversation/ConversationThread.ts`, `packages/core/src/middleware/MiddlewareRunner.ts`, `packages/core/src/auth/PendingApprovalRegistry.ts`, `packages/types/src/middleware.ts`, `packages/types/type-tests/middleware.type-test.ts`
-  commits: [34932e8, 550875d]
-- [~] 2. Send the selected reply ID from Chat Re-run and verify that the branch pager can switch between the original and the new reply after a reload.
-  files: `packages/web/src/chat/MessageActions.vue`, `packages/web/src/chat/MessageActions.test.ts`, `packages/e2e/tests/web-ui/forks.spec.ts`
-  commits: [2630b9f]
-- [~] 3. Polish the inline branch editor's layout, keyboard focus, and submission feedback while preserving the existing edit tool behavior.
-  files: `packages/web/src/chat/MessageActions.vue`, `packages/web/src/chat/MessageActions.test.ts`, `packages/web/src/chat/Thread.vue`, `packages/web/src/chat/ForkControls.vue`, `packages/e2e/tests/web-ui/forks.spec.ts`
-  commits: [6dfa1c2]
+- [x] 1. Add an optional selected-reply target to `generate`. Validate the target, use its branch context and persist the replacement as a sibling. Keep untargeted generation compatible; cover failure and intervening branch changes so generation does not append to an unrelated head.
+      files: `packages/core/src/tools/management-tools.ts`, `packages/core/src/tools/management-tools.test.ts`, `packages/core/src/tools/Tool.ts`, `packages/core/src/runtime/MessageRouter.ts`, `packages/core/src/runtime/MessageRouter.test.ts`, `packages/core/src/conversation/ConversationThread.ts`, `packages/core/src/middleware/MiddlewareRunner.ts`, `packages/core/src/auth/PendingApprovalRegistry.ts`, `packages/types/src/middleware.ts`, `packages/types/type-tests/middleware.type-test.ts`
+      commits: [34932e8, 550875d, b4b296e, 7003237, 8c4e60b, 4028f76, 0ca9adc]
+- [x] 2. Send the selected reply ID from Chat Re-run and verify that the branch pager can switch between the original and the new reply after a reload.
+      files: `packages/web/src/chat/MessageActions.vue`, `packages/web/src/chat/MessageActions.test.ts`, `packages/e2e/tests/web-ui/forks.spec.ts`
+      commits: [2630b9f, 7003237]
+- [x] 3. Polish the inline branch editor's layout, keyboard focus, and submission feedback while preserving the existing edit tool behavior.
+      files: `packages/web/src/chat/MessageActions.vue`, `packages/web/src/chat/MessageActions.test.ts`, `packages/web/src/chat/Thread.vue`, `packages/web/src/chat/ForkControls.vue`, `packages/e2e/tests/web-ui/forks.spec.ts`
+      commits: [6dfa1c2, b4b296e, 9866d7c, 8c4e60b, 4028f76]
 
 ## Log
 
@@ -51,3 +51,4 @@ Re-run appears to append to the existing assistant reply, and the working edit-a
 - Re-review found that a branch can switch between a decision and its resume, and two decisions can overlap on the same tool turn. Approval resumption now follows the saved call's branch even if another branch is open, preserves the reader's selection, and serializes resumption for the requester. Runtime waits for every decision in the turn before running its approved calls. Middleware can resume after the approval recipient replies to the notice. Fork controls throughout the transcript stay hidden during editing.
 - Connector compatibility: normal `communicate` and `approval_response` calls keep their existing behavior and response shapes. Only model-tool approvals created during a targeted run opt in to the branch-scoped resume path. Both external connectors are verified in scratch copies linked to this branch's built Legion packages; their repositories are untouched.
 - Final checks also exercised both connectors' call shapes through a running Legion with a local test provider: each streamed turn paused for approval, executed the approved tool once, and delivered the resumed reply once. No live Teams or Telegram credentials were used.
+- Spec and code re-review passed. Verified typecheck, builds, formatting for changed files, 1,664 root tests, 460 web tests, and 11 focused Chromium tests. Teams passed 521 tests (one opt-in live test skipped); Telegram passed 92 tests. Both connector builds and typechecks passed.
