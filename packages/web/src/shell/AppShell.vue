@@ -116,7 +116,7 @@ function onLogout(): void {
 }
 </script>
 <template>
-  <div class="flex h-screen flex-col bg-bg text-ink">
+  <div class="flex h-screen flex-col bg-bg text-ink supports-[height:100dvh]:h-dvh">
     <!-- Login screen renders bare (review fix): no nav chrome, no account slideover trigger. -->
     <nav v-if="isAuthenticated" class="flex items-center gap-1 border-b border-line px-3 py-2">
       <RouterLink to="/chat" class="px-3 py-1.5 rounded-md text-sm hover:bg-surface">

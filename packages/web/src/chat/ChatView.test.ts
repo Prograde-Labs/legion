@@ -156,6 +156,32 @@ describe('ChatView draft flow', () => {
     expect(wrapper.find('[data-test="composer"]').exists()).toBe(true);
   });
 
+  it('keeps chat within the space above the on-screen keyboard', async () => {
+    vi.stubGlobal('fetch', stubExecute('conv-1'));
+    const viewport = Object.assign(new EventTarget(), {
+      height: window.innerHeight,
+      offsetTop: 0,
+      scale: 1,
+    });
+    vi.stubGlobal('visualViewport', viewport);
+    const router = makeRouter();
+    await router.push('/chat');
+    const wrapper = mount(ChatView, { global: { plugins: [router] } });
+    const frame = wrapper.element as HTMLElement;
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 48, 390, 800));
+
+    viewport.height = 360;
+    viewport.dispatchEvent(new Event('resize'));
+    await flushPromises();
+    expect(frame.style.maxHeight).toBe('312px');
+
+    viewport.height = window.innerHeight;
+    viewport.dispatchEvent(new Event('resize'));
+    await flushPromises();
+    expect(frame.style.maxHeight).toBe('');
+    wrapper.unmount();
+  });
+
   it('routes to /chat/:id after the first send', async () => {
     const fetchMock = stubExecute('new-conv');
     vi.stubGlobal('fetch', fetchMock);

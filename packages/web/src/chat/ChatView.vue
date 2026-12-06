@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import ConversationList from './ConversationList.vue';
 import Thread from './Thread.vue';
@@ -16,6 +16,29 @@ import { useAuth } from '../composables/useAuth.js';
 const route = useRoute();
 const router = useRouter();
 const store = useConversations();
+const frame = ref<HTMLElement | null>(null);
+const maxHeight = ref<string>();
+const viewport = window.visualViewport;
+
+function fitVisualViewport(): void {
+  // The keyboard can shrink only the visual viewport; dvh then stays unchanged.
+  if (!viewport || !frame.value || viewport.scale !== 1 || viewport.height >= window.innerHeight) {
+    maxHeight.value = undefined;
+    return;
+  }
+  const available = viewport.height + viewport.offsetTop - frame.value.getBoundingClientRect().top;
+  maxHeight.value = `${Math.max(0, Math.floor(available))}px`;
+}
+
+onMounted(() => {
+  fitVisualViewport();
+  viewport?.addEventListener('resize', fitVisualViewport);
+  viewport?.addEventListener('scroll', fitVisualViewport);
+});
+onUnmounted(() => {
+  viewport?.removeEventListener('resize', fitVisualViewport);
+  viewport?.removeEventListener('scroll', fitVisualViewport);
+});
 
 // Badge initial load on the home surface (WS subscription alone does not fetch).
 onMounted(
@@ -168,7 +191,7 @@ function onDockJump(messageId: string): void {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0">
+  <div ref="frame" class="flex h-full min-h-0" :style="{ maxHeight }">
     <!-- Mobile backdrop -->
     <div
       v-if="drawerOpen"
@@ -184,7 +207,7 @@ function onDockJump(messageId: string): void {
       <ConversationList @select="onSelect" />
     </aside>
     <!-- Main thread column -->
-    <div class="flex min-w-0 flex-1 flex-col">
+    <div class="flex min-h-0 min-w-0 flex-1 flex-col">
       <header class="flex items-center gap-2 border-b border-line px-3 py-2 md:hidden">
         <button
           type="button"
@@ -200,7 +223,7 @@ function onDockJump(messageId: string): void {
       <Thread ref="threadRef" :conversation-id="activeId" @open="onChipOpen" @created="onCreated" />
       <div
         v-if="isDraft && !streaming && !threadRef?.hasDraftMessage"
-        class="flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center"
+        class="flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-4 overflow-y-auto px-6 py-3 text-center"
       >
         <p class="text-sm text-muted">Start a new conversation — pick a recipient.</p>
         <div class="w-64" data-test="recipient-picker">
