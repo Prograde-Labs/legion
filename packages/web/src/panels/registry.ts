@@ -1,6 +1,6 @@
 import { ref, watch } from 'vue';
 import type { Component, Ref } from 'vue';
-import type { ToolCallResult } from '@legion-collective/types';
+import type { MessageData, ToolResult } from '@legion-collective/types';
 import ToolDetailPanel from './ToolDetailPanel.vue';
 import CommunicatePanel from './CommunicatePanel.vue';
 
@@ -35,6 +35,12 @@ export function registerPanel(toolName: string, entry: PanelEntry): void {
 
 export function lookupPanel(toolName: string): PanelEntry {
   return panels.get(toolName) ?? fallbackPanel;
+}
+
+export function toolCallTabId(payload: Record<string, unknown>): string | undefined {
+  const { callId, messageId } = payload;
+  if (typeof callId !== 'string' || typeof messageId !== 'string') return;
+  return `call:${JSON.stringify([messageId, callId])}`;
 }
 
 registerPanel('communicate', {
@@ -106,9 +112,10 @@ export function useDock() {
     const id =
       tab.id ??
       `${tab.kind}:${String(tab.payload['tool'] ?? tab.payload['conversationId'] ?? 'tab')}`;
-    const existing = tabs.value.find((t) => t.id === id);
+    const existing = tabs.value.find((t) => t.id === id || toolCallTabId(t.payload) === id);
     if (existing) {
-      activeId.value = id;
+      existing.payload = tab.payload;
+      activeId.value = existing.id;
     } else {
       tabs.value = [...tabs.value, { ...tab, id }];
       activeId.value = id;
@@ -116,12 +123,28 @@ export function useDock() {
     isOpen.value = true;
   }
 
-  function refreshToolResults(id: string, results: ToolCallResult[]): void {
-    if (conversationId.value !== id || tabs.value.length === 0 || results.length === 0) return;
-    const byTabId = new Map(results.map(({ id, result }) => [`call:${id}`, result]));
+  function refreshToolResults(
+    id: string,
+    messages: Pick<MessageData, 'id' | 'toolResults'>[],
+  ): void {
+    if (conversationId.value !== id || tabs.value.length === 0) return;
+    type ResultLocation = { messageId: string; callId: string; result: ToolResult };
+    const byTabId = new Map<string, ResultLocation>();
+    const legacyTabs = new Map<string, ResultLocation | null>();
+    for (const message of messages) {
+      for (const { id: callId, result } of message.toolResults ?? []) {
+        const location = { messageId: message.id, callId, result };
+        byTabId.set(toolCallTabId(location)!, location);
+        // Old tabs stored only the call ID. Adopt a message ID only if the call is unambiguous.
+        const legacyId = `call:${callId}`;
+        legacyTabs.set(legacyId, legacyTabs.has(legacyId) ? null : location);
+      }
+    }
+    if (!byTabId.size) return;
     tabs.value = tabs.value.map((tab) => {
-      const result = byTabId.get(tab.id);
-      return result ? { ...tab, payload: { ...tab.payload, result } } : tab;
+      const key = toolCallTabId(tab.payload);
+      const location = key ? byTabId.get(key) : legacyTabs.get(tab.id);
+      return location ? { ...tab, payload: { ...tab.payload, ...location } } : tab;
     });
   }
 

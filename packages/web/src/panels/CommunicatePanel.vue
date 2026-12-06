@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import type { ToolResult } from '@legion-collective/types';
 import Thread from '../chat/Thread.vue';
+import ToolInputs from './ToolInputs.vue';
 import ToolResultDetails from './ToolResultDetails.vue';
 
 const props = defineProps<{ payload: Record<string, unknown> }>();
@@ -20,7 +21,12 @@ const args = computed(() => props.payload['args'] as { conversationId?: string }
 const conversationId = computed(() =>
   String(args.value?.conversationId ?? result.value?.data?.conversationId ?? ''),
 );
-const error = computed(() => result.value?.error ?? result.value?.message);
+const failed = computed(
+  () =>
+    result.value?.status === 'error' ||
+    result.value?.status === 'rejected' ||
+    !!(result.value?.error ?? result.value?.message),
+);
 const highlight = computed(() => ({
   outboundMessageId: props.payload['outboundMessageId'] as string | undefined,
   replyMessageId: props.payload['replyMessageId'] as string | undefined,
@@ -41,12 +47,19 @@ const highlight = computed(() => ({
         Jump to message in main thread
       </button>
     </div>
-    <div v-if="result" class="max-h-[45%] shrink-0 overflow-y-auto px-3 py-2 text-sm">
-      <ToolResultDetails tool="communicate" :args="args" :result="result" :expanded="!!error" />
+    <div class="flex max-h-[45%] shrink-0 flex-col gap-2 overflow-y-auto px-3 py-2 text-sm">
+      <ToolInputs :args="args" />
+      <ToolResultDetails
+        v-if="result"
+        tool="communicate"
+        :args="args"
+        :result="result"
+        :expanded="failed"
+      />
     </div>
     <div class="flex min-h-0 flex-1 flex-col">
       <Thread v-if="conversationId" :conversation-id="conversationId" :highlight="highlight" />
-      <div v-else-if="!error" data-test="subchat-empty" class="p-6 text-sm text-faint">
+      <div v-else-if="!failed" data-test="subchat-empty" class="p-6 text-sm text-faint">
         No sub-conversation yet — this message did not spawn one.
       </div>
     </div>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { ToolResult } from '@legion-collective/types';
+import ToolInputs from './ToolInputs.vue';
 import ToolResultDetails from './ToolResultDetails.vue';
 
 defineOptions({ name: 'ToolDetailPanel' }); // SFCs get __name, not name, from plugin-vue
@@ -10,7 +11,6 @@ const props = defineProps<{ payload: Record<string, unknown> }>();
 const tool = computed(() => String(props.payload['tool'] ?? 'tool'));
 const args = computed(() => props.payload['args']);
 const result = computed(() => props.payload['result'] as ToolResult | undefined);
-const argsJson = computed(() => JSON.stringify(args.value ?? {}, null, 2));
 const status = computed(() => (result.value ? (result.value.status ?? 'done') : 'pending'));
 </script>
 
@@ -31,10 +31,7 @@ const status = computed(() => (result.value ? (result.value.status ?? 'done') : 
         >{{ status }}</span
       >
     </div>
-    <details class="rounded-lg border border-line bg-surface px-3 py-2">
-      <summary class="cursor-pointer font-medium">Inputs</summary>
-      <pre class="mt-2 overflow-x-auto font-mono text-xs">{{ argsJson }}</pre>
-    </details>
+    <ToolInputs :args="args" />
     <ToolResultDetails v-if="result" :tool="tool" :args="args" :result="result" expanded />
   </div>
 </template>

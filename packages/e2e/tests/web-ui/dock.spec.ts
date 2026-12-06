@@ -152,8 +152,9 @@ test.describe('Tool dock', () => {
                   recipientId: 'operator',
                   content: 'See the sub-chat.',
                   toolCalls: [
-                    { id: 'sub-chat', name: 'communicate', arguments: {} },
+                    { id: 'sub-chat', name: 'communicate', arguments: { to: 'operator' } },
                     { id: 'failed-sub-chat', name: 'communicate', arguments: {} },
+                    { id: 'failed-without-message', name: 'communicate', arguments: {} },
                   ],
                   toolResults: [
                     {
@@ -165,6 +166,11 @@ test.describe('Tool dock', () => {
                       id: 'failed-sub-chat',
                       name: 'communicate',
                       result: { status: 'error', error: 'Recipient unavailable' },
+                    },
+                    {
+                      id: 'failed-without-message',
+                      name: 'communicate',
+                      result: { status: 'error' },
                     },
                   ],
                 },
@@ -186,15 +192,25 @@ test.describe('Tool dock', () => {
     );
     await subChat.evaluate((el) => (el.scrollTop = 0));
     await expect(subChat.getByText('Sub-chat line 1.', { exact: true })).toBeInViewport();
+    const inputs = dock.getByText('Inputs', { exact: true });
+    await inputs.click();
+    await expect(dock.locator('details').first().locator('pre')).toContainText('"to": "operator"');
+    await inputs.click();
     const toolResult = dock.locator('[data-test="tool-result-details"]');
     await toolResult.getByText('Tool Result', { exact: true }).click();
     await expect(toolResult.getByRole('button', { name: 'Copy raw result' })).toBeVisible();
+
     await expect(toolResult.locator('pre')).toContainText(child.conversationId);
 
     await chips.nth(1).click();
     await expect(dock.getByText('Recipient unavailable', { exact: true })).toBeVisible();
     await expect(dock.locator('[data-test="subchat-empty"]')).toBeHidden();
     await expect(toolResult.getByRole('button', { name: 'Copy raw result' })).toBeVisible();
+
+    await chips.nth(2).click();
+    await expect(toolResult.locator('pre')).toBeVisible();
+    await expect(toolResult.locator('pre')).toContainText('"status": "error"');
+    await expect(dock.locator('[data-test="subchat-empty"]')).toBeHidden();
   });
 
   test('refreshes a restored result and fits long tool text at both widths', async ({

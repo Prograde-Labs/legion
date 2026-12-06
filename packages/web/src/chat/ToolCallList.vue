@@ -3,7 +3,7 @@ import ToolCallChip from './ToolCallChip.vue';
 import { lookupRenderer } from '../renderers/registry.js';
 import type { ToolCallPair } from './toolActivity.js';
 
-defineProps<{ pairs: ToolCallPair[] }>();
+defineProps<{ pairs: ToolCallPair[]; messageId: string }>();
 const emit = defineEmits<{ open: [tool: string, payload: Record<string, unknown>] }>();
 
 function summarizeArgs(args: string): string {
@@ -26,6 +26,7 @@ function summarizeArgs(args: string): string {
         :disabled="pair.preview !== undefined"
         :payload="{
           tool: pair.call.name,
+          messageId,
           callId: pair.call.id,
           args: pair.call.arguments,
           result: pair.result?.result,

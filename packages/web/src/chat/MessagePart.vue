@@ -48,6 +48,7 @@ const toolPairs = computed(() => pairToolCalls(props.message, props.liveCalls));
       <ToolCallList
         v-if="!hideTools"
         :pairs="toolPairs"
+        :message-id="message.id"
         @open="(tool, payload) => emit('open', tool, payload)"
       />
     </template>

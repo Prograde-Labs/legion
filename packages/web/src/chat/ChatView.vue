@@ -15,7 +15,7 @@ import Thread from './Thread.vue';
 import Composer from './Composer.vue';
 import SearchableCombobox from '../components/common/SearchableCombobox.vue';
 import DockPanel from '../panels/DockPanel.vue';
-import { useDock, lookupPanel, CommunicatePanel } from '../panels/registry.js';
+import { useDock, lookupPanel, CommunicatePanel, toolCallTabId } from '../panels/registry.js';
 import { useConversations } from '../composables/useConversations.js';
 import { useReadState } from '../composables/useReadState.js';
 import { useApprovals } from '../composables/useApprovals.js';
@@ -382,7 +382,7 @@ async function onStop(): Promise<void> {
 function onChipOpen(tool: string, payload: Record<string, unknown>): void {
   const entry = lookupPanel(tool);
   dock.open({
-    id: typeof payload['callId'] === 'string' ? `call:${payload['callId']}` : undefined,
+    id: toolCallTabId(payload),
     kind: entry.component === CommunicatePanel ? 'communicate' : 'tool-detail',
     title: entry.title(payload),
     icon: '🔧',
