@@ -63,7 +63,8 @@ Chat file paths above are relative to `packages/web/src/chat/`, except `AppShell
       commits: [078003c]
 - [~] 4. Make following the conversation predictable. Keep the reader’s position across live updates, content resizing, and the saved-reply handoff. Add a keyboard-accessible “Jump to latest” control and preserve intentional deep-link jumps.
       files: `packages/web/src/chat/Thread.vue`, `packages/web/src/chat/Thread.test.ts`
-- [ ] 5. Give each conversation its own draft during navigation in the open tab. Keep the multiline composer stable on touch and with a desktop keyboard. Preserve follow-up text when a new chat gains a saved ID. Cover input method composition and the transition with focused tests.
+      commits: [e2aaa1d]
+- [~] 5. Give each conversation its own draft during navigation in the open tab. Keep the multiline composer stable on touch and with a desktop keyboard. Preserve follow-up text when a new chat gains a saved ID. Cover input method composition and the transition with focused tests.
       files: `packages/web/src/chat/ChatView.vue`, `packages/web/src/chat/Composer.vue`, `packages/web/src/chat/Composer.test.ts`, `packages/web/src/chat/ChatView.test.ts`
 - [ ] 6. Make submission and recovery explicit. Keep draft text when a request fails, preserve any newer text, and apply delayed results only to the originating conversation. Give send, stop, and interrupted delivery distinct states. Refresh saved history before offering recovery from uncertain delivery; do not automatically resend.
       files: `packages/web/src/chat/Thread.vue`, `packages/web/src/chat/Thread.test.ts`, `packages/web/src/chat/ChatView.vue`, `packages/web/src/chat/ChatView.test.ts`

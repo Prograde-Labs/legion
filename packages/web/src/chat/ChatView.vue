@@ -109,6 +109,17 @@ function onSelect(id: string | null): void {
 // Ref values nested in a template expression do not auto-unwrap (only top-level
 // bindings do), so bind the thread/composer through this computed.
 const activeId = computed(() => store.activeId.value);
+const drafts = ref(new Map<string | null, string>());
+
+function setDraft(id: string | null, text: string): void {
+  if (text) drafts.value.set(id, text);
+  else drafts.value.delete(id);
+}
+
+const draft = computed({
+  get: () => drafts.value.get(activeId.value) ?? '',
+  set: (text) => setDraft(activeId.value, text),
+});
 const title = computed(
   () =>
     store.conversations.value.find((conversation) => conversation.id === activeId.value)?.title ||
@@ -190,6 +201,11 @@ const conversationRecipient = computed<string | null>(() => {
 // reply-recipient derivation can find it.
 function onCreated(conversationId: string): void {
   if (isDraft.value) {
+    const followUp = drafts.value.get(null);
+    if (followUp) {
+      setDraft(conversationId, followUp);
+      setDraft(null, '');
+    }
     void router.replace(`/chat/${conversationId}`);
     void store.load();
   }
@@ -292,6 +308,7 @@ function onDockJump(messageId: string): void {
         </template>
       </Thread>
       <Composer
+        v-model:draft="draft"
         :conversation-id="activeId"
         :recipient-id="conversationRecipient"
         :branch-label="branchLabel"

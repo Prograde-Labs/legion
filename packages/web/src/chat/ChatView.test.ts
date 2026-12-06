@@ -215,6 +215,7 @@ describe('ChatView draft flow', () => {
       tool: 'communicate',
       args: { to: 'agent-a', message: 'hello', detail: 'full' },
     });
+    await wrapper.get('textarea').setValue('follow-up while streaming');
     mocks.streamChunkHandler?.({
       type: 'stream:done',
       result: { status: 'success', data: { conversationId: 'new-conv' } },
@@ -223,6 +224,22 @@ describe('ChatView draft flow', () => {
     await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/chat/new-conv'));
     // The draft conversation id becomes the active one.
     expect(useConversations().activeId.value).toBe('new-conv');
+    expect(wrapper.get('textarea').element.value).toBe('follow-up while streaming');
+  });
+
+  it('keeps drafts with their own conversations while switching routes', async () => {
+    vi.stubGlobal('fetch', stubExecute('conv-1'));
+    const router = makeRouter();
+    await router.push('/chat/conv-1');
+    const wrapper = mount(ChatView, { global: { plugins: [router] } });
+    const input = wrapper.get('textarea');
+    await input.setValue('draft for the first conversation');
+    await router.push('/chat/conv-2');
+    expect(input.element.value).toBe('');
+    await input.setValue('draft for the second conversation');
+    await router.push('/chat/conv-1');
+    expect(input.element.value).toBe('draft for the first conversation');
+    wrapper.unmount();
   });
 
   it('streams the first send of a draft conversation (root-cause regression)', async () => {

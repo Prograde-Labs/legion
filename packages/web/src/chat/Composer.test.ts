@@ -228,6 +228,22 @@ describe('Composer', () => {
     expect(wrapper.emitted('streamSend')).toBeTruthy();
   });
 
+  it('leaves Enter to the input method while composing', async () => {
+    stubCoarsePointer(false);
+    const wrapper = mount(Composer, { props: { conversationId: 'c1', recipientId: 'agent-a' } });
+    const input = wrapper.get('textarea');
+    await input.setValue('変換');
+    const event = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    input.element.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(wrapper.emitted('streamSend')).toBeUndefined();
+  });
+
   it('inserts newline on Enter with coarse pointer', async () => {
     stubCoarsePointer(true);
     const wrapper = mount(Composer, {

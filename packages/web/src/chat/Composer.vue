@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useParticipants } from '../composables/useParticipants.js';
 import { useToolAccess } from '../composables/useToolAccess.js';
 import { useCoarsePointer } from '../composables/useCoarsePointer.js';
@@ -21,8 +21,12 @@ const { participants } = useParticipants();
 const toolAccess = useToolAccess();
 const { isCoarse } = useCoarsePointer();
 
-const draft = ref('');
+const draft = defineModel<string>('draft', { default: '' });
 const mentionQuery = ref<string | null>(null);
+watch(
+  () => props.conversationId,
+  () => (mentionQuery.value = null),
+);
 const cannotSend = computed(() => props.streaming || props.loadingSavedReply);
 
 const agents = computed(() =>
@@ -76,7 +80,7 @@ function pickMention(id: string): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'Enter') return;
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
   if (isCoarse.value) return; // touch: Enter is a newline; button sends
   if (!event.shiftKey) {
     event.preventDefault();
