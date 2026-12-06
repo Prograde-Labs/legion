@@ -3,7 +3,7 @@ import { EventBus } from '../events/EventBus.js';
 import type { ToolContext } from './Tool.js';
 import type { StreamChunk } from '@legion-collective/types';
 
-function makeMockProcessManager(processId: string, ownerId: string) {
+function makeMockProcessManager(processId: string, ownerId: string, status = 'running') {
   const listeners: Record<string, Array<(evt: unknown) => void>> = {
     output: [],
     exited: [],
@@ -11,7 +11,8 @@ function makeMockProcessManager(processId: string, ownerId: string) {
   };
   return {
     get: (id: string) =>
-      id === processId ? { id, status: 'running', startedByParticipantId: ownerId } : undefined,
+      id === processId ? { id, status, startedByParticipantId: ownerId, exitCode: 0 } : undefined,
+    readOutput: vi.fn().mockResolvedValue({ data: Buffer.alloc(0), from: 0, totalBytes: 0 }),
     subscribe: (id: string, event: string, cb: (evt: unknown) => void) => {
       listeners[event]?.push(cb);
       return () => {
@@ -43,6 +44,55 @@ function fakeCtx(
 }
 
 describe('watch_process tool', () => {
+  it('stops a finished replay if cancelled after the snapshot', async () => {
+    const pm = makeMockProcessManager('proc-1', 'owner-1', 'exited');
+    const controller = new AbortController();
+    const gen = watchProcessTool.stream(
+      { processId: 'proc-1', from: 0 },
+      fakeCtx(pm, 'owner-1', controller.signal),
+    );
+    expect((await gen.next()).value).toMatchObject({ type: 'process:output' });
+    controller.abort();
+    expect(await gen.next()).toEqual({ done: true, value: undefined });
+  });
+
+  it('replays from a cursor, trims overlapping live bytes, and delivers exit last', async () => {
+    const pm = makeMockProcessManager('proc-1', 'owner-1');
+    pm.readOutput.mockImplementationOnce(async () => {
+      pm.emit('output', { stream: 'combined', offset: 2, data: Buffer.from('cde') });
+      pm.emit('exited', { exitCode: 0 });
+      return { data: Buffer.from('abcd'), from: 0, totalBytes: 4 };
+    });
+    const output: StreamChunk[] = [];
+    for await (const chunk of watchProcessTool.stream(
+      { processId: 'proc-1', from: 1 },
+      fakeCtx(pm, 'owner-1'),
+    )) {
+      output.push(chunk);
+    }
+    expect(output).toMatchObject([
+      { type: 'process:output', offset: 1, stream: 'combined', data: 'YmNk' },
+      { type: 'process:output', offset: 4, stream: 'combined', data: 'ZQ==' },
+      { type: 'process:exited', exitCode: 0 },
+    ]);
+  });
+
+  it('replays a finished process and signals when earlier bytes are no longer retained', async () => {
+    const pm = makeMockProcessManager('proc-1', 'owner-1', 'exited');
+    pm.readOutput.mockResolvedValueOnce({ data: Buffer.from('tail'), from: 5, totalBytes: 9 });
+    const output: StreamChunk[] = [];
+    for await (const chunk of watchProcessTool.stream(
+      { processId: 'proc-1', from: 0 },
+      fakeCtx(pm, 'owner-1'),
+    )) {
+      output.push(chunk);
+    }
+    expect(output).toMatchObject([
+      { type: 'process:output', offset: 5, data: 'dGFpbA==' },
+      { type: 'process:exited', exitCode: 0 },
+    ]);
+  });
+
   it('yields process:output chunks from processManager', async () => {
     const pm = makeMockProcessManager('proc-1', 'owner-1');
     const controller = new AbortController();

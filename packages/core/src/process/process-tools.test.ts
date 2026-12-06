@@ -47,6 +47,7 @@ function makeMockPm(overrides: Record<string, any> = {}) {
     } satisfies ExecuteResult),
     list: vi.fn().mockResolvedValue([HANDLE]),
     get: vi.fn().mockReturnValue(HANDLE),
+    inspect: vi.fn().mockResolvedValue(HANDLE),
     readOutput: vi.fn().mockResolvedValue({ data: Buffer.from('hi'), totalBytes: 2, from: 0 }),
     writeInput: vi.fn().mockResolvedValue(undefined),
     resize: vi.fn(),
@@ -165,13 +166,13 @@ describe('process tools', () => {
       const ctx = makeCtx();
       const pm = (ctx as any).processManager;
       const result = await getTool('get_process').execute({ id: 'proc-test' }, ctx);
-      expect(pm.get).toHaveBeenCalledWith('proc-test');
+      expect(pm.inspect).toHaveBeenCalledWith('proc-test');
       expect((result as any).status).toBe('success');
       expect((result as any).data.id).toBe('proc-test');
     });
 
     it('returns error for unknown id', async () => {
-      const ctx = makeCtx({ get: vi.fn().mockReturnValue(undefined) });
+      const ctx = makeCtx({ inspect: vi.fn().mockResolvedValue(undefined) });
       const result = await getTool('get_process').execute({ id: 'proc-unknown' }, ctx);
       expect((result as any).status).toBe('error');
     });
@@ -209,17 +210,20 @@ describe('process tools', () => {
       expect(pm.writeInput).not.toHaveBeenCalled();
     });
 
-    it.each([{ data: 'x' }, { eof: 'true' }])('rejects invalid resize requests (%j)', async (extra) => {
-      const ctx = makeCtx();
-      const pm = (ctx as any).processManager;
-      const result = await getTool('write_process_input').execute(
-        { id: 'proc-test', ...extra, resize: { cols: 120, rows: 40 } },
-        ctx,
-      );
-      expect(result.status).toBe('error');
-      expect(pm.resize).not.toHaveBeenCalled();
-      expect(pm.writeInput).not.toHaveBeenCalled();
-    });
+    it.each([{ data: 'x' }, { eof: 'true' }])(
+      'rejects invalid resize requests (%j)',
+      async (extra) => {
+        const ctx = makeCtx();
+        const pm = (ctx as any).processManager;
+        const result = await getTool('write_process_input').execute(
+          { id: 'proc-test', ...extra, resize: { cols: 120, rows: 40 } },
+          ctx,
+        );
+        expect(result.status).toBe('error');
+        expect(pm.resize).not.toHaveBeenCalled();
+        expect(pm.writeInput).not.toHaveBeenCalled();
+      },
+    );
 
     it('calls pm.writeInput with id, data, and eof default undefined', async () => {
       const ctx = makeCtx();
@@ -239,7 +243,10 @@ describe('process tools', () => {
     it('accepts EOF without requiring input data', async () => {
       const ctx = makeCtx();
       const pm = (ctx as any).processManager;
-      const result = await getTool('write_process_input').execute({ id: 'proc-test', eof: true }, ctx);
+      const result = await getTool('write_process_input').execute(
+        { id: 'proc-test', eof: true },
+        ctx,
+      );
       expect(result.status).toBe('success');
       expect(pm.writeInput).toHaveBeenCalledWith('proc-test', '', true);
     });

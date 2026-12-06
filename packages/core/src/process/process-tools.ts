@@ -136,7 +136,7 @@ export const getProcessTool: Tool = {
   },
   async execute(args: unknown, ctx: ToolContext): Promise<ToolResult> {
     const a = args as any;
-    const handle = pm(ctx).get(a.id);
+    const handle = await pm(ctx).inspect(a.id);
     if (!handle) return err(`Process ${a.id} not found`);
     return ok(handle);
   },

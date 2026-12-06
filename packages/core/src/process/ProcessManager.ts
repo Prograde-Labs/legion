@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { createWriteStream } from 'node:fs';
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir, open, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { spawn as nodeSpawn } from 'node:child_process';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
@@ -35,14 +35,14 @@ export interface ProcessManagerDeps {
   /** Injectable for testing — defaults to node:child_process.spawn */
   spawn?: (cmd: string, args: string[], opts: SpawnOptions) => ChildProcess;
   /** Injectable for testing — defaults to node-pty.spawn */
-  ptySpawn?: (cmd: string, args: string[], opts: IBasePtyForkOptions) => IPty;
+  ptySpawn?: (cmd: string, args: string[] | string, opts: IBasePtyForkOptions) => IPty;
 }
 
 export class ProcessManager {
   private readonly storage: Storage; // scoped to 'processes'
   private readonly workspaceRoot: string;
   private readonly spawnFn: (cmd: string, args: string[], opts: SpawnOptions) => ChildProcess;
-  private readonly ptySpawnFn: (cmd: string, args: string[], opts: IBasePtyForkOptions) => IPty;
+  private readonly ptySpawnFn: NonNullable<ProcessManagerDeps['ptySpawn']>;
   private readonly live = new Map<string, ProcessEntry>();
 
   constructor(deps: ProcessManagerDeps) {
@@ -95,6 +95,13 @@ export class ProcessManager {
   get(id: string): ProcessHandle | undefined {
     const entry = this.live.get(id);
     return entry ? this.toHandle(entry.meta) : undefined;
+  }
+
+  async inspect(id: string): Promise<ProcessHandle | undefined> {
+    const live = this.get(id);
+    if (live) return live;
+    const persisted = await readMeta(this.storage, id);
+    return persisted ? this.toHandle(persisted) : undefined;
   }
 
   async start(
@@ -157,7 +164,19 @@ export class ProcessManager {
     try {
       if (tty) {
         const term = config.env?.TERM || 'xterm-256color';
-        child = this.ptySpawnFn(config.command, args, {
+        const windows = process.platform === 'win32';
+        const executable = shell
+          ? windows
+            ? env.ComSpec || 'cmd.exe'
+            : '/bin/sh'
+          : config.command;
+        let terminalArgs: string[] | string = args;
+        if (shell) {
+          const commandLine = [config.command, ...args].join(' ');
+          // cmd needs a raw command line, not node-pty's Windows argument escaping.
+          terminalArgs = windows ? `/d /s /c "${commandLine}"` : ['-c', commandLine];
+        }
+        child = this.ptySpawnFn(executable, terminalArgs, {
           cwd,
           name: term,
           env: { ...env, TERM: term },
@@ -230,14 +249,14 @@ export class ProcessManager {
     const id = entry.meta.id;
 
     const onChunk = (stream: 'stdout' | 'stderr' | 'combined', chunk: Buffer): void => {
+      if (!entry.logStream) return;
+      const offset = entry.logByteCount;
       ringBuffer.push(chunk);
-      if (entry.logStream) {
-        entry.logStream.write(chunk, (err) => {
-          if (err) emitter.emit('error', { id, error: String(err) });
-        });
-        entry.logByteCount += chunk.length;
-      }
-      emitter.emit('output', { id, stream, data: chunk, timestamp: nowIso() });
+      entry.logStream.write(chunk, (err) => {
+        if (err) emitter.emit('error', { id, error: String(err) });
+      });
+      entry.logByteCount += chunk.length;
+      emitter.emit('output', { id, stream, data: chunk, offset, timestamp: nowIso() });
       onOutput?.(stream, chunk);
     };
 
@@ -256,21 +275,25 @@ export class ProcessManager {
     const id = meta.id;
     const startedAt = new Date(meta.startedAt).getTime();
 
-    const onExit = async (code: number | null, signal: NodeJS.Signals | null): Promise<void> => {
+    const onExit = async (
+      code: number | null,
+      signal: NodeJS.Signals | number | null,
+    ): Promise<void> => {
+      await this.drainStdio(entry.child, meta.tty);
       const durationMs = Date.now() - startedAt;
       meta.status = signal !== null ? 'killed' : 'exited';
       meta.exitCode = code ?? null;
       meta.exitedAt = nowIso();
-      await writeMeta(this.storage, meta).catch(() => undefined);
       entry.logStream?.end();
       entry.logStream = null;
       entry.child = null;
+      await writeMeta(this.storage, meta).catch(() => undefined);
       emitter.emit('exited', { id, exitCode: code, signal, durationMs });
     };
 
     if (meta.tty) {
       (entry.child as IPty).onExit(({ exitCode, signal }) =>
-        onExit(exitCode ?? null, (signal as NodeJS.Signals | undefined) ?? null),
+        onExit(exitCode ?? null, signal || null),
       );
     } else {
       (entry.child as ChildProcess).on('exit', (code, signal) => onExit(code, signal));
@@ -429,8 +452,8 @@ export class ProcessManager {
       }
       const cp = child as ChildProcess;
       // A very fast child can exit before the listener is attached.
-      if (cp.exitCode != null) {
-        resolve({ exitCode: cp.exitCode });
+      if (cp.exitCode != null || cp.signalCode != null) {
+        resolve({ exitCode: cp.exitCode ?? null });
         return;
       }
       cp.once('exit', (code) => resolve({ exitCode: code ?? null }));
@@ -563,8 +586,26 @@ export class ProcessManager {
       return { data, totalBytes, from: opts.from ?? 0 };
     }
 
-    // Ring buffer tail
-    if (!entry) throw new Error(`Process ${id} not found`);
+    // Processes kept by this manager may still have queued writes, so prefer their ring.
+    if (!entry) {
+      if (!(await this.inspect(id))) throw new Error(`Process ${id} not found`);
+      const logPath = join(this.workspaceRoot, '.legion', 'processes', id, 'output.log');
+      try {
+        const file = await open(logPath);
+        try {
+          const { size } = await file.stat();
+          const from = Math.max(0, size - maxBytes);
+          const data = Buffer.alloc(size - from);
+          const { bytesRead } = await file.read(data, 0, data.length, from);
+          return { data: data.subarray(0, bytesRead), totalBytes: size, from };
+        } finally {
+          await file.close();
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        return { data: Buffer.alloc(0), totalBytes: 0, from: 0 };
+      }
+    }
     const data = entry.ringBuffer.tail(maxBytes);
     return {
       data,
