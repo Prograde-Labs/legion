@@ -275,6 +275,69 @@ describe('Thread', () => {
     ]);
   });
 
+  it('keeps message actions and the branch pager accessible beside a collapsed group', async () => {
+    const first = {
+      ...CHAIN[1],
+      content: '',
+      alternates: [{ id: 'other', content: 'other version', timestamp: '2026-10-08T01:01:00Z' }],
+    };
+    const second = {
+      ...first,
+      id: 'm3',
+      alternates: [],
+      toolCalls: [{ id: 'tc2', name: 'second_tool', arguments: {} }],
+      toolResults: [],
+    };
+    stubFetch([CHAIN[0], first, second]);
+
+    const wrapper = mount(Thread, { props: { conversationId: 'c1' } });
+    await flushPromises();
+    const groups = wrapper.findAll<HTMLDetailsElement>('[data-test="tool-group"]');
+    expect(groups).toHaveLength(1);
+    expect(groups[0].element.open).toBe(false);
+    expect(groups[0].get('summary').text()).toContain('2 tool calls');
+    expect(wrapper.get('[data-test="fork-pager"]').element.closest('details')).toBeNull();
+    const actions = wrapper.get('[aria-label="Message actions for tool turn 2: second_tool"]');
+    expect(actions.element.closest('details')).toBeNull();
+    await actions.trigger('click');
+    expect(wrapper.get('[data-test="action-rerun"]').text()).toBe('Re-run');
+  });
+
+  it('preserves open tool details when an approval splits or rejoins a group', async () => {
+    const first = { ...CHAIN[1], content: '' };
+    const second = {
+      ...first,
+      id: 'm3',
+      toolCalls: [{ id: 'tc2', name: 'reviewed_tool', arguments: {} }],
+      toolResults: [],
+    };
+    stubFetch([CHAIN[0], first, second]);
+
+    const wrapper = mount(Thread, { props: { conversationId: 'c1' } });
+    await flushPromises();
+    await wrapper.get('[data-test="tool-group"] > summary').trigger('click');
+    useApprovals().__setPendingForTests([
+      {
+        approvalId: 'a1',
+        conversationId: 'c1',
+        requesterId: 'agent-a',
+        tool: 'reviewed_tool',
+        args: {},
+        createdAt: '2026-10-08T01:00:00Z',
+      },
+    ]);
+    await wrapper.vm.$nextTick();
+    const split = wrapper.findAll<HTMLDetailsElement>('[data-test="tool-group"]');
+    expect(split.map((group) => group.element.open)).toEqual([true, true]);
+    await split[0].get('summary').trigger('click');
+
+    useApprovals().removeLocal('a1');
+    await wrapper.vm.$nextTick();
+    const joined = wrapper.findAll<HTMLDetailsElement>('[data-test="tool-group"]');
+    expect(joined.map((group) => group.element.open)).toEqual([true]);
+    expect(joined[0].get('summary').text()).toContain('2 tool calls');
+  });
+
   it('shows a thinking indicator while the activity stream reports an iteration', async () => {
     const wrapper = mount(Thread, { props: { conversationId: 'c1' } });
     await vi.waitFor(() => expect(wrapper.find('[data-test="msg"]').exists()).toBe(true));
@@ -396,7 +459,7 @@ describe('Thread', () => {
     // vi.waitFor only retries on a thrown error in vitest 5 (a falsy return
     // resolves immediately), so use the throwing-assertion form (same as test 1).
     await vi.waitFor(() => expect(wrapper.find('[data-test="tool-chip"]').exists()).toBe(true));
-    wrapper.get<HTMLDetailsElement>('[data-test="tool-group"]').element.open = true;
+    await wrapper.get('[data-test="tool-group"] > summary').trigger('click');
     await wrapper.find('[data-test="tool-chip"]').trigger('click');
     expect(wrapper.emitted('open')?.[0]?.[0]).toBe('mcp__filesystem__read_file');
   });
@@ -442,7 +505,7 @@ describe('Thread', () => {
       },
     ]);
     const wrapper = mount(Thread, { props: { conversationId: 'c1' } });
-    await vi.waitFor(() => expect(wrapper.findAll('[data-test="tool-group"]')).toHaveLength(2));
+    await vi.waitFor(() => expect(wrapper.findAll('[data-test="tool-group"]')).toHaveLength(1));
     expect(wrapper.findAll('[data-test="approval-card"]')).toHaveLength(1);
     expect(wrapper.get('[data-test="approval-card"]').element.closest('details')).toBeNull();
     // ...and it sits on the FIRST matching message, not the later duplicate.
@@ -524,7 +587,7 @@ describe('Thread', () => {
     reasoning.open = true;
     const toolGroup = wrapper.findAll<HTMLDetailsElement>('[data-test="tool-group"]').at(-1)!;
     expect(toolGroup.get('summary').text()).toMatch(/1 tool call.*1 running/);
-    toolGroup.element.open = true;
+    await toolGroup.get('summary').trigger('click');
     mocks.streamChunkHandler?.({
       type: 'stream:done',
       result: { status: 'success', data: { conversationId: 'c1', storedMessageId: 'saved-reply' } },

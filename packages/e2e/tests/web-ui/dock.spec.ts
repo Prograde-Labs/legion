@@ -68,6 +68,14 @@ test.describe('Tool dock', () => {
     await expect(page.getByRole('textbox', { name: 'Message' })).toBeInViewport();
     await page.screenshot({ path: info.outputPath('desktop-details.png') });
 
+    await summary.press('Enter');
+    await expect(chip).toBeHidden();
+    await page.getByRole('button', { name: 'Chat details', exact: true }).press('Enter');
+    await expect(dock).toBeHidden();
+    await expect(summary).toBeFocused();
+    await summary.press('Enter');
+    await chip.click();
+
     await page.setViewportSize({ width: 1200, height: 800 });
     const resize = page.getByRole('separator', { name: 'Resize chat details' });
     await expect(resize).toHaveAttribute('aria-valuemax', '432');

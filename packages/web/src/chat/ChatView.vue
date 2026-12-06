@@ -201,7 +201,9 @@ watch(dock.isOpen, async (open) => {
   if (open) return;
   await nextTick();
   if (inChat.value) {
-    (dockOpener?.isConnected ? dockOpener : dockToggle.value)?.focus({ preventScroll: true });
+    const opener = dockOpener?.isConnected ? dockOpener : dockToggle.value;
+    const summary = opener?.closest('details:not([open])')?.querySelector(':scope > summary');
+    (summary instanceof HTMLElement ? summary : opener)?.focus({ preventScroll: true });
   }
   dockOpener = null;
 });

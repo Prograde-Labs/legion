@@ -7,6 +7,7 @@ import { friendlyToolError } from '../composables/friendlyToolError.js';
 
 const props = defineProps<{
   conversationId: string;
+  label?: string;
   message: {
     id: string;
     content?: string;
@@ -133,7 +134,8 @@ function prune(): void {
       type="button"
       data-test="actions-toggle"
       class="rounded px-1 text-xs text-faint hover:bg-surface hover:text-accent"
-      aria-label="Message actions"
+      :aria-label="label ?? 'Message actions'"
+      :title="label"
       :aria-expanded="open"
       @click="toggleMenu"
     >

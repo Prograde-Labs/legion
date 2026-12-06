@@ -310,9 +310,33 @@ const transcript = computed(() => {
     group.count += pairs.length;
     group.running += pairs.filter(({ status }) => status === 'running').length;
     group.failed += pairs.filter(({ status }) => status === 'error').length;
-    if (hasControls) group = undefined;
   }
   return entries;
+});
+
+// Keep each open batch open when an approval or branch control splits or joins groups.
+// Row keys already follow call identity across the live-to-saved handoff.
+const openToolRows = ref(new Set<string>());
+
+function isToolGroupOpen(group: ToolGroup): boolean {
+  return group.batches.some(({ row }) => openToolRows.value.has(row.key));
+}
+
+function toggleToolGroup(group: ToolGroup): void {
+  const open = !isToolGroupOpen(group);
+  for (const { row } of group.batches) {
+    if (open) openToolRows.value.add(row.key);
+    else openToolRows.value.delete(row.key);
+  }
+}
+
+watch(transcript, (entries) => {
+  const visibleOpenRows = new Set<string>();
+  for (const entry of entries) {
+    if (entry.kind !== 'tools' || !isToolGroupOpen(entry)) continue;
+    for (const { row } of entry.batches) visibleOpenRows.add(row.key);
+  }
+  openToolRows.value = visibleOpenRows;
 });
 
 function authorFor(message: MessageData): string {
@@ -718,13 +742,18 @@ defineExpose({
 
 watch(
   () => props.conversationId,
-  (conversationId) => {
+  (conversationId, previousId) => {
     loadSeq++;
     latestLoad.value = null;
     lastHighlight = undefined;
     savedRowKeys.clear();
     messages.value = [];
     error.value = null;
+    const promotingDraft =
+      previousId === null &&
+      liveRun.value?.outbound.conversationId === '' &&
+      liveRun.value.conversationId === conversationId;
+    if (!promotingDraft) openToolRows.value.clear();
     if (liveRun.value?.conversationId !== conversationId) {
       if (liveRun.value?.finished) liveRun.value = null;
       streamError.value = null;
@@ -919,52 +948,59 @@ watch(
               />
             </div>
           </div>
-          <details
-            v-else
-            data-test="tool-group"
-            class="w-fit max-w-full min-w-0 rounded-lg border border-line bg-surface text-sm has-[form]:w-full"
-            :class="{
-              'ring-1 ring-accent': entry.batches.some(
-                ({ row, toolOnly }) => toolOnly && isHighlighted(row.message),
-              ),
-            }"
-          >
-            <summary
-              class="cursor-pointer rounded-lg px-3 py-2 text-muted hover:text-ink focus-visible:outline-accent"
+          <div v-else class="flex min-w-0 flex-wrap items-start gap-2">
+            <details
+              data-test="tool-group"
+              class="w-fit max-w-full min-w-0 rounded-lg border border-line bg-surface text-sm"
+              :class="{
+                'ring-1 ring-accent': entry.batches.some(
+                  ({ row, toolOnly }) => toolOnly && isHighlighted(row.message),
+                ),
+              }"
+              :open="isToolGroupOpen(entry)"
             >
-              {{ entry.count }} {{ entry.count === 1 ? 'tool call' : 'tool calls' }}
-              <span v-if="entry.running"> · {{ entry.running }} running</span>
-              <span v-if="entry.failed" class="text-danger"> · {{ entry.failed }} failed</span>
-            </summary>
-            <div class="flex min-w-0 flex-col gap-2 px-3 pb-3">
-              <div
-                v-for="{ row, pairs, toolOnly } in entry.batches"
-                :key="row.key"
-                class="flex min-w-0 flex-col items-start gap-1"
-                :data-message-id="toolOnly ? row.message.id : undefined"
-                :data-test="row.live && toolOnly ? 'streaming-part' : undefined"
+              <summary
+                class="cursor-pointer rounded-lg px-3 py-2 text-muted hover:text-ink focus-visible:outline-accent"
+                @click.prevent="toggleToolGroup(entry)"
               >
-                <p v-if="toolOnly" class="max-w-full truncate text-xs font-semibold text-muted">
-                  {{ authorFor(row.message) }}
-                </p>
-                <ToolCallList
-                  :pairs="pairs"
-                  @open="(tool, payload) => emit('open', tool, payload)"
-                />
+                {{ entry.count }} {{ entry.count === 1 ? 'tool call' : 'tool calls' }}
+                <span v-if="entry.running"> · {{ entry.running }} running</span>
+                <span v-if="entry.failed" class="text-danger"> · {{ entry.failed }} failed</span>
+              </summary>
+              <div class="flex min-w-0 flex-col gap-2 px-3 pb-3">
                 <div
-                  v-if="toolOnly && conversationId && !row.live"
-                  class="flex flex-wrap items-center gap-2 text-muted has-[form]:self-stretch"
-                  :inert="switchingBranch"
+                  v-for="{ row, pairs, toolOnly } in entry.batches"
+                  :key="row.key"
+                  class="flex min-w-0 flex-col items-start gap-1"
+                  :data-message-id="toolOnly ? row.message.id : undefined"
+                  :data-test="row.live && toolOnly ? 'streaming-part' : undefined"
                 >
-                  <MessageActions
-                    :conversation-id="conversationId"
-                    :message="row.message"
-                    @mutated="load"
+                  <p v-if="toolOnly" class="max-w-full truncate text-xs font-semibold text-muted">
+                    {{ authorFor(row.message) }}
+                  </p>
+                  <ToolCallList
+                    :pairs="pairs"
+                    @open="(tool, payload) => emit('open', tool, payload)"
                   />
                 </div>
               </div>
+            </details>
+            <div
+              v-if="conversationId"
+              class="flex min-w-0 flex-wrap items-center gap-2 pt-2 text-muted empty:hidden has-[form]:w-full"
+              :inert="switchingBranch"
+            >
+              <template v-for="({ row, pairs, toolOnly }, index) in entry.batches" :key="row.key">
+                <MessageActions
+                  v-if="toolOnly && !row.live"
+                  :conversation-id="conversationId"
+                  :message="row.message"
+                  :label="`Message actions for tool turn ${index + 1}: ${pairs.map(({ call }) => call.name).join(', ')}`"
+                  @mutated="load"
+                />
+              </template>
             </div>
-          </details>
+          </div>
         </template>
         <ApprovalCard
           v-for="a in tailApprovals"
