@@ -8,6 +8,7 @@ import type {
   ToolCallData,
   ToolCallResult,
 } from '@legion-collective/types';
+import { formatToolResultForModel } from '@legion-collective/types';
 import type { AgentProviderResume, Runtime, RuntimeContext, RuntimeResult } from './Runtime.js';
 import type { ModelRouter } from '../providers/ModelRouter.js';
 import type {
@@ -66,7 +67,7 @@ function buildProviderMessages(chain: MessageData[], systemPrompt: string): Prov
       for (const tr of msg.toolResults ?? []) {
         messages.push({
           role: 'tool',
-          content: tr.result.content ?? JSON.stringify(tr.result),
+          content: formatToolResultForModel(tr.result),
           toolCallId: tr.id,
           name: tr.name,
         });

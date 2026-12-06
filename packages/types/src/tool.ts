@@ -19,6 +19,11 @@ export interface ToolResult {
   message?: string;
 }
 
+/** Text Legion prepares for a model's tool-result message. */
+export function formatToolResultForModel(result: ToolResult): string {
+  return result.content ?? JSON.stringify(result);
+}
+
 export interface ToolCallData {
   id: string;
   name: string;

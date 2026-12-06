@@ -113,7 +113,7 @@ async function makeSetup(providerResponses: ScriptedProviderResponse[]) {
     parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
     async execute(args) {
       const { text } = args as { text: string };
-      return { status: 'success', data: { text }, content: `plain text for the model: ${text}` };
+      return { status: 'success', data: { text }, content: text };
     },
   });
 
@@ -411,11 +411,11 @@ describe('AgentRuntime', () => {
     expect(toolTurn.toolResults![0].result.data).toBe('hello world');
   });
 
-  it('sends ToolResult.content to the provider when present', async () => {
+  it.each(['  plain text for the model\n', ''])('sends ToolResult.content verbatim: %j', async (text) => {
     const { context, inbound, router, providerRequests } = await makeSetup([
       {
         content: null,
-        toolCalls: [{ id: 'tc-1', name: 'echo_content', arguments: { text: 'hello' } }],
+        toolCalls: [{ id: 'tc-1', name: 'echo_content', arguments: { text } }],
         stopReason: 'tool_calls',
       },
       { content: 'done', toolCalls: [], stopReason: 'stop' },
@@ -424,7 +424,7 @@ describe('AgentRuntime', () => {
     await runtime.handle(inbound, context);
 
     const toolMessage = providerRequests[1].find((m) => m.role === 'tool');
-    expect(toolMessage?.content).toBe('plain text for the model: hello');
+    expect(toolMessage?.content).toBe(text);
   });
 
   it('falls back to JSON.stringify when ToolResult.content is absent', async () => {
