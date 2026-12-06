@@ -75,6 +75,7 @@ export function useConversations() {
 
   return {
     conversations: visible,
+    byId: (id: string | null) => conversations.value.find((conversation) => conversation.id === id),
     loading,
     load,
     filter,

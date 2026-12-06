@@ -12,6 +12,7 @@ import { useReadState } from '../composables/useReadState.js';
 import { useApprovals } from '../composables/useApprovals.js';
 import { useParticipants } from '../composables/useParticipants.js';
 import { useAuth } from '../composables/useAuth.js';
+import { useWebSocket } from '../composables/useWebSocket.js';
 
 const route = useRoute();
 const router = useRouter();
@@ -121,9 +122,7 @@ const draft = computed({
   set: (text) => setDraft(activeId.value, text),
 });
 const title = computed(
-  () =>
-    store.conversations.value.find((conversation) => conversation.id === activeId.value)?.title ||
-    (activeId.value ? 'Conversation' : 'New conversation'),
+  () => store.byId(activeId.value)?.title || (activeId.value ? 'Conversation' : 'New conversation'),
 );
 
 // Right dock (spec §5): one dock per ChatView; conversation switches restore
@@ -171,9 +170,77 @@ const threadRef = ref<InstanceType<typeof Thread> | null>(null);
 // Composer Stop flag; driven by Thread's exposed streaming state (final-review
 // C1/I1 fix) — true from the streaming POST until done/error/cancel.
 const streaming = computed(() => threadRef.value?.streaming ?? false);
+const busyElsewhere = computed(() => Boolean(threadRef.value?.busy && !streaming.value));
+const connected = computed(() => Boolean(useWebSocket().getConnectionId()));
 
-function onStreamSend(payload: { to: string | null; message: string }): void {
-  if (payload.to) void threadRef.value?.send(payload.to, payload.message);
+interface SendRecovery {
+  reason: string;
+  earlierText: string;
+  checked: boolean;
+  checking: boolean;
+  checkFailed: boolean;
+}
+const recoveries = ref(new Map<string | null, SendRecovery>());
+const recovery = computed(() => recoveries.value.get(activeId.value));
+const sendBlocked = computed(
+  () =>
+    !connected.value || busyElsewhere.value || Boolean(recovery.value && !recovery.value.checked),
+);
+
+function onSendFailed(failure: {
+  conversationId: string | null;
+  original: string;
+  reason: string;
+}): void {
+  const { conversationId, original, reason } = failure;
+  let earlierText = recoveries.value.get(conversationId)?.earlierText ?? '';
+  if (drafts.value.has(conversationId))
+    earlierText = [earlierText, original].filter(Boolean).join('\n\n');
+  else setDraft(conversationId, original);
+  recoveries.value.set(conversationId, {
+    reason,
+    earlierText,
+    checked: false,
+    checking: false,
+    checkFailed: false,
+  });
+}
+
+async function checkDelivery(): Promise<void> {
+  const id = activeId.value;
+  const item = recovery.value;
+  if (!item || item.checking) return;
+  item.checking = true;
+  item.checkFailed = false;
+  try {
+    if (id) item.checked = (await threadRef.value?.refresh()) === true;
+    else {
+      await store.load();
+      item.checked = true;
+    }
+    item.checkFailed = !item.checked && id === activeId.value;
+  } catch {
+    item.checkFailed = true;
+  } finally {
+    item.checking = false;
+  }
+}
+
+function restoreEarlierText(): void {
+  const item = recovery.value;
+  if (!item?.earlierText) return;
+  draft.value = [item.earlierText, draft.value].filter(Boolean).join('\n\n');
+  item.earlierText = '';
+}
+
+function onStreamSend(payload: { to: string | null; message: string }, original: string): void {
+  if (!payload.to || !threadRef.value) return;
+  if (sendBlocked.value || threadRef.value.busy) {
+    setDraft(activeId.value, original);
+    return;
+  }
+  if (!recovery.value?.earlierText) recoveries.value.delete(activeId.value);
+  void threadRef.value.send(payload.to, payload.message, 'full', original);
 }
 const branchLabel = ref<string | undefined>(undefined);
 
@@ -188,7 +255,7 @@ const conversationRecipient = computed<string | null>(() => {
   if (isDraft.value) return recipientId.value;
   const fromThread = threadRef.value?.threadRecipient ?? null;
   if (fromThread && useParticipants().byId(fromThread)?.type === 'agent') return fromThread;
-  const conv = store.conversations.value.find((c) => c.id === activeId.value);
+  const conv = store.byId(activeId.value);
   const others = (conv?.participants ?? []).filter((p) => p !== auth.participantId.value);
   const agent = others.find((p) => useParticipants().byId(p)?.type === 'agent');
   return agent ?? others[0] ?? threadRef.value?.threadRecipient ?? null;
@@ -207,8 +274,8 @@ function onCreated(conversationId: string): void {
       setDraft(null, '');
     }
     void router.replace(`/chat/${conversationId}`);
-    void store.load();
   }
+  void store.load().catch(() => {});
 }
 
 async function onStop(): Promise<void> {
@@ -283,7 +350,13 @@ function onDockJump(messageId: string): void {
           {{ title }}
         </h1>
       </header>
-      <Thread ref="threadRef" :conversation-id="activeId" @open="onChipOpen" @created="onCreated">
+      <Thread
+        ref="threadRef"
+        :conversation-id="activeId"
+        @open="onChipOpen"
+        @created="onCreated"
+        @send-failed="onSendFailed"
+      >
         <template v-if="isDraft && !streaming && !threadRef?.hasDraftMessage" #empty>
           <div
             class="flex flex-1 flex-col items-center justify-center-safe gap-4 px-6 py-3 text-center"
@@ -307,12 +380,77 @@ function onDockJump(messageId: string): void {
           </div>
         </template>
       </Thread>
+      <div
+        v-if="!connected || busyElsewhere"
+        role="status"
+        class="mx-auto w-full max-w-3xl px-4 py-1 text-xs text-muted md:px-6"
+      >
+        {{
+          !connected
+            ? 'Connecting to Legion… You can keep writing.'
+            : 'A reply is in progress in another conversation.'
+        }}
+      </div>
+      <div
+        v-if="recovery"
+        data-test="send-recovery"
+        class="mx-auto w-full max-w-3xl px-4 py-1 md:px-6"
+      >
+        <div class="rounded-lg border border-line bg-surface px-3 py-2 text-sm">
+          <p role="status">
+            {{ recovery.reason }}
+            {{
+              recovery.checked
+                ? 'Look for your message before sending it again.'
+                : 'Delivery could not be confirmed.'
+            }}
+            <span v-if="recovery.checkFailed">Could not refresh. Try again.</span>
+          </p>
+          <div class="mt-1 flex flex-wrap gap-x-3">
+            <button
+              v-if="!recovery.checked"
+              type="button"
+              data-test="check-delivery"
+              class="py-1 font-medium text-accent disabled:opacity-50"
+              :disabled="!connected || recovery.checking"
+              @click="checkDelivery"
+            >
+              {{
+                recovery.checking
+                  ? 'Checking…'
+                  : activeId
+                    ? 'Refresh conversation'
+                    : 'Refresh conversations'
+              }}
+            </button>
+            <button
+              v-if="recovery.earlierText"
+              type="button"
+              class="py-1 font-medium text-accent"
+              @click="restoreEarlierText"
+            >
+              Put earlier text back in draft
+            </button>
+            <button
+              v-if="recovery.checked"
+              type="button"
+              class="py-1 text-muted"
+              @click="recoveries.delete(activeId)"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      </div>
       <Composer
         v-model:draft="draft"
         :conversation-id="activeId"
         :recipient-id="conversationRecipient"
         :branch-label="branchLabel"
         :streaming="streaming"
+        :send-blocked="sendBlocked"
+        :can-stop="threadRef?.canStop"
+        :stopping="threadRef?.stopping"
         :loading-saved-reply="threadRef?.loadingSavedReply"
         @stop="onStop"
         @stream-send="onStreamSend"

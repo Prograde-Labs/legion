@@ -10,11 +10,14 @@ const props = defineProps<{
   branchLabel?: string;
   streaming?: boolean;
   loadingSavedReply?: boolean;
+  sendBlocked?: boolean;
+  canStop?: boolean;
+  stopping?: boolean;
 }>();
 
 const emit = defineEmits<{
   stop: [];
-  streamSend: [payload: { to: string | null; message: string }];
+  streamSend: [payload: { to: string | null; message: string }, original: string];
 }>();
 
 const { participants } = useParticipants();
@@ -27,7 +30,7 @@ watch(
   () => props.conversationId,
   () => (mentionQuery.value = null),
 );
-const cannotSend = computed(() => props.streaming || props.loadingSavedReply);
+const cannotSend = computed(() => props.streaming || props.loadingSavedReply || props.sendBlocked);
 
 const agents = computed(() =>
   participants.value.filter(
@@ -89,7 +92,8 @@ function onKeydown(event: KeyboardEvent): void {
 }
 
 async function send(): Promise<void> {
-  const message = draft.value.trim();
+  const original = draft.value;
+  const message = original.trim();
   if (!message || !props.recipientId || cannotSend.value) return;
   // ALL sends — draft and existing — hand off to Thread.send → the streaming
   // communicate POST (ChatView wires @stream-send). Composer never executes
@@ -98,7 +102,7 @@ async function send(): Promise<void> {
   // `created` emit, so no `sent` event exists here anymore.
   draft.value = '';
   mentionQuery.value = null;
-  emit('streamSend', { to: props.recipientId, message });
+  emit('streamSend', { to: props.recipientId, message }, original);
 }
 </script>
 
@@ -148,15 +152,16 @@ async function send(): Promise<void> {
         type="button"
         data-test="composer-stop"
         class="rounded border border-line px-3 py-1 text-xs text-danger hover:bg-surface"
+        :disabled="canStop === false || stopping"
         @click="emit('stop')"
       >
-        Stop
+        {{ stopping ? 'Stopping…' : canStop === false ? 'Sending…' : 'Stop' }}
       </button>
       <button
         type="button"
         data-test="composer-send"
         class="rounded bg-accent px-3 py-1 text-xs font-medium text-on-accent disabled:opacity-50"
-        :disabled="!draft.trim() || cannotSend"
+        :disabled="!draft.trim() || !recipientId || cannotSend"
         @click="send()"
       >
         Send

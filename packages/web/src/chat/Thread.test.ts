@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, beforeEach, vi } from 'vitest';
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
+import { ref } from 'vue';
 import type { StreamChunk } from '@legion-collective/types';
 
 // FakeWS harness transcribed from composables/useToolStream.test.ts: Thread's
@@ -11,10 +12,15 @@ const mocks = vi.hoisted(() => ({
   streamChunkHandler: null as ((chunk: { type: string; [k: string]: unknown }) => void) | null,
   streamUnregister: vi.fn(),
 }));
+const connectionRevision = ref(0);
 
 vi.mock('../composables/useWebSocket.js', () => ({
   useWebSocket: () => ({
-    getConnectionId: () => mocks.connectionId,
+    ignoreStream: vi.fn(),
+    getConnectionId: () => {
+      void connectionRevision.value;
+      return mocks.connectionId;
+    },
     onMessage: vi.fn((_handler: (msg: unknown) => void) => () => undefined),
     onStreamChunk: vi.fn(
       (_streamId: string, handler: (chunk: { type: string; [k: string]: unknown }) => void) => {
@@ -71,6 +77,7 @@ vi.mock('../composables/useToolStream.js', async (importOriginal) => {
     return {
       start: mocks.start,
       cancel: mocks.cancel,
+      detach: vi.fn(),
       chunks: ref([]),
       done,
       error,
@@ -840,6 +847,45 @@ describe('Thread', () => {
     mocks.streamChunkHandler?.({ type: 'iteration_start' });
     mocks.streamChunkHandler?.({ type: 'stream:done', result: null });
     await vi.waitFor(() => expect(vm.streaming).toBe(false));
+  });
+
+  it('reports an interrupted send and ignores late chunks from the old socket', async () => {
+    const execute = vi.fn(async (_url: string, options?: RequestInit) => {
+      const tool = JSON.parse(String(options?.body)).tool;
+      const response =
+        tool === 'communicate'
+          ? { streamId: 's1', conversationId: 'c1' }
+          : { result: { status: 'success', data: { id: 'c1', messages: CHAIN } } };
+      return new Response(JSON.stringify(response), { status: 200 });
+    });
+    vi.stubGlobal('fetch', execute);
+    const wrapper = mount(Thread, { props: { conversationId: 'c1' } });
+    await flushPromises();
+    await wrapper.vm.send('agent-a', 'message to check');
+    const oldHandler = mocks.streamChunkHandler;
+
+    mocks.connectionId = null;
+    connectionRevision.value++;
+    await flushPromises();
+    expect(wrapper.emitted('sendFailed')).toEqual([
+      [
+        {
+          conversationId: 'c1',
+          original: 'message to check',
+          reason: 'The connection was interrupted.',
+        },
+      ],
+    ]);
+    oldHandler?.({ type: 'text_delta', delta: 'late reply' });
+    mocks.connectionId = 'replacement';
+    connectionRevision.value++;
+    await flushPromises();
+    expect(wrapper.text()).not.toContain('late reply');
+    expect(
+      execute.mock.calls.filter(
+        ([, init]) => JSON.parse(String(init?.body)).tool === 'communicate',
+      ),
+    ).toHaveLength(1);
   });
 
   it('keeps draft messages in place when the conversation is created', async () => {

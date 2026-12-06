@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../composables/useWebSocket.js', () => ({
   useWebSocket: () => ({
+    ignoreStream: vi.fn(),
     getConnectionId: () => mocks.connectionId,
     onMessage: vi.fn((_handler: (msg: unknown) => void) => () => undefined),
     onStreamChunk: vi.fn(
@@ -46,6 +47,7 @@ vi.mock('../composables/useToolStream.js', async (importOriginal) => {
       return {
         start: vi.fn(async () => {}),
         cancel: vi.fn(async () => {}),
+        detach: vi.fn(),
         chunks: ref([]),
         done: ref(false),
         error: ref<string | null>(null),
@@ -77,7 +79,7 @@ const AGENTS: BaseParticipant[] = [
 // minimal success bodies so the replaced route mounts cleanly. list_participants
 // serves the draft-flow mount-time load. The streaming shape (streamId) is
 // served when the request carries X-Stream-Connection — Thread.send posts it.
-function stubExecute(conversationId: string): ReturnType<typeof vi.fn> {
+function stubExecute(conversationId: string) {
   return vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
     const headers = (init?.headers ?? {}) as Record<string, string>;
     if (headers['X-Stream-Connection']) {
@@ -239,6 +241,43 @@ describe('ChatView draft flow', () => {
     await input.setValue('draft for the second conversation');
     await router.push('/chat/conv-1');
     expect(input.element.value).toBe('draft for the first conversation');
+    wrapper.unmount();
+  });
+
+  it('keeps failed text with its original conversation and requires a delivery check', async () => {
+    const execute = stubExecute('conv-1');
+    let fail!: (response: Response) => void;
+    const response = new Promise<Response>((resolve) => (fail = resolve));
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      const tool = JSON.parse(String(init?.body ?? '{}')).tool;
+      return tool === 'communicate' ? response : execute(url, init);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const router = makeRouter();
+    await router.push('/chat/conv-1');
+    const wrapper = mount(ChatView, { global: { plugins: [router] } });
+    await flushPromises();
+    const input = wrapper.get('textarea');
+    await input.setValue('  send this once  ');
+    await input.trigger('keydown', { key: 'Enter' });
+    await router.push('/chat/conv-2');
+    await input.setValue('other conversation draft');
+    fail(new Response(null, { status: 503 }));
+    await flushPromises();
+    expect(input.element.value).toBe('other conversation draft');
+    expect(wrapper.find('[data-test="send-recovery"]').exists()).toBe(false);
+
+    await router.push('/chat/conv-1');
+    expect(input.element.value).toBe('  send this once  ');
+    expect(wrapper.get('button[data-test="composer-send"]').attributes('disabled')).toBeDefined();
+    await wrapper.get('[data-test="check-delivery"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('button[data-test="composer-send"]').attributes('disabled')).toBeUndefined();
+    expect(
+      fetchMock.mock.calls.filter(
+        ([, init]) => JSON.parse(String(init?.body)).tool === 'communicate',
+      ),
+    ).toHaveLength(1);
     wrapper.unmount();
   });
 

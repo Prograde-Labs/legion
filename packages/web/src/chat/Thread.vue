@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue';
+import { computed, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { useLegionApi } from '../composables/useLegionApi.js';
 import { useToolStream } from '../composables/useToolStream.js';
 import { useWebSocket } from '../composables/useWebSocket.js';
@@ -27,6 +27,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   open: [tool: string, payload: Record<string, unknown>];
   created: [conversationId: string];
+  sendFailed: [failure: { conversationId: string | null; original: string; reason: string }];
 }>();
 
 const { execute } = useLegionApi();
@@ -66,6 +67,7 @@ interface LiveTurn {
 interface LiveRun {
   conversationId: string | null;
   outbound: MessageData;
+  original: string;
   detail: DetailLevel;
   priorMessageIds: Set<string>;
   turns: LiveTurn[];
@@ -74,6 +76,14 @@ interface LiveRun {
 }
 
 const liveRun = ref<LiveRun | null>(null);
+const visibleRun = computed(() => {
+  const run = liveRun.value;
+  if (!run) return null;
+  return run.conversationId === props.conversationId ||
+    (props.conversationId === null && run.outbound.conversationId === '' && loadingSavedReply.value)
+    ? run
+    : null;
+});
 // Keep Vue's row keys stable when temporary messages acquire persisted IDs.
 const savedRowKeys = new Map<string, string>();
 const currentTurn = computed(() => liveRun.value?.turns.at(-1));
@@ -87,7 +97,7 @@ const savedRows = computed(() =>
   })),
 );
 const rows = computed(() => {
-  const run = liveRun.value;
+  const run = visibleRun.value;
   if (!run) return savedRows.value;
   const saved = [...savedRows.value];
   const draft = run.outbound.conversationId === '';
@@ -149,18 +159,20 @@ function reconcileLiveRows(saved: MessageWithAlternates[], conversationId: strin
   if (run.finished) liveRun.value = null;
 }
 
-async function load(): Promise<void> {
+async function load(): Promise<boolean> {
   const conversationId = props.conversationId;
-  if (!conversationId) return;
+  if (!conversationId) return false;
   error.value = null;
   const seq = ++loadSeq;
   try {
     const data = await execute<ConversationResponse>('get_conversation', { conversationId });
-    if (seq !== loadSeq) return;
+    if (seq !== loadSeq) return false;
     reconcileLiveRows(data.messages, conversationId);
     messages.value = data.messages;
+    return true;
   } catch (err) {
     if (seq === loadSeq) error.value = friendlyToolError(err);
+    return false;
   } finally {
     if (seq === loadSeq) loadingSavedReply.value = false;
   }
@@ -298,7 +310,7 @@ const conversationStream = useToolStream(
   () => (props.conversationId ? { conversationId: props.conversationId } : {}),
   {
     onChunk: (chunk) => {
-      const run = liveRun.value;
+      const run = visibleRun.value;
       // The reply can be announced before communicate returns its stored ID.
       // Let the terminal refresh replace the preview in the same row.
       const awaitingReplyId = run && !run.finished && currentTurn.value;
@@ -329,14 +341,20 @@ watch(
 
 watch(
   () => [useWebSocket().getConnectionId(), props.conversationId] as const,
-  ([id, conversationId]) => {
+  ([id, conversationId], previous, onCleanup) => {
     // A conversation switch must not carry the previous thread's thinking
     // indicator (or its quiet-period deadline) into the new conversation.
     thinking.value = false;
     clearThinkingTimer();
+    if (previous?.[0] && previous[0] !== id) {
+      activityStream.detach();
+      conversationStream.detach();
+    }
     if (id && conversationId) {
-      void activityStream.start().catch(() => undefined);
-      void conversationStream.start().catch(() => undefined);
+      const controller = new AbortController();
+      onCleanup(() => controller.abort());
+      void activityStream.start(controller.signal).catch(() => undefined);
+      void conversationStream.start(controller.signal).catch(() => undefined);
     } else {
       void activityStream.cancel().catch(() => {});
       void conversationStream.cancel().catch(() => {});
@@ -364,11 +382,12 @@ let pendingArgs: {
 };
 const stream = useToolStream('communicate', () => pendingArgs, {
   cancelOnUnmount: false,
+  retainChunks: false,
   onChunk: (chunk: StreamChunk) => {
     const run = liveRun.value;
     if (!run || run.finished) return;
     if (chunk.type === 'call_timeout') {
-      streamTimedOut.value = chunk.timeoutMs;
+      if (visibleRun.value) streamTimedOut.value = chunk.timeoutMs;
       return;
     }
     const previous = currentTurn.value;
@@ -386,7 +405,7 @@ const stream = useToolStream('communicate', () => pendingArgs, {
       });
       // Tool-result events can arrive before the turn is stored. The next
       // iteration starts only after the preceding tool turn has been saved.
-      if (previous?.calls.length && !previous.savedId) void load();
+      if (visibleRun.value && previous?.calls.length && !previous.savedId) void load();
     }
     const turn = currentTurn.value;
     if (!turn) return;
@@ -411,27 +430,40 @@ const stream = useToolStream('communicate', () => pendingArgs, {
   },
 });
 
-function finishRun(): void {
-  thinking.value = false;
-  clearThinkingTimer();
+function finishRun(reason?: string): void {
   const run = liveRun.value;
-  if (!run) {
-    void load();
-    return;
+  if (!run || run.finished) return;
+  const inView = visibleRun.value !== null;
+  if (inView) {
+    thinking.value = false;
+    clearThinkingTimer();
   }
   const result = stream.result.value as {
+    status?: string;
+    error?: string;
     data?: { conversationId?: string; storedMessageId?: string };
   } | null;
   run.finished = true;
+  if (reason) {
+    emit('sendFailed', { conversationId: run.conversationId, original: run.original, reason });
+  }
   run.replyId = result?.data?.storedMessageId;
   if (run.conversationId) {
-    loadingSavedReply.value = true;
-    void load();
+    if (inView) {
+      loadingSavedReply.value = true;
+      void load();
+    } else {
+      liveRun.value = null;
+    }
   } else {
     const conversationId = result?.data?.conversationId;
-    if (conversationId) {
-      loadingSavedReply.value = true;
-      run.conversationId = conversationId;
+    if (conversationId && !reason) {
+      if (inView) {
+        loadingSavedReply.value = true;
+        run.conversationId = conversationId;
+      } else {
+        liveRun.value = null;
+      }
       emit('created', conversationId);
     } else {
       liveRun.value = null;
@@ -440,17 +472,41 @@ function finishRun(): void {
 }
 
 watch(stream.done, (done) => {
-  if (done) finishRun();
+  if (!done) return;
+  const result = stream.result.value as { status?: string; error?: string } | null;
+  const reason =
+    result?.status === 'error' && result.error !== 'Runtime cancelled'
+      ? friendlyToolError(result.error ?? 'The reply failed.')
+      : undefined;
+  finishRun(reason);
 });
 watch(stream.error, (err) => {
-  if (!err || !liveRun.value) return;
-  streamError.value = friendlyToolError(err);
+  if (!err || !liveRun.value || liveRun.value.finished) return;
   // A rejected Stop request leaves the original stream running.
-  if (!stream.active.value) finishRun();
+  if (stream.active.value) {
+    if (visibleRun.value) streamError.value = friendlyToolError(err);
+  } else {
+    finishRun(friendlyToolError(err));
+  }
+});
+
+const connectionId = computed(() => useWebSocket().getConnectionId());
+const startingSend = shallowRef<AbortController | null>(null);
+watch(connectionId, (id, previous) => {
+  if (previous && previous !== id && liveRun.value && !liveRun.value.finished) {
+    startingSend.value?.abort();
+    if (stream.active.value) stream.detach();
+    finishRun('The connection was interrupted.');
+  }
+  if (id) void load();
+});
+onUnmounted(() => {
+  startingSend.value?.abort();
+  if (stream.active.value) stream.detach();
 });
 
 const waitingForReply = computed(() => {
-  const run = liveRun.value;
+  const run = visibleRun.value;
   if (!run || run.finished) return thinking.value;
   const turn = currentTurn.value;
   return (
@@ -460,20 +516,30 @@ const waitingForReply = computed(() => {
     (run.detail === 'minimal' || !turn?.calls.length)
   );
 });
-const streaming = computed(
-  () => stream.active.value || Boolean(liveRun.value && !liveRun.value.finished),
+const streaming = computed(() => Boolean(visibleRun.value && !visibleRun.value.finished));
+const busy = computed(() =>
+  Boolean(startingSend.value || (liveRun.value && !liveRun.value.finished)),
 );
 
 defineExpose({
-  cancelStream: (): Promise<void> => stream.cancel(),
-  send: async (to: string, message: string, detail: DetailLevel = 'full'): Promise<void> => {
-    if (streaming.value || loadingSavedReply.value) return;
+  cancelStream: async (): Promise<void> => {
+    if (streaming.value) await stream.cancel().catch(() => undefined);
+  },
+  refresh: load,
+  send: async (
+    to: string,
+    message: string,
+    detail: DetailLevel = 'full',
+    original = message,
+  ): Promise<void> => {
+    if (busy.value || loadingSavedReply.value) return;
     streamError.value = null;
     streamTimedOut.value = null;
     thinking.value = false;
     clearThinkingTimer();
     liveRun.value = {
       conversationId: props.conversationId,
+      original,
       outbound: {
         id: `live-outbound-${++sendSeq}`,
         parentId: null,
@@ -496,17 +562,22 @@ defineExpose({
       conversationId: props.conversationId ?? undefined,
       detail,
     };
+    const controller = new AbortController();
+    startingSend.value = controller;
     try {
-      await stream.start();
+      await stream.start(AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]));
     } catch (err) {
-      if (!liveRun.value) return;
-      streamError.value = friendlyToolError(err);
-      finishRun();
+      if (!controller.signal.aborted) finishRun(friendlyToolError(err));
+    } finally {
+      startingSend.value = null;
     }
   },
   streaming,
+  busy,
+  canStop: computed(() => streaming.value && stream.active.value),
+  stopping: computed(() => streaming.value && stream.cancelling.value),
   loadingSavedReply,
-  hasDraftMessage: computed(() => liveRun.value?.outbound.conversationId === ''),
+  hasDraftMessage: computed(() => visibleRun.value?.outbound.conversationId === ''),
   // Breadcrumb jump (dock sub-chat): scroll the main thread to a message by id.
   scrollToMessage,
   // Reply target for the CURRENT thread, derived from its own loaded messages
@@ -534,7 +605,7 @@ watch(
     messages.value = [];
     error.value = null;
     if (liveRun.value?.conversationId !== conversationId) {
-      liveRun.value = null;
+      if (liveRun.value?.finished) liveRun.value = null;
       streamError.value = null;
       streamTimedOut.value = null;
       loadingSavedReply.value = false;

@@ -11,7 +11,7 @@ export interface UseToolStreamOptions<TChunk extends StreamChunk> {
 }
 
 export interface UseToolStreamReturn<TChunk extends StreamChunk> {
-  start(): Promise<void>;
+  start(signal?: AbortSignal): Promise<void>;
   cancel(): Promise<void>;
   detach(): void;
   chunks: Ref<TChunk[]>;
@@ -58,7 +58,7 @@ export function useToolStream<TChunk extends StreamChunk = StreamChunk>(
   let terminalGeneration: number | null = null;
   let cancelRequest: Promise<void> | null = null;
 
-  async function start(): Promise<void> {
+  async function start(signal?: AbortSignal): Promise<void> {
     // Cancel any in-flight stream before starting a new one. A denied cancel
     // (e.g. cancel_stream missing from the caller's grant) must not block the
     // new stream: log/ignore and proceed — the stale handler is generation-
@@ -70,6 +70,7 @@ export function useToolStream<TChunk extends StreamChunk = StreamChunk>(
         console.warn('Tool stream cancel failed; starting the next stream anyway', err);
       }
     }
+    signal?.throwIfAborted();
 
     done.value = false;
     error.value = null;
@@ -99,11 +100,14 @@ export function useToolStream<TChunk extends StreamChunk = StreamChunk>(
           'X-Stream-Connection': cid,
         },
         body: JSON.stringify({ tool: toolName, args: getArgs() }),
+        ...(signal ? { signal } : {}),
       });
     } catch (err) {
+      if (signal?.aborted) throw err;
       error.value = `Network error: ${String(err)}`;
       return;
     }
+    signal?.throwIfAborted();
 
     if (res.status === 401) {
       // Match useLegionApi.execute: an expired/invalid session must clear the
@@ -119,6 +123,7 @@ export function useToolStream<TChunk extends StreamChunk = StreamChunk>(
     }
 
     const body = (await res.json()) as { streamId: string; conversationId: string };
+    signal?.throwIfAborted();
     const streamGeneration = ++generation;
     terminalGeneration = null;
     activeStreamId = body.streamId;
