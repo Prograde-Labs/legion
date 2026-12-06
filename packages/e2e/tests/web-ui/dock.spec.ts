@@ -22,8 +22,12 @@ test.describe('Tool dock', () => {
     );
   });
 
-  test('clicking a tool chip opens the dock tab and closing works', async ({ authPage, api }) => {
+  test('tool details resize on desktop and become a modal at narrower widths', async ({
+    authPage,
+    api,
+  }, info) => {
     const { page } = authPage;
+    await page.setViewportSize({ width: 1440, height: 900 });
     const agent = `dock-agent-${Date.now()}`;
     data(
       await api.execute(token, 'create_agent', {
@@ -53,8 +57,24 @@ test.describe('Tool dock', () => {
     const dock = page.locator('[data-test="dock-root"]');
     await expect(dock).toBeVisible();
     await expect(page.locator('[data-test="dock-tab"]').first()).toBeVisible();
+    await expect(dock).toHaveAttribute('role', 'complementary');
+    const width = (await dock.boundingBox())!.width;
+    await page.getByRole('separator', { name: 'Resize chat details' }).press('ArrowLeft');
+    expect((await dock.boundingBox())!.width).toBeGreaterThan(width);
+    await expect(page.getByRole('textbox', { name: 'Message' })).toBeInViewport();
+    await page.screenshot({ path: info.outputPath('desktop-details.png') });
 
-    await page.locator('[data-test="dock-tab-close"]').first().click();
+    await page.setViewportSize({ width: 390, height: 740 });
+    const dialog = page.getByRole('dialog', { name: 'Chat details' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Close chat details' })).toBeFocused();
+    await expect(dialog.locator('[data-test="panel-tool"]')).toContainText('list_participants');
+    await page.screenshot({ path: info.outputPath('phone-details.png') });
+    await page.keyboard.press('Escape');
     await expect(dock).toBeHidden();
+    await expect(chip).toBeFocused();
+    await chip.click();
+    await dialog.locator('[data-test="dock-tab-close"]').first().click();
+    await expect(dialog).toBeHidden();
   });
 });

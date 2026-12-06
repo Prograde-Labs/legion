@@ -69,7 +69,7 @@ onUnmounted(() => desktopSidebar.removeEventListener('change', closeDrawerOnWide
 async function openDrawer(): Promise<void> {
   drawerOpen.value = true;
   await nextTick();
-  drawer.value?.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
+  drawer.value?.querySelector<HTMLElement>('h2')?.focus({ preventScroll: true });
 }
 
 async function closeDrawer(selected = false): Promise<void> {
@@ -77,6 +77,21 @@ async function closeDrawer(selected = false): Promise<void> {
   drawerOpen.value = false;
   await nextTick();
   (selected ? threadHeading.value : drawerToggle.value)?.focus();
+}
+
+function wrapDrawerFocus(event: KeyboardEvent): void {
+  if (!drawerOpen.value || !drawer.value) return;
+  const controls = [...drawer.value.querySelectorAll<HTMLElement>('button:not(:disabled), input')];
+  const first = controls[0];
+  const last = controls.at(-1);
+  const focused = document.activeElement;
+  if (event.shiftKey && (focused === first || focused === drawer.value.querySelector('h2'))) {
+    event.preventDefault();
+    last?.focus();
+  } else if (!event.shiftKey && focused === last) {
+    event.preventDefault();
+    first?.focus();
+  }
 }
 
 // Route param -> shared activeId
@@ -121,9 +136,14 @@ const draft = computed({
   get: () => drafts.value.get(activeId.value) ?? '',
   set: (text) => setDraft(activeId.value, text),
 });
-const title = computed(
-  () => store.byId(activeId.value)?.title || (activeId.value ? 'Conversation' : 'New conversation'),
-);
+const title = computed(() => {
+  const conversation = store.byId(activeId.value);
+  return conversation
+    ? store.label(conversation)
+    : activeId.value
+      ? 'Conversation'
+      : 'New conversation';
+});
 
 // Right dock (spec §5): one dock per ChatView; conversation switches restore
 // that conversation's persisted tab set. Watch extends the route->store glue
@@ -345,9 +365,12 @@ function onDockJump(messageId: string): void {
       id="chat-conversations"
       ref="drawer"
       aria-labelledby="chat-conversations-heading"
+      :role="drawerOpen ? 'dialog' : undefined"
+      :aria-modal="drawerOpen || undefined"
       class="flex w-72 shrink-0 flex-col border-r border-line bg-bg max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:w-[min(20rem,90vw)] lg:w-80"
       :class="{ 'max-md:hidden': !drawerOpen }"
       @keydown.esc.stop="closeDrawer()"
+      @keydown.tab="wrapDrawerFocus"
     >
       <ConversationList @select="onSelect">
         <template v-if="drawerOpen" #header-actions>
@@ -380,6 +403,7 @@ function onDockJump(messageId: string): void {
         <h1 ref="threadHeading" tabindex="-1" class="truncate text-sm font-semibold">
           {{ title }}
         </h1>
+        <div id="chat-thread-actions" class="ml-auto flex shrink-0 items-center" />
         <button
           ref="dockToggle"
           type="button"
@@ -387,7 +411,7 @@ function onDockJump(messageId: string): void {
           aria-label="Chat details"
           :aria-expanded="dock.isOpen.value"
           :aria-controls="dock.isOpen.value ? 'chat-details' : undefined"
-          class="ml-auto flex shrink-0 items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium text-muted hover:bg-surface-raised hover:text-ink"
+          class="flex shrink-0 items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium text-muted hover:bg-surface-raised hover:text-ink"
           :class="{ 'bg-accent-soft text-accent': dock.isOpen.value }"
           @click="toggleDock"
         >
@@ -407,6 +431,7 @@ function onDockJump(messageId: string): void {
       <Thread
         ref="threadRef"
         :conversation-id="activeId"
+        compact-target="#chat-thread-actions"
         @open="onChipOpen"
         @created="onCreated"
         @send-failed="onSendFailed"

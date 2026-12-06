@@ -53,30 +53,31 @@ Chat file paths above are relative to `packages/web/src/chat/`, except `AppShell
 ## Tasks
 
 - [~] 1. Make the chat frame fit desktop and phone viewports. Give the thread the available space and keep the in-flow composer reachable when the visual viewport shrinks. Preserve scroll ownership and existing routes.
-      files: `packages/web/src/shell/AppShell.vue`, `packages/web/src/chat/ChatView.vue`, `packages/web/src/chat/ChatView.test.ts`
-      commits: [6eee6f2]
+  files: `packages/web/src/shell/AppShell.vue`, `packages/web/src/chat/ChatView.vue`, `packages/web/src/chat/ChatView.test.ts`
+  commits: [6eee6f2]
 - [~] 2. Make conversations easy to find and switch. Give the list a clear active state and consistent selection behavior. On mobile, label the drawer, support Escape and backdrop dismissal, and restore focus appropriately on dismiss or selection.
-      files: `packages/web/src/chat/ChatView.vue`, `packages/web/src/chat/ConversationList.vue`, `packages/web/src/chat/ChatView.test.ts`, `packages/web/src/chat/ConversationList.test.ts`
-      commits: [2e12983, 77ce011]
+  files: `packages/web/src/chat/ChatView.vue`, `packages/web/src/chat/ConversationList.vue`, `packages/web/src/chat/ChatView.test.ts`, `packages/web/src/chat/ConversationList.test.ts`
+  commits: [2e12983, 77ce011]
 - [~] 3. Refresh the visual hierarchy of the thread. Align the transcript and composer, make the primary and secondary controls visually distinct, and apply consistent spacing, type, surfaces, and empty states. Keep message and branch actions reachable on touch and keyboard, contain wide content, and retain shared rendering for live and saved replies.
-      files: `packages/web/src/chat/Thread.vue`, `packages/web/src/chat/MessagePart.vue`, `packages/web/src/chat/MessagePart.test.ts`, `packages/web/src/chat/ChatView.vue`
-      commits: [078003c]
+  files: `packages/web/src/chat/Thread.vue`, `packages/web/src/chat/MessagePart.vue`, `packages/web/src/chat/MessagePart.test.ts`, `packages/web/src/chat/ChatView.vue`
+  commits: [078003c]
 - [~] 4. Make following the conversation predictable. Keep the reader’s position across live updates, content resizing, and the saved-reply handoff. Add a keyboard-accessible “Jump to latest” control and preserve intentional deep-link jumps.
-      files: `packages/web/src/chat/Thread.vue`, `packages/web/src/chat/Thread.test.ts`
-      commits: [e2aaa1d]
+  files: `packages/web/src/chat/Thread.vue`, `packages/web/src/chat/Thread.test.ts`
+  commits: [e2aaa1d]
 - [~] 5. Give each conversation its own draft during navigation in the open tab. Keep the multiline composer stable on touch and with a desktop keyboard. Preserve follow-up text when a new chat gains a saved ID. Cover input method composition and the transition with focused tests.
-      files: `packages/web/src/chat/ChatView.vue`, `packages/web/src/chat/Composer.vue`, `packages/web/src/chat/Composer.test.ts`, `packages/web/src/chat/ChatView.test.ts`
-      commits: [5d72cff]
+  files: `packages/web/src/chat/ChatView.vue`, `packages/web/src/chat/Composer.vue`, `packages/web/src/chat/Composer.test.ts`, `packages/web/src/chat/ChatView.test.ts`
+  commits: [5d72cff]
 - [~] 6. Make submission and recovery explicit. Keep draft text when a request fails, preserve any newer text, and apply delayed results only to the originating conversation. Give send, stop, and interrupted delivery distinct states. One reply can be sent at a time from the chat view, including while browsing another conversation. Refresh saved history before offering recovery from uncertain delivery; do not automatically resend.
-      files: `packages/web/src/chat/Thread.vue`, `packages/web/src/chat/Thread.test.ts`, `packages/web/src/chat/ChatView.vue`, `packages/web/src/chat/ChatView.test.ts`, `packages/web/src/chat/Composer.vue`, `packages/web/src/composables/useToolStream.ts`, `packages/web/src/composables/useConversations.ts`
-      commits: [3165859]
+  files: `packages/web/src/chat/Thread.vue`, `packages/web/src/chat/Thread.test.ts`, `packages/web/src/chat/ChatView.vue`, `packages/web/src/chat/ChatView.test.ts`, `packages/web/src/chat/Composer.vue`, `packages/web/src/composables/useToolStream.ts`, `packages/web/src/composables/useConversations.ts`
+  commits: [3165859]
 - [~] 7. Redesign the right-side dock. Give the dock a clearly labeled opener and header. On desktop, bound the resizable pane so the thread stays readable; use the overlay before the split becomes cramped. Keep tabs and their actions usable at both widths. In the overlay, keep focus within the pane, support Escape and an explicit Close control, and return focus to the opener on dismissal.
-      files: `packages/web/src/chat/ChatView.vue`, `packages/web/src/chat/ChatView.test.ts`, `packages/web/src/chat/MessagePart.vue`, `packages/web/src/panels/DockPanel.vue`, `packages/web/src/panels/DockPanel.test.ts`
-      commits: [356b371]
+  files: `packages/web/src/chat/ChatView.vue`, `packages/web/src/chat/ChatView.test.ts`, `packages/web/src/chat/MessagePart.vue`, `packages/web/src/panels/DockPanel.vue`, `packages/web/src/panels/DockPanel.test.ts`
+  commits: [356b371]
 - [~] 8. Reposition Send and Stop in the same bottom-right composer slot. Keep a full touch target, accessible control names, and consistent alignment as the input grows. Preserve the existing keyboard shortcuts.
-      files: `packages/web/src/chat/Composer.vue`, `packages/web/src/chat/Composer.test.ts`
-- [ ] 9. Exercise the finished flow in Chromium at desktop and narrow touch viewports. Cover switch-and-return with drafts, composing during streaming, reading position and handoff, focus, and recovery from failure or interruption. Inspect screenshots with the right pane open and the composer empty, multiline, and streaming. Check a reduced-height viewport and record what remains unverified on physical devices.
-      files: `packages/e2e/tests/web-ui/chat.spec.ts`
+  files: `packages/web/src/chat/Composer.vue`, `packages/web/src/chat/Composer.test.ts`
+  commits: [51325fc]
+- [~] 9. Exercise the finished flow in Chromium at desktop and narrow touch viewports. Cover switch-and-return with drafts, composing during streaming, reading position and handoff, focus, and recovery from failure or interruption. Inspect screenshots with the right pane open and the composer empty, multiline, and streaming. Check a reduced-height viewport and record what remains unverified on physical devices.
+      files: `packages/e2e/tests/web-ui/chat.spec.ts`, `packages/e2e/tests/web-ui/dock.spec.ts`, `packages/web/src/chat/ChatView.vue`, `packages/web/src/chat/ChatView.test.ts`, `packages/web/src/chat/ConversationList.vue`, `packages/web/src/chat/Thread.vue`, `packages/web/src/composables/useConversations.ts`, `packages/web/src/panels/ToolDetailPanel.vue`
 
 ## Log
 
@@ -84,3 +85,5 @@ Chat file paths above are relative to `packages/web/src/chat/`, except `AppShell
 - User requested one consolidated spec and code review at the end. Keep test-first coverage for behavior changes.
 - User approved the revised plan.
 - User asked to match the Processes directory style. Conversation navigation uses the same desktop widths, inset search, top action, and selected-row treatment.
+- Inspected desktop and phone screenshots from Chromium. Gave untitled chats participant-name labels, moved compaction into the desktop/mobile thread header, and opened tool results by default. On phones, moving focus to the directory heading avoids opening the keyboard until the reader selects Search.
+- All six focused Chromium cases passed against the built web client. Physical-device keyboard behavior has not been tested.

@@ -72,7 +72,7 @@ test.describe('Chat UI', () => {
   test('keeps reasoning open as a live reply becomes conversation history', async ({
     authPage,
     api,
-  }) => {
+  }, info) => {
     const { page } = authPage;
     const agent = `reasoning-agent-${Date.now()}`;
     data(
@@ -101,6 +101,8 @@ test.describe('Chat UI', () => {
 
     const reasoning = page.locator('details[data-reasoning]', { hasText: 'final reasoning' });
     try {
+      await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled();
+      await page.screenshot({ path: info.outputPath('desktop-streaming.png') });
       await reasoning.locator('summary').click();
       await expect(reasoning).toHaveJSProperty('open', true);
       await expect(page).toHaveURL(/#\/chat\/[^/]+$/);
@@ -122,5 +124,129 @@ test.describe('Chat UI', () => {
     await expect(page.getByText('final reasoning answer', { exact: true })).toHaveCount(1);
     await expect(page.getByRole('button', { name: 'list_participants' })).toBeEnabled();
     await expect(page.locator('[data-test="composer-send"]')).toBeEnabled();
+  });
+
+  test('keeps a desktop reader in place through a second reply', async ({
+    authPage,
+    api,
+  }, info) => {
+    const { page } = authPage;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const agent = `reading-agent-${Date.now()}`;
+    data(
+      await api.execute(token, 'create_agent', {
+        id: agent,
+        name: 'Reading agent',
+        systemPrompt: 'You are a deterministic e2e agent.',
+        model: { provider: 'chat-e2e-provider', model: 'mock-model' },
+        tools: {},
+      }),
+    );
+    const { conversationId } = data<{ conversationId: string }>(
+      await api.execute(token, 'communicate', {
+        to: agent,
+        message: [
+          ...Array.from({ length: 65 }, (_, i) => `Paragraph ${i + 1} for the reading test.`),
+          `\`\`\`text\n${'a long code line '.repeat(80)}\n\`\`\``,
+          `| ${'Wide heading '.repeat(20)} | Value |\n| --- | --- |\n| One | Two |`,
+        ].join('\n\n'),
+      }),
+    );
+    await page.goto(`/#/chat/${conversationId}`);
+    const transcript = page.getByRole('region', { name: 'Conversation messages' });
+    const jump = page.getByRole('button', { name: /Jump to latest/ });
+    await expect(transcript.getByText('Paragraph 1 for the reading test.')).toBeAttached();
+    expect(await transcript.evaluate((el) => el.scrollWidth)).toBeLessThanOrEqual(
+      await transcript.evaluate((el) => el.clientWidth),
+    );
+    await transcript.evaluate((el) => (el.scrollTop = 90));
+    await expect(jump).toBeVisible();
+    const input = page.getByRole('textbox', { name: 'Message' });
+    await input.fill('A second message\nwith another line');
+    await page.screenshot({ path: info.outputPath('desktop-multiline.png') });
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(transcript.getByText('mock response', { exact: true })).toHaveCount(2);
+    await expect(page.locator('[data-test="streaming-part"]')).toHaveCount(0);
+    expect(await transcript.evaluate((el) => el.scrollTop)).toBe(90);
+    await jump.click();
+    await expect(jump).toBeHidden();
+    await expect(transcript.getByText('mock response', { exact: true }).last()).toBeInViewport();
+  });
+
+  test.describe('phone chat', () => {
+    test.use({
+      viewport: { width: 390, height: 740 },
+      isMobile: true,
+      hasTouch: true,
+    });
+
+    test('switches drafts, recovers a failed send, and fits landscape', async ({
+      authPage,
+      api,
+    }, info) => {
+      const { page } = authPage;
+      const agent = `phone-agent-${Date.now()}`;
+      data(
+        await api.execute(token, 'create_agent', {
+          id: agent,
+          name: 'Phone agent',
+          systemPrompt: 'You are a deterministic e2e agent.',
+          model: { provider: 'chat-e2e-provider', model: 'mock-model' },
+          tools: {},
+        }),
+      );
+      const first = data<{ conversationId: string }>(
+        await api.execute(token, 'communicate', { to: agent, message: 'First phone thread' }),
+      );
+      const second = data<{ conversationId: string }>(
+        await api.execute(token, 'communicate', { to: agent, message: 'Second phone thread' }),
+      );
+      await page.goto(`/#/chat/${first.conversationId}`);
+      const input = page.getByRole('textbox', { name: 'Message' });
+      await expect(input).toBeInViewport();
+      await page.screenshot({ path: info.outputPath('phone-empty-composer.png') });
+      await input.fill('first draft\nsecond line');
+      await page.getByRole('button', { name: 'Open conversations' }).tap();
+      const directory = page.getByRole('dialog', { name: 'Conversations' });
+      await expect(directory.getByRole('heading')).toBeFocused();
+      await expect(
+        directory.getByRole('searchbox', { name: 'Search conversations' }),
+      ).toBeVisible();
+      await expect(directory.locator(`[data-id="${first.conversationId}"]`)).toContainText(
+        'Phone agent',
+      );
+      await page.screenshot({ path: info.outputPath('phone-directory.png') });
+      await page.locator(`[data-id="${second.conversationId}"] button`).first().tap();
+      await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
+      await expect(input).toBeEmpty();
+      await input.fill('different draft');
+      await page.getByRole('button', { name: 'Open conversations' }).tap();
+      await page.locator(`[data-id="${first.conversationId}"] button`).first().tap();
+      await expect(input).toHaveValue('first draft\nsecond line');
+
+      let sends = 0;
+      await page.route('**/api/execute', async (route) => {
+        if (route.request().postDataJSON()?.tool === 'communicate') {
+          sends++;
+          await route.abort('connectionreset');
+        } else await route.continue();
+      });
+      const send = page.getByRole('button', { name: 'Send', exact: true });
+      await send.tap();
+      await expect(
+        page.getByText('Delivery could not be confirmed.', { exact: false }),
+      ).toBeVisible();
+      await expect(send).toBeDisabled();
+      await expect(input).toHaveValue('first draft\nsecond line');
+      await page.getByRole('button', { name: 'Refresh conversation', exact: true }).tap();
+      await expect(send).toBeEnabled();
+      expect(sends).toBe(1);
+      await page.getByRole('button', { name: 'Dismiss', exact: true }).tap();
+
+      await page.setViewportSize({ width: 740, height: 320 });
+      await expect(input).toBeInViewport();
+      await expect(send).toBeInViewport();
+      await page.screenshot({ path: info.outputPath('phone-landscape.png') });
+    });
   });
 });

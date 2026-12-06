@@ -22,6 +22,7 @@ type MessageWithAlternates = MessageData & {
 const props = defineProps<{
   conversationId: string | null;
   highlight?: { outboundMessageId?: string; replyMessageId?: string } | null;
+  compactTarget?: string;
 }>();
 
 const emit = defineEmits<{
@@ -693,42 +694,45 @@ watch(
       active chain through an agent summarizer. Hidden in draft mode (no
       conversationId) and unless the tool-access gate returns 'auto'.
     -->
-    <div
-      v-if="conversationId && canCompact"
-      class="mx-auto flex w-full max-w-3xl shrink-0 items-center justify-end gap-2 px-4 pt-1 md:px-6"
-    >
-      <button
-        v-if="!compactConfirm"
-        type="button"
-        data-test="compact-btn"
-        class="rounded px-2 py-0.5 text-xs text-muted hover:bg-surface"
-        :disabled="compacting"
-        @click="compactConfirm = true"
+    <Teleport defer :to="compactTarget || 'body'" :disabled="!compactTarget">
+      <div
+        v-if="conversationId && canCompact"
+        class="flex items-center justify-end gap-2"
+        :class="{ 'mx-auto w-full max-w-3xl shrink-0 px-4 pt-1 md:px-6': !compactTarget }"
       >
-        Compact
-      </button>
-      <template v-else>
-        <span class="text-xs text-muted">Compact history via summarizer?</span>
         <button
+          v-if="!compactConfirm"
           type="button"
-          data-test="compact-confirm"
-          class="rounded bg-accent px-2 py-0.5 text-xs text-on-accent"
+          data-test="compact-btn"
+          class="rounded-md px-2.5 py-2 text-xs text-muted hover:bg-surface-raised hover:text-ink"
           :disabled="compacting"
-          @click="compact()"
+          @click="compactConfirm = true"
         >
-          Yes
+          Compact
         </button>
-        <button
-          type="button"
-          data-test="compact-cancel"
-          class="rounded px-2 py-0.5 text-xs text-muted"
-          :disabled="compacting"
-          @click="compactConfirm = false"
-        >
-          Cancel
-        </button>
-      </template>
-    </div>
+        <template v-else>
+          <span class="text-xs text-muted">Compact history?</span>
+          <button
+            type="button"
+            data-test="compact-confirm"
+            class="rounded bg-accent px-2 py-0.5 text-xs text-on-accent"
+            :disabled="compacting"
+            @click="compact()"
+          >
+            Yes
+          </button>
+          <button
+            type="button"
+            data-test="compact-cancel"
+            class="rounded px-2 py-0.5 text-xs text-muted"
+            :disabled="compacting"
+            @click="compactConfirm = false"
+          >
+            Cancel
+          </button>
+        </template>
+      </div>
+    </Teleport>
     <div
       ref="tailEl"
       data-test="chat-transcript"

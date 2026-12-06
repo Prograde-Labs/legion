@@ -73,7 +73,7 @@ function onSearch(event: Event): void {
 <template>
   <div class="flex h-full min-h-0 flex-col">
     <div class="flex shrink-0 items-center justify-between gap-2 px-4 pb-2 pt-4">
-      <h2 id="chat-conversations-heading" class="text-base font-semibold text-ink">
+      <h2 id="chat-conversations-heading" tabindex="-1" class="text-base font-semibold text-ink">
         Conversations
       </h2>
       <slot name="header-actions" />
@@ -127,8 +127,13 @@ function onSearch(event: Event): void {
           @click="emit('select', c.id)"
         >
           <span class="flex items-center gap-2">
-            <span class="truncate text-sm font-medium text-ink">{{ c.title ?? c.id }}</span>
-            <span class="ml-auto shrink-0 text-xs text-muted">{{ timeAgo(c.updatedAt) }}</span>
+            <span class="truncate text-sm font-medium text-ink">{{ store.label(c) }}</span>
+            <time
+              class="ml-auto shrink-0 text-xs text-muted"
+              :datetime="c.updatedAt"
+              :title="new Date(c.updatedAt).toLocaleString()"
+              >{{ timeAgo(c.updatedAt) }}</time
+            >
             <span
               v-if="(approvals.pendingByConversation.value.get(c.id) ?? 0) > 0"
               data-test="conv-pending"
@@ -149,7 +154,14 @@ function onSearch(event: Event): void {
               class="rounded-full bg-bg px-1.5 py-0.5 text-accent"
               >{{ initial.text }}</span
             >
-            <span class="truncate">{{ c.participants.join(', ') }}</span>
+            <span class="truncate">
+              {{
+                (c.resolvedTitle || c.title || c.sharedTitle) && store.counterparts(c).length
+                  ? `${store.counterparts(c).join(', ')} · `
+                  : ''
+              }}{{ c.messageCount }}
+              {{ c.messageCount === 1 ? 'message' : 'messages' }}
+            </span>
           </span>
         </button>
         <button
@@ -158,7 +170,7 @@ function onSearch(event: Event): void {
           data-test="conv-delete"
           :disabled="deletingId === c.id"
           class="mr-1 shrink-0 rounded-lg px-2 py-2 text-xs text-muted hover:text-danger disabled:opacity-50"
-          :aria-label="`Delete conversation ${c.title ?? c.id}`"
+          :aria-label="`Delete conversation ${store.label(c)}`"
           title="Delete conversation"
           @click="removeConversation(c.id)"
         >
