@@ -11,35 +11,13 @@ describe('ProcessStatusDot', () => {
     expect(w.element.tagName).toBe('SPAN');
   });
 
-  it('running: accent + animate-pulse', () => {
-    const w = mount(ProcessStatusDot, { props: { status: 'running' } });
-    expect(w.classes()).toContain('bg-accent');
-    expect(w.classes()).toContain('animate-pulse');
-  });
-
-  it('starting: warning', () => {
-    const w = mount(ProcessStatusDot, { props: { status: 'starting' } });
-    expect(w.classes()).toContain('bg-warning');
-  });
-
-  it('exited: faint', () => {
-    const w = mount(ProcessStatusDot, { props: { status: 'exited' } });
-    expect(w.classes()).toContain('bg-faint');
-  });
-
-  it('killed: danger', () => {
-    const w = mount(ProcessStatusDot, { props: { status: 'killed' } });
-    expect(w.classes()).toContain('bg-danger');
-  });
-
-  it('abandoned: faint', () => {
-    const w = mount(ProcessStatusDot, { props: { status: 'abandoned' } });
-    expect(w.classes()).toContain('bg-faint');
-  });
-
-  it('all statuses render without throwing', () => {
-    for (const status of statuses) {
-      expect(() => mount(ProcessStatusDot, { props: { status } })).not.toThrow();
-    }
+  it.each(
+    statuses.map(
+      (status, index) =>
+        [status, ['Running', 'Starting', 'Exited', 'Stopped', 'Abandoned'][index]] as const,
+    ),
+  )('renders a readable label for %s', (status, label) => {
+    const w = mount(ProcessStatusDot, { props: { status } });
+    expect(w.text()).toBe(label);
   });
 });

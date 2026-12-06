@@ -10,21 +10,28 @@ let consumerCount = 0;
 let pollInterval: ReturnType<typeof setInterval> | null = null;
 /** Bumped on reset so an in-flight refresh cannot repopulate the store after logout. */
 let generation = 0;
+let latestRequest = 0;
 
 async function refresh(): Promise<void> {
   const requestGeneration = generation;
+  const request = ++latestRequest;
+  const isCurrent = () => requestGeneration === generation && request === latestRequest;
   const { execute } = useLegionApi();
   loading.value = true;
   try {
-    const result = await execute<ProcessHandle[]>('list_processes', { status: 'all' });
-    if (requestGeneration !== generation) return; // reset while in flight — stale identity
+    const result = await execute<ProcessHandle[]>(
+      'list_processes',
+      { status: 'all' },
+      AbortSignal.timeout(15_000),
+    );
+    if (!isCurrent()) return;
     processes.value = result;
     error.value = null;
   } catch (e) {
-    if (requestGeneration !== generation) return;
+    if (!isCurrent()) return;
     error.value = e instanceof Error ? e.message : String(e);
   } finally {
-    if (requestGeneration === generation) loading.value = false;
+    if (isCurrent()) loading.value = false;
   }
 }
 
@@ -47,7 +54,7 @@ export function useProcesses() {
     pollInterval = setInterval(() => {
       // Background tabs do not need fresh process lists; resume on the next tick
       // after visibility returns.
-      if (typeof document !== 'undefined' && document.hidden) return;
+      if (loading.value || (typeof document !== 'undefined' && document.hidden)) return;
       void refresh();
     }, 5000);
   }

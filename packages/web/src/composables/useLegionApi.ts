@@ -11,7 +11,7 @@ export function useLegionApi() {
     string | null
   >;
 
-  async function execute<T>(tool: string, args: unknown = {}): Promise<T> {
+  async function execute<T>(tool: string, args: unknown = {}, signal?: AbortSignal): Promise<T> {
     const res = await fetch('/api/execute?stream=false', {
       method: 'POST',
       headers: {
@@ -19,6 +19,7 @@ export function useLegionApi() {
         Authorization: `Bearer ${auth.getToken() ?? ''}`,
       },
       body: JSON.stringify({ tool, args }),
+      ...(signal ? { signal } : {}),
     });
     if (res.status === 401) {
       auth.logout();

@@ -13,6 +13,7 @@ export interface UseToolStreamOptions<TChunk extends StreamChunk> {
 export interface UseToolStreamReturn<TChunk extends StreamChunk> {
   start(): Promise<void>;
   cancel(): Promise<void>;
+  detach(): void;
   chunks: Ref<TChunk[]>;
   done: Ref<boolean>;
   error: Ref<string | null>;
@@ -219,5 +220,20 @@ export function useToolStream<TChunk extends StreamChunk = StreamChunk>(
     if (options.cancelOnUnmount !== false) void cancel().catch(() => undefined);
   });
 
-  return { start, cancel, chunks, done, error, active, cancelling, conversationId, result };
+  return {
+    start,
+    cancel,
+    detach: () => {
+      if (activeStreamId) ws.ignoreStream(activeStreamId);
+      cancelRequest = null;
+      cleanup(generation);
+    },
+    chunks,
+    done,
+    error,
+    active,
+    cancelling,
+    conversationId,
+    result,
+  };
 }
