@@ -71,17 +71,34 @@ function onSearch(event: Event): void {
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-1 flex-col gap-2 px-2 pb-2">
-    <input
-      type="search"
-      data-test="conv-search"
-      :value="store.filter.value.search"
-      aria-label="Search conversations"
-      placeholder="Search conversations"
-      class="mx-1 rounded-lg border border-line bg-bg px-3 py-2 text-base placeholder:text-faint md:text-sm"
-      @input="onSearch"
-    />
-    <div class="min-h-0 flex-1 space-y-1 overflow-y-auto">
+  <div class="flex h-full min-h-0 flex-col">
+    <div class="flex shrink-0 items-center justify-between gap-2 px-4 pb-2 pt-4">
+      <h2 id="chat-conversations-heading" class="text-base font-semibold text-ink">
+        Conversations
+      </h2>
+      <slot name="header-actions" />
+      <button
+        type="button"
+        data-test="new-conv"
+        aria-label="New conversation"
+        class="shrink-0 rounded bg-accent-soft px-3 py-1.5 text-xs font-medium text-accent hover:brightness-110"
+        @click="emit('select', null)"
+      >
+        New conversation
+      </button>
+    </div>
+    <div class="shrink-0 border-b border-line px-4 pb-3">
+      <input
+        type="search"
+        data-test="conv-search"
+        :value="store.filter.value.search"
+        aria-label="Search conversations"
+        placeholder="Search conversations"
+        class="w-full rounded border border-line bg-bg px-2 py-1.5 text-base text-ink outline-none focus:border-accent/50 md:text-sm"
+        @input="onSearch"
+      />
+    </div>
+    <div class="min-h-0 flex-1 divide-y divide-line overflow-y-auto">
       <div
         v-if="deleteError"
         data-test="conv-delete-error"
@@ -96,12 +113,16 @@ function onSearch(event: Event): void {
         data-test="conv-row"
         :data-id="c.id"
         :data-pending="approvals.pendingByConversation.value.has(c.id) ? 'true' : 'false'"
-        class="flex min-w-0 items-center rounded-lg hover:bg-bg"
-        :class="{ 'bg-accent-soft hover:bg-accent-soft': store.activeId.value === c.id }"
+        class="flex min-w-0 items-center border-l-2 hover:bg-surface-raised"
+        :class="
+          store.activeId.value === c.id
+            ? 'border-l-accent bg-surface-raised'
+            : 'border-l-transparent'
+        "
       >
         <button
           type="button"
-          class="min-w-0 flex-1 rounded-lg px-3 py-2.5 text-left"
+          class="min-w-0 flex-1 px-4 py-3 text-left focus-visible:outline-accent"
           :aria-current="store.activeId.value === c.id ? 'page' : undefined"
           @click="emit('select', c.id)"
         >
@@ -144,17 +165,9 @@ function onSearch(event: Event): void {
           🗑
         </button>
       </div>
-      <p v-if="!sorted.length" class="px-3 py-4 text-sm text-muted">
+      <p v-if="!sorted.length" class="px-4 py-5 text-sm text-muted">
         {{ store.filter.value.search ? 'No matching conversations.' : 'No conversations yet.' }}
       </p>
     </div>
-    <button
-      type="button"
-      data-test="new-conv"
-      class="rounded-lg bg-accent-soft px-3 py-2.5 text-left text-sm font-medium text-accent hover:bg-bg"
-      @click="emit('select', null)"
-    >
-      ＋ New conversation
-    </button>
   </div>
 </template>

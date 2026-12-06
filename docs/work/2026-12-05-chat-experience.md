@@ -78,3 +78,4 @@ Chat file paths above are relative to `packages/web/src/chat/`, except `AppShell
 - Started a chat-specific draft for PR #29. The existing cancellation follow-up draft is a separate change.
 - User requested one consolidated spec and code review at the end. Keep test-first coverage for behavior changes.
 - User approved the revised plan.
+- User asked to match the Processes directory style. Conversation navigation uses the same desktop widths, inset search, top action, and selected-row treatment.

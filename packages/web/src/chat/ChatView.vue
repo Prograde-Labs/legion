@@ -232,21 +232,21 @@ function onDockJump(messageId: string): void {
       id="chat-conversations"
       ref="drawer"
       aria-labelledby="chat-conversations-heading"
-      class="flex w-[17rem] shrink-0 flex-col border-r border-line bg-surface max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:w-[min(20rem,90vw)]"
+      class="flex w-72 shrink-0 flex-col border-r border-line bg-bg max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:w-[min(20rem,90vw)] lg:w-80"
       :class="{ 'max-md:hidden': !drawerOpen }"
       @keydown.esc.stop="closeDrawer()"
     >
-      <div class="flex min-h-12 shrink-0 items-center justify-between gap-2 px-4">
-        <h2 id="chat-conversations-heading" class="text-sm font-semibold">Conversations</h2>
-        <button
-          type="button"
-          class="rounded-lg px-3 py-2 text-sm text-muted hover:bg-bg md:hidden"
-          @click="closeDrawer()"
-        >
-          Close
-        </button>
-      </div>
-      <ConversationList @select="onSelect" />
+      <ConversationList @select="onSelect">
+        <template v-if="drawerOpen" #header-actions>
+          <button
+            type="button"
+            class="rounded px-2 py-1.5 text-xs text-muted hover:bg-surface-raised md:hidden"
+            @click="closeDrawer()"
+          >
+            Close
+          </button>
+        </template>
+      </ConversationList>
     </aside>
     <!-- Main thread column -->
     <div class="flex min-h-0 min-w-0 flex-1 flex-col" :inert="drawerOpen">
