@@ -3,9 +3,11 @@ import { computed, ref } from 'vue';
 import { useLegionApi } from '../composables/useLegionApi.js';
 import { useToolAccess } from '../composables/useToolAccess.js';
 
+type Version = { id: string; timestamp: string };
+
 const props = defineProps<{
   conversationId: string;
-  message: { id: string; content?: string; alternates?: Array<{ id: string; content: string }> };
+  message: Version & { alternates?: Array<Version & { content: string }> };
 }>();
 
 const emit = defineEmits<{ switched: []; switching: [active: boolean] }>();
@@ -14,13 +16,15 @@ const { execute } = useLegionApi();
 const toolAccess = useToolAccess();
 const canSwitch = computed(() => toolAccess.can('switch_branch') === 'auto');
 
-// Position: 0 = the message itself, 1..n = its alternates
-const index = ref(0);
-
-const siblings = computed(() => [
-  { id: props.message.id, content: props.message.content ?? '' },
-  ...(props.message.alternates ?? []),
-]);
+// History puts the active version in `message`. Keep the same order across switches.
+const siblings = computed(() =>
+  [props.message, ...(props.message.alternates ?? [])].sort(
+    (a, b) => a.timestamp.localeCompare(b.timestamp) || a.id.localeCompare(b.id),
+  ),
+);
+const index = computed(() =>
+  siblings.value.findIndex((version) => version.id === props.message.id),
+);
 
 async function go(delta: number): Promise<void> {
   if (!canSwitch.value) return;
@@ -47,7 +51,6 @@ async function select(next: number): Promise<void> {
       conversationId: props.conversationId,
       messageId: siblings.value[next]!.id,
     });
-    index.value = next;
   } catch (error) {
     emit('switching', false);
     throw error;

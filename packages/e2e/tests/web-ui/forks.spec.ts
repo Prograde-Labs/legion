@@ -74,7 +74,7 @@ test.describe('Message forks', () => {
 
     // Edited branch becomes active; pager proves two siblings exist.
     const pager = page.locator('[data-test="fork-pager"]').first();
-    await expect(pager).toContainText('1/2', { timeout: 15_000 });
+    await expect(pager).toContainText('2/2', { timeout: 15_000 });
     await expect(
       page.locator('[data-test="msg"]', { hasText: 'FORK_EDITED' }).first(),
     ).toBeVisible();
@@ -125,16 +125,24 @@ test.describe('Message forks', () => {
     await page.getByRole('button', { name: 'Re-run', exact: true }).click();
 
     const pager = page.locator('[data-test="fork-pager"]');
-    await expect(pager).toContainText('1/2');
+    await expect(pager).toContainText('2/2');
     await expect(originalRow).toHaveCount(0);
     await expect(followUpRow).toHaveCount(0);
 
+    await page
+      .locator('[data-test="msg"]')
+      .filter({ has: pager })
+      .getByRole('button', { name: 'Message actions' })
+      .click();
+    await page.getByRole('button', { name: 'Re-run', exact: true }).click();
+    await expect(pager).toContainText('3/3');
+
     await page.reload();
-    await expect(pager).toContainText('1/2');
+    await expect(pager).toContainText('3/3');
     await page.locator('[data-test="fork-next"]').click();
     await expect(originalRow).toBeVisible();
     await expect(followUpRow).toBeVisible();
-    await expect(pager).toContainText('1/2');
+    await expect(pager).toContainText('1/3');
     await page
       .locator('[data-test="msg"]')
       .filter({ has: followUpRow })
