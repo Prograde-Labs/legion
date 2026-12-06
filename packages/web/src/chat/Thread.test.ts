@@ -168,6 +168,24 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it('leaves earlier messages in place and lets the reader jump back to the latest', async () => {
+  mockCan(() => 'hidden');
+  stubFetch();
+  const wrapper = mount(Thread, { props: { conversationId: 'c1' } });
+  await flushPromises();
+  const scroller = wrapper.get('[data-test="chat-transcript"]');
+  Object.defineProperties(scroller.element, {
+    scrollHeight: { value: 800 },
+    clientHeight: { value: 300 },
+  });
+  scroller.element.scrollTop = 80;
+  await scroller.trigger('scroll');
+  expect(scroller.element.scrollTop).toBe(80);
+  await wrapper.get('[data-test="jump-to-latest"]').trigger('click');
+  expect(scroller.element.scrollTop).toBeGreaterThanOrEqual(500);
+  expect(wrapper.find('[data-test="jump-to-latest"]').exists()).toBe(false);
+});
+
 describe('Thread', () => {
   beforeEach(() => {
     localStorage.clear();
@@ -943,19 +961,17 @@ describe('Thread', () => {
   });
 
   it('scrollToMessage scrolls the matching message into view', async () => {
-    const original = Element.prototype.scrollIntoView;
-    const scrollSpy = vi.fn();
-    Element.prototype.scrollIntoView = scrollSpy;
-    try {
-      const wrapper = mount(Thread, { props: { conversationId: 'c1' } });
-      await vi.waitFor(() => expect(wrapper.find('[data-test="msg"]').exists()).toBe(true));
-      const vm = wrapper.vm as unknown as { scrollToMessage: (id: string) => void };
-      vm.scrollToMessage('m1');
-      expect(scrollSpy).toHaveBeenCalledWith({ block: 'center' });
-      expect((scrollSpy.mock.contexts[0] as Element).getAttribute('data-message-id')).toBe('m1');
-    } finally {
-      Element.prototype.scrollIntoView = original;
-    }
+    const wrapper = mount(Thread, { props: { conversationId: 'c1' } });
+    await vi.waitFor(() => expect(wrapper.find('[data-test="msg"]').exists()).toBe(true));
+    const scroller = wrapper.get('[data-test="chat-transcript"]').element;
+    Object.defineProperty(scroller, 'clientHeight', { value: 300 });
+    vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 50, 400, 300));
+    const message = wrapper.get('[data-message-id="m1"]').element;
+    vi.spyOn(message, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 450, 200, 100));
+    const vm = wrapper.vm as unknown as { scrollToMessage: (id: string) => void };
+    const start = scroller.scrollTop;
+    vm.scrollToMessage('m1');
+    expect(scroller.scrollTop - start).toBe(300);
   });
 
   it('compacts the active conversation from the thread header', async () => {

@@ -51,9 +51,11 @@ const streamError = ref<string | null>(null);
 const streamTimedOut = ref<number | null>(null);
 const loadingSavedReply = ref(false);
 const tailEl = ref<HTMLElement | null>(null);
+const transcriptEl = ref<HTMLElement | null>(null);
+const followTail = ref(true);
 let loadSeq = 0;
 let sendSeq = 0;
-let followTail = true;
+let lastHighlight: string | undefined;
 
 interface LiveTurn {
   message: MessageData;
@@ -466,7 +468,6 @@ defineExpose({
   cancelStream: (): Promise<void> => stream.cancel(),
   send: async (to: string, message: string, detail: DetailLevel = 'full'): Promise<void> => {
     if (streaming.value || loadingSavedReply.value) return;
-    followTail = true;
     streamError.value = null;
     streamTimedOut.value = null;
     thinking.value = false;
@@ -507,10 +508,7 @@ defineExpose({
   loadingSavedReply,
   hasDraftMessage: computed(() => liveRun.value?.outbound.conversationId === ''),
   // Breadcrumb jump (dock sub-chat): scroll the main thread to a message by id.
-  scrollToMessage: (messageId: string): void => {
-    const target = tailEl.value?.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`);
-    target?.scrollIntoView({ block: 'center' });
-  },
+  scrollToMessage,
   // Reply target for the CURRENT thread, derived from its own loaded messages
   // (last non-user message's recipientId == this conversation's other party).
   // ChatView uses this when the sidebar list hasn't loaded the conversation yet.
@@ -531,6 +529,7 @@ watch(
   () => props.conversationId,
   (conversationId) => {
     loadSeq++;
+    lastHighlight = undefined;
     savedRowKeys.clear();
     messages.value = [];
     error.value = null;
@@ -539,7 +538,7 @@ watch(
       streamError.value = null;
       streamTimedOut.value = null;
       loadingSavedReply.value = false;
-      followTail = true;
+      followTail.value = true;
     }
     void load();
   },
@@ -548,11 +547,42 @@ watch(
 
 function onScroll(): void {
   const el = tailEl.value;
-  if (el) followTail = el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
+  if (el) followTail.value = el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
 }
+
+function followLatest(): void {
+  const el = tailEl.value;
+  if (el && followTail.value) el.scrollTop = el.scrollHeight;
+}
+
+function jumpToLatest(): void {
+  tailEl.value?.focus({ preventScroll: true });
+  followTail.value = true;
+  followLatest();
+}
+
+function scrollToMessage(messageId: string): boolean {
+  const el = tailEl.value;
+  const target = el?.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`);
+  if (!el || !target) return false;
+  followTail.value = false;
+  const position = target.getBoundingClientRect();
+  el.scrollTop +=
+    position.top - el.getBoundingClientRect().top - (el.clientHeight - position.height) / 2;
+  return true;
+}
+
+watch([tailEl, transcriptEl], ([tail, transcript], _previous, onCleanup) => {
+  if (!tail || !transcript || typeof ResizeObserver === 'undefined') return;
+  const observer = new ResizeObserver(followLatest);
+  observer.observe(tail);
+  observer.observe(transcript);
+  onCleanup(() => observer.disconnect());
+});
 
 watch(
   [
+    () => props.highlight?.replyMessageId ?? props.highlight?.outboundMessageId,
     messages,
     currentTurn,
     () => currentTurn.value?.message.content,
@@ -560,10 +590,11 @@ watch(
     () => currentTurn.value?.calls.length,
     waitingForReply,
   ],
-  ([saved], [previous]) => {
-    if (followTail && tailEl.value) tailEl.value.scrollTop = tailEl.value.scrollHeight;
-    if (saved !== previous && props.highlight?.replyMessageId) {
-      tailEl.value?.querySelector('[data-highlight="true"]')?.scrollIntoView({ block: 'center' });
+  ([highlight]) => {
+    if (highlight && highlight !== lastHighlight && scrollToMessage(highlight)) {
+      lastHighlight = highlight;
+    } else {
+      followLatest();
     }
   },
   { flush: 'post' },
@@ -571,7 +602,7 @@ watch(
 </script>
 
 <template>
-  <div class="flex min-h-0 basis-0 grow flex-col">
+  <div class="relative flex min-h-0 basis-0 grow flex-col">
     <div v-if="error" data-test="thread-error" class="px-4 py-2 text-sm text-danger">
       {{ error }}
     </div>
@@ -629,11 +660,16 @@ watch(
     </div>
     <div
       ref="tailEl"
+      data-test="chat-transcript"
+      aria-label="Conversation messages"
+      role="region"
+      tabindex="0"
       class="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-contain"
       @scroll="onScroll"
     >
       <div
         v-if="rows.length || tailApprovals.length || waitingForReply || streamTimedOut !== null"
+        ref="transcriptEl"
         class="mx-auto flex w-full max-w-3xl shrink-0 flex-col gap-6 px-4 py-5 md:px-6"
       >
         <div
@@ -712,5 +748,14 @@ watch(
       </div>
       <slot v-else name="empty" />
     </div>
+    <button
+      v-if="!followTail && rows.length"
+      type="button"
+      data-test="jump-to-latest"
+      class="absolute bottom-3 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-full border border-line bg-surface-raised px-4 py-2 text-sm font-medium text-ink shadow-md hover:text-accent"
+      @click="jumpToLatest"
+    >
+      ↓ Jump to latest
+    </button>
   </div>
 </template>
