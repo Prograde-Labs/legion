@@ -4,7 +4,7 @@ import type {
   MessageData,
   ToolCallResult,
 } from '@legion-collective/types';
-import { ConversationNotFoundError } from '../errors/LegionError.js';
+import { ConflictError, ConversationNotFoundError } from '../errors/LegionError.js';
 import type { ConversationStore } from './ConversationStore.js';
 import { appendMessage, getActiveChain, type NewMessageInput } from './conversation-ops.js';
 import { getConversationStatus } from './conversation-metadata.js';
@@ -17,6 +17,7 @@ export class ConversationThread {
     private store: ConversationStore,
     private appendGuard?: AppendGuard,
     private appendSignal?: AbortSignal,
+    private branch?: { head: string; observedHead: string },
   ) {}
 
   get id(): string {
@@ -24,11 +25,29 @@ export class ConversationThread {
   }
 
   get activeChain(): MessageData[] {
-    return getActiveChain(this.data);
+    return getActiveChain(
+      this.branch ? { ...this.data, activeBranchHead: this.branch.head } : this.data,
+    );
   }
 
   get latest(): MessageData | undefined {
-    return this.data.activeBranchHead ? this.data.messages[this.data.activeBranchHead] : undefined;
+    return this.data.messages[this.branch?.head ?? this.data.activeBranchHead];
+  }
+
+  get branchHead(): string | undefined {
+    return this.branch?.head;
+  }
+
+  get observedHead(): string {
+    return this.branch?.observedHead ?? this.data.activeBranchHead;
+  }
+
+  // Read from the selected branch without moving the saved head before a reply exists.
+  atBranch(head: string, observedHead = this.data.activeBranchHead): ConversationThread {
+    return new ConversationThread(this.data, this.store, this.appendGuard, this.appendSignal, {
+      head,
+      observedHead,
+    });
   }
 
   async append(
@@ -48,11 +67,23 @@ export class ConversationThread {
             options?.reactivate && getConversationStatus(conversation) === 'archived'
               ? { ...conversation, status: 'active' as const }
               : conversation;
-          return appendMessage(current, input);
+          if (!this.branch) return appendMessage(current, input);
+          const branch = { ...current, activeBranchHead: this.branch.head };
+          if (
+            current.activeBranchHead !== this.branch.observedHead ||
+            !getActiveChain(branch).length
+          ) {
+            throw new ConflictError('Conversation branch changed during regeneration');
+          }
+          return appendMessage(branch, input);
         },
         { signal },
       );
       this.data = result.after;
+      if (this.branch) {
+        this.branch.head = this.data.activeBranchHead;
+        this.branch.observedHead = this.data.activeBranchHead;
+      }
       return this.data.messages[this.data.activeBranchHead];
     };
     return this.appendGuard ? this.appendGuard(this, doAppend) : doAppend();

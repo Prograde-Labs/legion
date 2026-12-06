@@ -20,7 +20,7 @@ import type {
   PendingApproval,
   PendingApprovalRegistry,
 } from '../auth/PendingApprovalRegistry.js';
-import { ParticipantNotFoundError } from '../errors/LegionError.js';
+import { ConflictError, ParticipantNotFoundError } from '../errors/LegionError.js';
 import { resolveParticipantWorkspaceRoot } from '../collective/workspace-root.js';
 import type { RuntimeRegistry } from './RuntimeRegistry.js';
 import type { Runtime, RuntimeContext, RuntimeResult } from './Runtime.js';
@@ -1599,7 +1599,11 @@ export class MessageRouter implements MessageRouterPort {
           error: 'Approval continuation is unavailable',
         };
       }
-      const thread = new ConversationThread(stored, this.store);
+      const savedThread = new ConversationThread(stored, this.store);
+      const thread =
+        checkpoint.branchHead === undefined
+          ? savedThread
+          : savedThread.atBranch(checkpoint.branchHead, checkpoint.observedHead);
       const runtime = this.registry.build(participant.type, participant.id);
       if (!runtime.resumeFromMiddleware) {
         return {
@@ -2157,7 +2161,11 @@ export class MessageRouter implements MessageRouterPort {
         error: 'Approval continuation is unavailable',
       };
     }
-    const thread = new ConversationThread(stored, this.store);
+    const savedThread = new ConversationThread(stored, this.store);
+    const thread =
+      checkpoint.branchHead === undefined
+        ? savedThread
+        : savedThread.atBranch(checkpoint.branchHead, checkpoint.observedHead);
     const continueInbound = async (draft: MessageDraft, actions: MiddlewareActionResult[]) => {
       const sender = this.collective.get(draft.senderId);
       const recipient = this.collective.get(draft.recipientId);
@@ -2444,9 +2452,10 @@ export class MessageRouter implements MessageRouterPort {
     conversationId: string,
     participantId: string,
     toolContext: ToolContext,
+    messageId?: string,
   ): Promise<MessageRouterResult> {
     return this.withLock(conversationId, async () => {
-      const thread = await this.getThread(conversationId);
+      let thread = await this.getThread(conversationId);
       const participant = this.collective.get(participantId);
       if (!participant) {
         return {
@@ -2454,6 +2463,20 @@ export class MessageRouter implements MessageRouterPort {
           status: 'error',
           error: new ParticipantNotFoundError(participantId).message,
         };
+      }
+
+      if (messageId !== undefined) {
+        const target = thread.data.messages[messageId];
+        const head =
+          target?.role === 'assistant' && target.senderId === participantId
+            ? target.parentId
+            : target?.role === 'user' && target.recipientId === participantId
+              ? target.id
+              : undefined;
+        if (target?.status !== 'active' || target.internal || !head) {
+          return { conversationId, status: 'error', error: 'Invalid message to re-run' };
+        }
+        thread = this.createAppendSafeThread(thread).atBranch(head);
       }
 
       const lastIncoming = [...thread.activeChain]
@@ -2611,7 +2634,8 @@ export class MessageRouter implements MessageRouterPort {
     },
   ): Promise<void> {
     await this.withLock(thread.id, async () => undefined);
-    const backgroundThread = this.createAppendSafeThread(thread);
+    const backgroundThread =
+      thread.branchHead === undefined ? this.createAppendSafeThread(thread) : thread;
     const backgroundContext: RuntimeContext = {
       ...runtimeContext,
       conversation: backgroundThread,
@@ -2631,7 +2655,10 @@ export class MessageRouter implements MessageRouterPort {
       );
       if (
         completed.result.status === 'pending_approval' &&
-        completed.result.approvalRequests?.length
+        completed.result.approvalRequests?.length &&
+        // A regeneration checkpoint already publishes its durable approval. A notice
+        // appended here would move the saved head and invalidate that checkpoint.
+        !(backgroundThread.branchHead !== undefined && completed.result.checkpointId)
       ) {
         await this.dispatchApprovalRequests(
           backgroundThread,
@@ -2643,6 +2670,7 @@ export class MessageRouter implements MessageRouterPort {
         await this.deliverReplyTo(backgroundThread, completed.message, opts, depth);
       }
     } catch (err) {
+      if (backgroundThread.branchHead !== undefined && err instanceof ConflictError) return;
       const msg = err instanceof Error ? err.message : String(err);
       const completed = await this.completeResponseDetailed(
         {

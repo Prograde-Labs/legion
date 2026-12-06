@@ -677,6 +677,7 @@ function validateCheckpoint(value: unknown): void {
       'persistedMessageId',
       'runtimeResume',
       'middlewareConfig',
+      'branchHead',
     ],
   );
   for (const field of [
@@ -691,6 +692,9 @@ function validateCheckpoint(value: unknown): void {
   }
   if (typeof checkpoint.observedHead !== 'string') {
     throw new TypeError('Value at $.continuation.checkpoint.observedHead must be a string');
+  }
+  if (checkpoint.branchHead !== undefined) {
+    requiredString(checkpoint.branchHead, '$.continuation.checkpoint.branchHead');
   }
   if (
     !['beforeSend', 'beforeReceive', 'afterReceive', 'buildSystemPrompt', 'afterSend'].includes(

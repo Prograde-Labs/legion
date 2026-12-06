@@ -156,6 +156,7 @@ export interface MiddlewareCheckpoint {
   request: Omit<RequestTool, 'kind'>;
   actions: MiddlewareActionResult[];
   observedHead: string;
+  branchHead?: string;
   persistedMessageId?: string;
   runtimeResume?: {
     kind: 'agent_provider';

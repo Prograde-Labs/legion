@@ -99,7 +99,7 @@ async function setup(dir: string) {
     pendingApprovalRegistry: new PendingApprovalRegistry(storage),
   } as unknown as ToolContext;
 
-  return { collective, store, eventBus, router, baseContext };
+  return { collective, store, eventBus, registry, router, baseContext };
 }
 
 async function setupReasoningRouter(dir: string) {
@@ -3284,6 +3284,67 @@ describe('MessageRouter: middleware lifecycle', () => {
     expect(calls).not.toContain('op:beforeSend:user');
     expect(calls).toContain('mock-1:beforeSend:assistant');
   });
+
+  it('resumes a regenerated reply at its original parent after middleware approval', async () => {
+    let needsApproval = false;
+    const { router, baseContext, collective, runtimeRegistry, store } = await setupMiddlewareRouter(
+      dir,
+      {
+        type: 'test:router-middleware',
+        displayName: 'Regeneration approval',
+        defaultFailureMode: 'closed',
+        configSchema: { type: 'object', additionalProperties: true },
+        hooks: {
+          beforeSend: (context) =>
+            needsApproval && context.message.role === 'assistant'
+              ? { kind: 'tool', requestId: 'regenerate-gate', tool: 'gate', arguments: {} }
+              : { kind: 'continue', message: context.message },
+        },
+      },
+    );
+    await collective.update('mock-1', { tools: { gate: 'requires_approval' } });
+    (baseContext.toolRegistry as ToolRegistry).register({
+      name: 'gate',
+      description: 'gate',
+      parameters: { type: 'object' },
+      async execute() {
+        return { status: 'success' };
+      },
+    });
+    runtimeRegistry.registerFactory('mock', () => ({
+      async handle() {
+        return { kind: 'response', content: needsApproval ? 'regenerated' : 'original' };
+      },
+    }));
+    const { conversationId } = await router.send({
+      senderId: 'op',
+      recipientId: 'mock-1',
+      message: 'hello',
+      context: baseContext,
+    });
+    const original = (await store.load(conversationId))!;
+    needsApproval = true;
+    await router.generate(conversationId, 'mock-1', baseContext, original.activeBranchHead);
+    await router.drain();
+
+    const approvals = baseContext.pendingApprovalRegistry as PendingApprovalRegistry;
+    const [pending] = approvals.listPending(conversationId);
+    expect(pending).toBeDefined();
+    expect(await store.load(conversationId)).toEqual(original);
+    await approvals.resolve(pending.approvalId, {
+      approved: true,
+      decidedByParticipantId: 'op',
+      decidedAt: '2026-01-01T00:00:00.000Z',
+    });
+    await expect(router.resumeApproval(pending.approvalId, baseContext)).resolves.toMatchObject({
+      status: 'success',
+    });
+    const after = (await store.load(conversationId))!;
+    expect(after.messages[after.activeBranchHead]).toMatchObject({
+      parentId: original.messages[original.activeBranchHead].parentId,
+      content: 'regenerated',
+    });
+  });
 });
 
 describe('MessageRouter: fire-and-forget', () => {
@@ -4370,6 +4431,93 @@ describe('MessageRouter: generate()', () => {
     const messages = Object.values(conv!.messages);
     expect(messages.filter((m) => m.role === 'user')).toHaveLength(1);
     expect(messages.filter((m) => m.role === 'assistant')).toHaveLength(2);
+  });
+
+  it('regenerates an earlier reply as a sibling and preserves its descendants', async () => {
+    const { router, baseContext, store, registry } = await setup(dir);
+    const first = await router.send({
+      senderId: 'op',
+      recipientId: 'mock-1',
+      message: 'original',
+      context: baseContext,
+    });
+    const original = (await store.load(first.conversationId))!.activeBranchHead;
+    await router.send({
+      senderId: 'op',
+      recipientId: 'mock-1',
+      message: 'follow-up',
+      conversationId: first.conversationId,
+      context: baseContext,
+    });
+    const before = (await store.load(first.conversationId))!;
+
+    vi.spyOn(registry, 'build').mockReturnValueOnce({
+      async handle(incoming, context) {
+        await context.conversation.reload();
+        const history = context.conversation.activeChain.map((message) => message.content);
+        return { kind: 'response', content: `${incoming.content}: ${history.join(', ')}` };
+      },
+    });
+    const result = await router.generate(first.conversationId, 'mock-1', baseContext, original);
+    expect(result.status).toBe('dispatched');
+    await router.drain();
+
+    const after = (await store.load(first.conversationId))!;
+    expect(after.activeBranchHead).not.toBe(before.activeBranchHead);
+    expect(after.messages[after.activeBranchHead]).toMatchObject({
+      role: 'assistant',
+      parentId: before.messages[original].parentId,
+      content: 'original: original',
+    });
+    expect(after.messages).toMatchObject(before.messages);
+    expect(Object.keys(after.messages)).toHaveLength(Object.keys(before.messages).length + 1);
+  });
+
+  it('does not replace a branch selected while regeneration was running', async () => {
+    const { router, baseContext, store, registry } = await setup(dir);
+    const { conversationId } = await router.send({
+      senderId: 'op',
+      recipientId: 'mock-1',
+      message: 'original',
+      context: baseContext,
+    });
+    const original = (await store.load(conversationId))!.activeBranchHead;
+    const started = withResolvers();
+    const finish = withResolvers();
+    vi.spyOn(registry, 'build').mockReturnValue({
+      async handle() {
+        started.resolve();
+        await finish.promise;
+        return { kind: 'response', content: 'regenerated' };
+      },
+    });
+    await router.generate(conversationId, 'mock-1', baseContext, original);
+    await started.promise;
+
+    const { after: switched } = await store.mutate(conversationId, (conversation) => ({
+      ...conversation,
+      activeBranchHead: conversation.messages[original].parentId!,
+    }));
+    finish.resolve();
+    await router.drain();
+
+    expect(await store.load(conversationId)).toEqual(switched);
+  });
+
+  it('rejects an unknown regeneration target without changing history', async () => {
+    const { router, baseContext, store } = await setup(dir);
+    const { conversationId } = await router.send({
+      senderId: 'op',
+      recipientId: 'mock-1',
+      message: 'original',
+      context: baseContext,
+    });
+    const before = await store.load(conversationId);
+    expect(await router.generate(conversationId, 'mock-1', baseContext, 'missing')).toMatchObject({
+      status: 'error',
+    });
+    await router.drain();
+    expect(await store.load(conversationId)).toEqual(before);
   });
 
   it('delivers generated responses to the incoming message replyTo target', async () => {

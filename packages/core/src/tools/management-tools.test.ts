@@ -1389,7 +1389,7 @@ describe('management tools', () => {
     });
   });
 
-  it('generate delegates to messageRouter.generate', async () => {
+  it.each([undefined, 'm1'])('generate delegates with target %s', async (messageId) => {
     const { context } = await makeContext();
     await createAgentTool.execute(
       {
@@ -1407,11 +1407,14 @@ describe('management tools', () => {
       messageRouter: { send: vi.fn(), resume: vi.fn(), generate },
     } as unknown as ToolContext;
 
-    const result = await generateTool.execute({ conversationId: 'c1', agentId: 'agent-x' }, ctx);
+    const result = await generateTool.execute(
+      { conversationId: 'c1', agentId: 'agent-x', ...(messageId ? { messageId } : {}) },
+      ctx,
+    );
 
     expect(result.status).toBe('success');
     expect(result.data).toEqual({ status: 'success' });
-    expect(generate).toHaveBeenCalledWith('c1', 'agent-x', ctx);
+    expect(generate).toHaveBeenCalledWith('c1', 'agent-x', ctx, messageId);
   });
 
   it('generate rejects invalid args', async () => {

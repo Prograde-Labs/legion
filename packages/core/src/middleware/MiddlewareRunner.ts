@@ -736,7 +736,11 @@ export class MiddlewareRunner {
       checkpoint.conversationId,
       undefined,
       async () => {
-        const authoritative = await this.loadAuthoritativeThread(checkpoint.conversationId);
+        const savedThread = await this.loadAuthoritativeThread(checkpoint.conversationId);
+        const authoritative =
+          checkpoint.branchHead === undefined
+            ? savedThread
+            : savedThread.atBranch(checkpoint.branchHead, checkpoint.observedHead);
         const participant = this.dependencies.collective?.get(checkpoint.participantId);
         const instance = participant?.middleware?.[checkpoint.nextHookIndex - 1];
         if (!this.checkpointCurrent(checkpoint, thread, authoritative, participant, instance)) {
@@ -856,6 +860,7 @@ export class MiddlewareRunner {
   ): boolean {
     if (suppliedThread.id !== checkpoint.conversationId) return false;
     if (thread.data.activeBranchHead !== checkpoint.observedHead) return false;
+    if (checkpoint.branchHead !== undefined && !thread.activeChain.length) return false;
     if (!participant || (participant.status ?? 'active') !== 'active') return false;
     if ((participant.middlewareRevision ?? 0) !== checkpoint.middlewareRevision) return false;
     if (
@@ -1583,7 +1588,8 @@ export class MiddlewareRunner {
           : { stateOnSuccess: cloneJsonSafe(request.stateOnSuccess, '$.request.stateOnSuccess') }),
       },
       actions: cloneJsonSafe(actions, '$.actions'),
-      observedHead: input.thread.data.activeBranchHead,
+      observedHead: input.thread.observedHead,
+      ...(input.thread.branchHead === undefined ? {} : { branchHead: input.thread.branchHead }),
       ...(phase === 'beforeSend' || phase === 'beforeReceive'
         ? {
             draft: cloneDraft(value as MessageDraft, '$.checkpoint.draft'),

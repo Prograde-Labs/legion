@@ -68,6 +68,7 @@ type ExpectedCheckpoint = {
   request: Omit<RequestTool, 'kind'>;
   actions: MiddlewareActionResult[];
   observedHead: string;
+  branchHead?: string;
   persistedMessageId?: string;
   runtimeResume?: ExpectedRuntimeResume;
   createdAt: string;
@@ -129,6 +130,7 @@ export type MiddlewareContractAssertions = [
       | 'persistedMessageId'
       | 'runtimeResume'
       | 'middlewareConfig'
+      | 'branchHead'
     >
   >,
   Expect<Equal<MiddlewareCheckpoint['request'], Omit<RequestTool, 'kind'>>>,
