@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, nextTick, ref, useId } from 'vue';
 import { useLegionApi } from '../composables/useLegionApi.js';
 import { useToolAccess } from '../composables/useToolAccess.js';
 import { useParticipants } from '../composables/useParticipants.js';
@@ -28,6 +28,10 @@ const draft = ref('');
 const confirmingPrune = ref(false);
 const busy = ref(false);
 const error = ref<string | null>(null);
+const menuButton = ref<HTMLButtonElement | null>(null);
+const editor = ref<HTMLTextAreaElement | null>(null);
+const editorId = useId();
+const editHintId = `${editorId}-hint`;
 
 // The affordance exists only when at least one gated tool is invokable; the
 // menu items are gated individually so a partial policy shows a partial menu.
@@ -46,6 +50,7 @@ function toggleMenu(): void {
 }
 
 async function run(action: () => Promise<unknown>): Promise<void> {
+  if (busy.value) return;
   busy.value = true;
   error.value = null;
   try {
@@ -61,11 +66,21 @@ async function run(action: () => Promise<unknown>): Promise<void> {
   }
 }
 
-function startEdit(): void {
+async function startEdit(): Promise<void> {
   draft.value = props.message.content ?? '';
   editing.value = true;
   open.value = false;
   error.value = null;
+  await nextTick();
+  editor.value?.focus();
+}
+
+async function cancelEdit(): Promise<void> {
+  if (busy.value) return;
+  editing.value = false;
+  error.value = null;
+  await nextTick();
+  menuButton.value?.focus();
 }
 
 function saveEdit(): void {
@@ -106,12 +121,20 @@ function prune(): void {
 </script>
 
 <template>
-  <div v-if="visible" class="relative inline-flex items-center gap-1" data-test="message-actions">
+  <div
+    v-if="visible"
+    class="relative inline-flex min-w-0 items-center gap-1"
+    :class="{ 'w-full': editing }"
+    data-test="message-actions"
+  >
     <button
+      v-if="!editing"
+      ref="menuButton"
       type="button"
       data-test="actions-toggle"
       class="rounded px-1 text-xs text-faint hover:bg-surface hover:text-accent"
       aria-label="Message actions"
+      :aria-expanded="open"
       @click="toggleMenu"
     >
       ⋯
@@ -124,6 +147,7 @@ function prune(): void {
         v-if="!editing && toolAccess.can('edit_message') === 'auto'"
         type="button"
         data-test="action-edit"
+        :disabled="busy"
         class="block w-full px-2 py-1 text-left hover:bg-surface"
         @click="startEdit"
       >
@@ -149,32 +173,59 @@ function prune(): void {
         {{ confirmingPrune ? 'Confirm prune' : 'Prune' }}
       </button>
     </div>
-    <div v-if="error" data-test="actions-error" class="px-1 text-xs text-danger">{{ error }}</div>
-    <div v-if="editing" data-test="edit-area" class="flex w-full flex-col gap-1">
+    <div
+      v-if="error && !editing"
+      data-test="actions-error"
+      role="alert"
+      class="px-1 text-xs text-danger"
+    >
+      {{ error }}
+    </div>
+    <form
+      v-if="editing"
+      data-test="edit-area"
+      class="flex w-full min-w-0 flex-col gap-3 rounded-xl border border-line bg-surface-raised p-3 sm:p-4"
+      @submit.prevent="saveEdit"
+      @keydown.esc.stop.prevent="cancelEdit"
+    >
+      <div>
+        <label :for="editorId" class="block text-sm font-semibold text-ink"> Edit message </label>
+        <p :id="editHintId" class="mt-1 text-xs text-muted">
+          Your changes start a new branch. The original stays available.
+        </p>
+      </div>
       <textarea
+        :id="editorId"
+        ref="editor"
         v-model="draft"
         data-test="edit-textarea"
-        class="min-h-16 rounded border border-line bg-surface px-2 py-1 text-sm outline-none"
+        rows="5"
+        :aria-describedby="editHintId"
+        :readonly="busy"
+        class="min-h-28 w-full resize-y rounded-lg border border-line bg-surface px-3 py-2 text-base leading-relaxed text-ink focus-visible:outline-2 focus-visible:outline-accent sm:text-sm"
       />
-      <div class="flex gap-1">
-        <button
-          type="button"
-          data-test="edit-save"
-          :disabled="busy"
-          class="rounded bg-accent-soft px-2 py-0.5 text-xs text-accent"
-          @click="saveEdit"
-        >
-          Save
-        </button>
+      <p v-if="error" data-test="actions-error" role="alert" class="text-sm text-danger">
+        {{ error }}
+      </p>
+      <div class="flex flex-wrap justify-end gap-2">
         <button
           type="button"
           data-test="edit-cancel"
-          class="rounded px-2 py-0.5 text-xs text-faint"
-          @click="editing = false"
+          :disabled="busy"
+          class="min-h-10 rounded-lg px-3 py-2 text-sm text-muted hover:bg-surface focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50"
+          @click="cancelEdit"
         >
           Cancel
         </button>
+        <button
+          type="submit"
+          data-test="edit-save"
+          :disabled="busy"
+          class="min-h-10 rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-on-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-60"
+        >
+          {{ busy ? 'Sending…' : 'Send as new branch' }}
+        </button>
       </div>
-    </div>
+    </form>
   </div>
 </template>

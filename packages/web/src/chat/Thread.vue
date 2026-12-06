@@ -835,7 +835,7 @@ watch(
               @open="(tool, payload) => emit('open', tool, payload)"
             >
               <template v-if="conversationId && !live" #actions="{ message: msg }">
-                <div class="flex flex-wrap items-center gap-2 text-muted">
+                <div class="flex flex-wrap items-center gap-2 text-muted has-[form]:self-stretch">
                   <ForkControls :conversation-id="conversationId" :message="msg" @switched="load" />
                   <MessageActions
                     :conversation-id="conversationId"

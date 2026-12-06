@@ -35,12 +35,14 @@ Re-run appears to append to the existing assistant reply, and the working edit-a
   files: `packages/core/src/tools/management-tools.ts`, `packages/core/src/tools/management-tools.test.ts`, `packages/core/src/tools/Tool.ts`, `packages/core/src/runtime/MessageRouter.ts`, `packages/core/src/runtime/MessageRouter.test.ts`, `packages/core/src/conversation/ConversationThread.ts`, `packages/core/src/middleware/MiddlewareRunner.ts`, `packages/core/src/auth/PendingApprovalRegistry.ts`, `packages/types/src/middleware.ts`, `packages/types/type-tests/middleware.type-test.ts`
   commits: [34932e8]
 - [~] 2. Send the selected reply ID from Chat Re-run and verify that the branch pager can switch between the original and the new reply after a reload.
-      files: `packages/web/src/chat/MessageActions.vue`, `packages/web/src/chat/MessageActions.test.ts`, `packages/e2e/tests/web-ui/forks.spec.ts`
-- [ ] 3. Polish the inline branch editor's layout, keyboard focus, and submission feedback while preserving the existing edit tool behavior.
-      files: `packages/web/src/chat/MessageActions.vue`, `packages/web/src/chat/MessageActions.test.ts`, `packages/e2e/tests/web-ui/forks.spec.ts`
+  files: `packages/web/src/chat/MessageActions.vue`, `packages/web/src/chat/MessageActions.test.ts`, `packages/e2e/tests/web-ui/forks.spec.ts`
+  commits: [2630b9f]
+- [~] 3. Polish the inline branch editor's layout, keyboard focus, and submission feedback while preserving the existing edit tool behavior.
+  files: `packages/web/src/chat/MessageActions.vue`, `packages/web/src/chat/MessageActions.test.ts`, `packages/web/src/chat/Thread.vue`, `packages/e2e/tests/web-ui/forks.spec.ts`
 
 ## Log
 
 - Scoped to PR #29. The cancellation cleanup draft is unrelated. The earlier chat work file was already deleted in the local working tree when this follow-up started.
 - Task 1: targeted generation pins the selected history, rejects intervening head changes, and preserves the branch across a durable middleware approval. Targeted tests and typecheck pass.
 - Task 2: Chat sends the selected message and its agent, with no fallback to an unrelated agent. Unit tests pass; the browser regression is included at the ship gate.
+- Task 3: The editor is a full-width inline form with accessible focus, actions, pending and error feedback. Component tests pass. The browser check covers desktop and phone sizing and cancellation.

@@ -49,7 +49,7 @@ describe('MessageActions', () => {
     await wrapper.find('[data-test="actions-toggle"]').trigger('click');
     await wrapper.find('[data-test="action-edit"]').trigger('click');
     await wrapper.find('[data-test="edit-textarea"]').setValue('rewritten');
-    await wrapper.find('[data-test="edit-save"]').trigger('click');
+    await wrapper.get('[data-test="edit-area"]').trigger('submit');
     await flushPromises(); // emit('mutated') fires after execute()'s fetch + json microtasks
     const body = JSON.parse(fetchMock.mock.calls[0][1].body);
     expect(body.tool).toBe('edit_message');
@@ -158,10 +158,55 @@ describe('MessageActions', () => {
     await wrapper.find('[data-test="actions-toggle"]').trigger('click');
     await wrapper.find('[data-test="action-edit"]').trigger('click');
     await wrapper.find('[data-test="edit-textarea"]').setValue('rewritten');
-    await wrapper.find('[data-test="edit-save"]').trigger('click');
+    await wrapper.get('[data-test="edit-area"]').trigger('submit');
     await flushPromises();
-    expect(wrapper.find('[data-test="actions-error"]').text()).toContain('locked');
+    expect(wrapper.get('[data-test="edit-area"] [role="alert"]').text()).toContain('locked');
+    expect(wrapper.get<HTMLTextAreaElement>('[data-test="edit-textarea"]').element.value).toBe(
+      'rewritten',
+    );
     expect(wrapper.emitted('mutated')).toBeUndefined();
+  });
+
+  it('focuses the prefilled editor and returns focus to message actions on Escape', async () => {
+    vi.stubGlobal('fetch', okFetch());
+    const wrapper = mount(MessageActions, {
+      attachTo: document.body,
+      props: { conversationId: 'c1', message },
+    });
+    try {
+      await wrapper.get('[data-test="actions-toggle"]').trigger('click');
+      await wrapper.get('[data-test="action-edit"]').trigger('click');
+      const editor = wrapper.get<HTMLTextAreaElement>('[data-test="edit-textarea"]');
+      expect(document.activeElement).toBe(editor.element);
+      expect(editor.element.value).toBe(message.content);
+      expect(wrapper.get('[data-test="edit-save"]').text()).toBe('Send as new branch');
+      await editor.setValue('unsent edit');
+      await editor.trigger('keydown', { key: 'Escape' });
+      expect(wrapper.find('[data-test="edit-area"]').exists()).toBe(false);
+      expect(document.activeElement).toBe(wrapper.get('[data-test="actions-toggle"]').element);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('keeps the edit open and ignores duplicate submissions while sending', async () => {
+    let finish!: (response: Response) => void;
+    const fetchMock = vi.fn(() => new Promise<Response>((resolve) => (finish = resolve)));
+    vi.stubGlobal('fetch', fetchMock);
+    const wrapper = mount(MessageActions, { props: { conversationId: 'c1', message } });
+    await wrapper.get('[data-test="actions-toggle"]').trigger('click');
+    await wrapper.get('[data-test="action-edit"]').trigger('click');
+    await wrapper.get('[data-test="edit-textarea"]').setValue('edited');
+    const form = wrapper.get('[data-test="edit-area"]');
+    await form.trigger('submit');
+    await form.trigger('submit');
+    await form.trigger('keydown', { key: 'Escape' });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(form.get('[data-test="edit-save"]').text()).toBe('Sending…');
+    expect(form.get<HTMLButtonElement>('[data-test="edit-cancel"]').element.disabled).toBe(true);
+    finish(new Response(JSON.stringify({ result: { status: 'success' } })));
+    await flushPromises();
+    expect(wrapper.find('[data-test="edit-area"]').exists()).toBe(false);
   });
 
   it('hides menu actions the caller cannot invoke', async () => {
@@ -187,7 +232,7 @@ describe('MessageActions', () => {
     await w.find('[data-test="actions-toggle"]').trigger('click');
     await w.find('[data-test="action-edit"]').trigger('click');
     await w.find('[data-test="edit-textarea"]').setValue('rewritten');
-    await w.find('[data-test="edit-save"]').trigger('click');
+    await w.get('[data-test="edit-area"]').trigger('submit');
     await flushPromises();
     expect(w.find('[data-test="actions-error"]').text()).toBe(
       'You do not have access to this action.',

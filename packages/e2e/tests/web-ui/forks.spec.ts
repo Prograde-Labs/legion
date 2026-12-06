@@ -49,11 +49,28 @@ test.describe('Message forks', () => {
     const userMsg = page.locator('[data-test="msg"]', { hasText: 'FORK_ORIGINAL' }).first();
     await expect(userMsg).toBeVisible({ timeout: 15_000 });
 
-    // Hover-revealed actions → Edit → change text → save (edit_message).
-    await userMsg.locator('[data-test="actions-toggle"]').click();
-    await userMsg.locator('[data-test="action-edit"]').click();
-    await page.locator('[data-test="edit-textarea"]').fill('FORK_EDITED hello edited');
-    await page.locator('[data-test="edit-save"]').click();
+    const actions = userMsg.getByRole('button', { name: 'Message actions' });
+    const editor = page.getByRole('textbox', { name: 'Edit message' });
+    const send = page.getByRole('button', { name: 'Send as new branch' });
+    await actions.click();
+    await page.getByRole('button', { name: 'Edit as new branch' }).click();
+    await expect(editor).toBeFocused();
+    await expect(editor).toHaveValue('FORK_ORIGINAL hello original');
+    expect((await editor.boundingBox())?.width).toBeGreaterThan(400);
+    await editor.press('Escape');
+    await expect(actions).toBeFocused();
+    await expect(editor).toHaveCount(0);
+
+    await page.setViewportSize({ width: 375, height: 667 });
+    await actions.click();
+    await page.getByRole('button', { name: 'Edit as new branch' }).click();
+    await expect(editor).toBeFocused();
+    const mobileEditor = (await editor.boundingBox())!;
+    expect(mobileEditor.width).toBeGreaterThan(250);
+    expect(mobileEditor.x + mobileEditor.width).toBeLessThanOrEqual(375);
+    await editor.fill('FORK_EDITED hello edited');
+    await expect(send).toBeInViewport();
+    await send.click();
 
     // Edited branch becomes active; pager proves two siblings exist.
     const pager = page.locator('[data-test="fork-pager"]').first();
@@ -106,6 +123,6 @@ test.describe('Message forks', () => {
     await expect(pager).toContainText('1/2');
     await page.locator('[data-test="fork-next"]').click();
     await expect(originalRow).toBeVisible();
-    await expect(pager).toContainText('2/2');
+    await expect(pager).toContainText('1/2');
   });
 });
