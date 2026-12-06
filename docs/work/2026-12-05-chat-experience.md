@@ -72,7 +72,8 @@ Chat file paths above are relative to `packages/web/src/chat/`, except `AppShell
       commits: [3165859]
 - [~] 7. Redesign the right-side dock. Give the dock a clearly labeled opener and header. On desktop, bound the resizable pane so the thread stays readable; use the overlay before the split becomes cramped. Keep tabs and their actions usable at both widths. In the overlay, keep focus within the pane, support Escape and an explicit Close control, and return focus to the opener on dismissal.
       files: `packages/web/src/chat/ChatView.vue`, `packages/web/src/chat/ChatView.test.ts`, `packages/web/src/chat/MessagePart.vue`, `packages/web/src/panels/DockPanel.vue`, `packages/web/src/panels/DockPanel.test.ts`
-- [ ] 8. Reposition Send and Stop in the same bottom-right composer slot. Keep a full touch target, accessible control names, and consistent alignment as the input grows. Preserve the existing keyboard shortcuts.
+      commits: [356b371]
+- [~] 8. Reposition Send and Stop in the same bottom-right composer slot. Keep a full touch target, accessible control names, and consistent alignment as the input grows. Preserve the existing keyboard shortcuts.
       files: `packages/web/src/chat/Composer.vue`, `packages/web/src/chat/Composer.test.ts`
 - [ ] 9. Exercise the finished flow in Chromium at desktop and narrow touch viewports. Cover switch-and-return with drafts, composing during streaming, reading position and handoff, focus, and recovery from failure or interruption. Inspect screenshots with the right pane open and the composer empty, multiline, and streaming. Check a reduced-height viewport and record what remains unverified on physical devices.
       files: `packages/e2e/tests/web-ui/chat.spec.ts`

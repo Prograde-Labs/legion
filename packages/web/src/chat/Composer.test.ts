@@ -210,11 +210,20 @@ describe('Composer', () => {
     expect(wrapper.find('[data-test="branch-indicator"]').text()).toContain('branch-x');
   });
 
-  it('always renders the send button', () => {
+  it('keeps Send and Stop in one action slot', async () => {
     const wrapper = mount(Composer, {
       props: { conversationId: 'c1', recipientId: 'agent-a' },
     });
-    expect(wrapper.find('[data-test="composer-send"]').exists()).toBe(true);
+    const send = wrapper.get('[data-test="composer-send"]').element;
+    await wrapper.setProps({ streaming: true, canStop: false });
+    expect(wrapper.find('[data-test="composer-send"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="composer-stop"]').element).toBe(send);
+    expect(wrapper.get('[data-test="composer-stop"]').text()).toBe('Sending…');
+    await wrapper.setProps({ canStop: true });
+    await wrapper.get('[data-test="composer-stop"]').trigger('click');
+    expect(wrapper.emitted('stop')).toHaveLength(1);
+    await wrapper.setProps({ stopping: true });
+    expect(wrapper.get('[data-test="composer-stop"]').text()).toBe('Stopping…');
   });
 
   it('sends on Enter with fine pointer', async () => {
