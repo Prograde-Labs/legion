@@ -38,6 +38,8 @@ export interface WebConnectorDeps {
   webSrcPath?: string;
   /** When true, serve the SPA via Vite middleware with HMR instead of static files. */
   dev?: boolean;
+  /** Active environment label, or null when no environment is selected. */
+  environment?: string | null;
 }
 
 /** Auth timeout for WebSocket connections: close if no auth message within this window. */

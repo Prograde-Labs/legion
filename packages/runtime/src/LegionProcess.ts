@@ -57,6 +57,11 @@ import {
   // MCP
   loadMCPSources,
   type ToolSource,
+  // Environment
+  deepMerge,
+  mergeEnvironmentConfig,
+  resolveEnvironment,
+  validateEnvironmentAllowList,
   // Types
   type WorkspaceConfig,
   type ToolContext,
@@ -69,6 +74,7 @@ import {
 } from '@legion-collective/core';
 import type {
   ConnectorConfig,
+  EnvironmentConfig,
   LocalConfig,
   MCPServerConfig,
   ParticipantConfig,
@@ -82,6 +88,8 @@ import { createRuntimeTools } from './server/runtime-tools.js';
 
 export interface StartOptions {
   dev?: boolean;
+  /** Environment label to activate. Falls back to `LEGION_ENV` when omitted. */
+  environment?: string | null;
 }
 
 /** The assembled Legion runtime. Returned by `LegionProcess.start()`. */
@@ -102,6 +110,8 @@ export class LegionProcess {
     private readonly processManager: ProcessManager,
     readonly connectorContext: ConnectorContext,
     private readonly connectorTools: Map<string, string[]>,
+    readonly environment: string | null,
+    readonly config: WorkspaceConfig,
   ) {}
 
   /**
@@ -113,15 +123,30 @@ export class LegionProcess {
     const systemConfigDir = join(homedir(), '.config', 'legion');
     const systemConfig = await loadSystemConfig();
     const workspaceConfig = await loadWorkspaceConfig(workspaceRoot);
+    const allowedEnvironments = validateEnvironmentAllowList(workspaceConfig.environments);
+    const environment = resolveEnvironment(
+      options.environment === undefined ? process.env.LEGION_ENV : options.environment,
+      allowedEnvironments,
+    );
     const localConfig = await loadLocalConfig(workspaceRoot);
     const { routing: localRouting, ...localWorkspaceConfig } = localConfig;
-    const mergedConfig = deepMerge(workspaceConfig, localWorkspaceConfig) as WorkspaceConfig;
+    const envConfig = environment
+      ? await loadEnvironmentConfig(workspaceRoot, environment)
+      : undefined;
+    const baseWithEnv = envConfig
+      ? mergeEnvironmentConfig(workspaceConfig, envConfig)
+      : workspaceConfig;
+    const mergedConfig = deepMerge(baseWithEnv, localWorkspaceConfig) as WorkspaceConfig;
+    const workspaceRouting = deepMerge(
+      envConfig?.routing ?? {},
+      localRouting ?? {},
+    ) as RoutingConfig;
     const legionRoot = join(workspaceRoot, '.legion');
     await ensureGitignored(legionRoot, 'config.local.json');
 
     // ── Step 2: Load collective; seed bootstrap operator if empty ────────────
     const storage = new FileStorage(legionRoot);
-    const collective = await Collective.load(storage);
+    const collective = await Collective.load(storage, { environment });
     const credentials = new FileCredentialStore(storage);
     let secrets: FileSecretStore | undefined;
     const secretsKey = process.env.LEGION_SECRETS_KEY;
@@ -202,6 +227,7 @@ export class LegionProcess {
       conversationStore: store,
       collective,
       workspaceRoot,
+      environment,
       resolveWorkspaceRoot: (participant) =>
         resolveParticipantWorkspaceRoot(participant, mergedConfig, workspaceRoot),
       buildToolContext: (participant, conversation, signal) =>
@@ -221,6 +247,7 @@ export class LegionProcess {
           middlewareValidator: middlewareRegistry,
           secrets,
           signal,
+          environment,
         }),
     });
     const middlewareLifecycle = new MiddlewareLifecycle(middlewareRunner, eventBus);
@@ -239,7 +266,6 @@ export class LegionProcess {
     const codexAuth = new CodexAuthStore(join(systemConfigDir, 'providers', '.codex-auth'));
     const systemStore = new SystemProviderStore(systemStorage, codexAuth);
     const systemRouting = deepMerge({}, systemConfig.routing ?? {}) as RoutingConfig;
-    const workspaceRouting = deepMerge({}, localConfig.routing ?? {}) as RoutingConfig;
     modelRouter = new ModelRouter(systemStore, systemRouting, workspaceRouting);
     const saveSystemRouting = async (routing: RoutingConfig): Promise<void> => {
       const current = await loadSystemConfig();
@@ -299,7 +325,7 @@ export class LegionProcess {
       // writes .legion/config.json, and list_mcp_sources must read back what
       // was saved (spec §6 read-back contract).
       getMCPServers: async () => {
-        const config = await loadWorkspaceConfig(workspaceRoot);
+        const { config } = await loadEffectiveWorkspaceConfig(workspaceRoot, environment);
         return config.mcpServers ?? [];
       },
       saveMCPServers: async (servers: MCPServerConfig[]) => {
@@ -329,6 +355,7 @@ export class LegionProcess {
       storage,
       workspaceConfig: mergedConfig,
       workspaceRoot,
+      environment,
     });
 
     // Load all service participants
@@ -377,6 +404,7 @@ export class LegionProcess {
       webDistPath,
       webSrcPath,
       dev,
+      environment,
     });
 
     connectorRegistry.register(webConnector);
@@ -398,6 +426,7 @@ export class LegionProcess {
       middlewareRegistry,
       secrets,
       credentials,
+      environment,
     });
 
     const connectorTools = new Map<string, string[]>();
@@ -429,7 +458,7 @@ export class LegionProcess {
     await serviceManager.autoStart();
 
     // ── Step 11: Emit process:ready ───────────────────────────────────────────
-    eventBus.emit('process:ready', { workspaceRoot, environment: null });
+    eventBus.emit('process:ready', { workspaceRoot, environment });
 
     return new LegionProcess(
       router,
@@ -447,6 +476,8 @@ export class LegionProcess {
       processManager,
       connectorContext,
       connectorTools,
+      environment,
+      mergedConfig,
     );
   }
 
@@ -766,6 +797,7 @@ interface MiddlewareToolContextDeps {
   middlewareValidator: MiddlewareRegistry;
   secrets?: SecretStore;
   signal: AbortSignal;
+  environment: string | null;
 }
 
 function buildMiddlewareToolContext(deps: MiddlewareToolContextDeps): ToolContext {
@@ -792,6 +824,7 @@ function buildMiddlewareToolContext(deps: MiddlewareToolContextDeps): ToolContex
     middlewareValidator: deps.middlewareValidator,
     secretStore: deps.secrets,
     signal: deps.signal,
+    environment: deps.environment,
   };
 }
 
@@ -862,26 +895,48 @@ async function loadLocalConfig(workspaceRoot: string): Promise<LocalConfig> {
   }
 }
 
+async function loadEnvironmentConfig(
+  workspaceRoot: string,
+  environment: string,
+): Promise<EnvironmentConfig | undefined> {
+  const configPath = join(workspaceRoot, '.legion', `config.${environment}.json`);
+  let raw: string;
+  try {
+    raw = await readFile(configPath, 'utf-8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw new Error(
+      `Failed to read environment config ${configPath}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  try {
+    return JSON.parse(raw) as EnvironmentConfig;
+  } catch (err) {
+    throw new Error(
+      `Failed to parse environment config ${configPath}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
+async function loadEffectiveWorkspaceConfig(
+  workspaceRoot: string,
+  environment: string | null,
+): Promise<{ config: WorkspaceConfig; routing: RoutingConfig }> {
+  const base = await loadWorkspaceConfig(workspaceRoot);
+  const local = await loadLocalConfig(workspaceRoot);
+  const { routing: localRouting, ...localWorkspaceConfig } = local;
+  const envConfig = environment
+    ? await loadEnvironmentConfig(workspaceRoot, environment)
+    : undefined;
+  const baseWithEnv = envConfig ? mergeEnvironmentConfig(base, envConfig) : base;
+  const config = deepMerge(baseWithEnv, localWorkspaceConfig) as WorkspaceConfig;
+  const routing = deepMerge(envConfig?.routing ?? {}, localRouting ?? {}) as RoutingConfig;
+  return { config, routing };
+}
+
 async function writeJsonFile(filePath: string, data: unknown): Promise<void> {
   await mkdir(dirname(filePath), { recursive: true });
   await writeFile(filePath, `${JSON.stringify(data, null, 2)}\n`, 'utf-8');
-}
-
-function deepMerge<T extends object>(base: T, override: object): T {
-  const result: Record<string, unknown> = { ...(base as Record<string, unknown>) };
-  for (const [key, value] of Object.entries(override)) {
-    const existing = result[key];
-    if (isPlainObject(existing) && isPlainObject(value)) {
-      result[key] = deepMerge(existing, value);
-    } else {
-      result[key] = value;
-    }
-  }
-  return result as T;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 async function ensureGitignored(legionRoot: string, filename: string): Promise<void> {
@@ -918,6 +973,7 @@ interface ConnectorContextDeps {
   middlewareRegistry: MiddlewareRegistry;
   secrets?: SecretStore;
   credentials: FileCredentialStore;
+  environment: string | null;
 }
 
 /** Build the `ConnectorContext` passed to every connector's `start()`. */
@@ -939,6 +995,7 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
     middlewareRegistry,
     secrets,
     credentials,
+    environment,
   } = deps;
 
   function buildToolContext(
@@ -968,6 +1025,7 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
       middlewareValidator: middlewareRegistry,
       secretStore: secrets,
       credentialStore: credentials,
+      environment,
     };
   }
 
@@ -1084,6 +1142,7 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
       return { gen, conversationId };
     },
 
+    environment,
     registry: connectorRegistry,
   };
 }

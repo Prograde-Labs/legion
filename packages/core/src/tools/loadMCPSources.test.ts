@@ -77,6 +77,12 @@ describe('loadMCPSources', () => {
     expect(MockMCPToolSource).toHaveBeenCalledTimes(2);
   });
 
+  it('skips disabled MCP servers', async () => {
+    const configs = [{ ...makeServerConfig('brave'), enabled: false }, makeServerConfig('github')];
+    await loadMCPSources(configs, registry);
+    expect(MockMCPToolSource).toHaveBeenCalledTimes(1);
+  });
+
   it('calls load() on each source', async () => {
     const configs = [makeServerConfig('brave'), makeServerConfig('github')];
     await loadMCPSources(configs, registry);
