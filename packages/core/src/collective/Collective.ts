@@ -3,13 +3,49 @@ import type { MiddlewareInstanceConfig, ParticipantConfig } from '@legion-collec
 import { ConflictError, InvariantError, ParticipantNotFoundError } from '../errors/LegionError.js';
 import { createDefaultParticipants } from './default-participants.js';
 import { EventBus } from '../events/EventBus.js';
+import {
+  mergeParticipantPatch,
+  validateEffectiveParticipant,
+  type ParticipantPatch,
+} from './participant-merge.js';
+import { ENVIRONMENT_LABEL_PATTERN, RESERVED_ENVIRONMENTS } from '../environment/environment.js';
 
 const PARTICIPANTS_PREFIX = 'collective/participants';
+const PARTICIPANT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
+export interface CollectiveLoadOptions {
+  environment?: string | null;
+}
+
+export interface CollectiveWriteOptions {
+  environment?: string | null;
+}
 
 export class Collective {
   private participants = new Map<string, ParticipantConfig>();
+  private baseParticipants = new Map<string, ParticipantConfig>();
+  private envPatches = new Map<string, ParticipantPatch>();
+  private allPatchIds = new Set<string>();
+  private _environment: string | null = null;
   private participantMutationTails = new Map<string, Promise<void>>();
   private participantCreationTail = Promise.resolve();
+  private _eventBus?: EventBus;
+  private storage?: Storage;
+
+  get environment(): string | null {
+    return this._environment;
+  }
+
+  get eventBus(): EventBus | undefined {
+    return this._eventBus;
+  }
+  set eventBus(v: EventBus | undefined) {
+    this._eventBus = v;
+  }
+
+  get storageForWriting(): Storage | undefined {
+    return this.storage;
+  }
 
   constructor(eventBus: EventBus);
   constructor(storage: Storage, participants: ParticipantConfig[]);
@@ -18,33 +54,89 @@ export class Collective {
       this._eventBus = storageOrEventBus;
     } else {
       this.storage = storageOrEventBus;
-      for (const p of participants!) this.participants.set(p.id, p);
+      for (const p of participants!) {
+        this.participants.set(p.id, p);
+        this.baseParticipants.set(p.id, p);
+      }
     }
   }
 
-  private _eventBus?: EventBus;
-  get eventBus(): EventBus | undefined {
-    return this._eventBus;
-  }
-  set eventBus(v: EventBus | undefined) {
-    this._eventBus = v;
-  }
-  private storage?: Storage;
-
-  get storageForWriting(): Storage | undefined {
-    return this.storage;
-  }
-
-  static async load(storage: Storage): Promise<Collective> {
+  static async load(storage: Storage, options: CollectiveLoadOptions = {}): Promise<Collective> {
+    const environment = options.environment ?? null;
     const files = await storage.list(PARTICIPANTS_PREFIX);
-    const participants: ParticipantConfig[] = [];
+    const base = new Map<string, ParticipantConfig>();
+    const patches = new Map<string, ParticipantPatch>();
+    const patchIds = new Set<string>();
+
     for (const file of files) {
       if (!file.endsWith('.json')) continue;
-      const id = file.slice(0, -'.json'.length);
-      const config = await storage.readJson<ParticipantConfig>(`${PARTICIPANTS_PREFIX}/${id}.json`);
-      if (config) participants.push(config);
+      const stem = file.slice(0, -'.json'.length);
+      const parts = stem.split('.');
+      if (parts.length === 1) {
+        const id = parts[0];
+        if (!PARTICIPANT_ID_PATTERN.test(id)) {
+          console.warn(`[legion] ignoring participant file with invalid id: ${file}`);
+          continue;
+        }
+        const config = await storage.readJson<ParticipantConfig>(`${PARTICIPANTS_PREFIX}/${file}`);
+        if (config) base.set(id, config);
+      } else if (parts.length === 2) {
+        const [id, patchEnvironment] = parts;
+        if (
+          !PARTICIPANT_ID_PATTERN.test(id) ||
+          !ENVIRONMENT_LABEL_PATTERN.test(patchEnvironment) ||
+          RESERVED_ENVIRONMENTS.has(patchEnvironment)
+        ) {
+          console.warn(`[legion] ignoring participant file with invalid patch shape: ${file}`);
+          continue;
+        }
+        patchIds.add(id);
+        if (environment === patchEnvironment) {
+          const patch = await storage.readJson<ParticipantPatch>(`${PARTICIPANTS_PREFIX}/${file}`);
+          if (patch) patches.set(id, patch);
+        }
+      } else {
+        console.warn(`[legion] ignoring participant file with unexpected name: ${file}`);
+      }
     }
-    return new Collective(storage, participants);
+
+    const participants = new Map<string, ParticipantConfig>();
+    for (const id of new Set([...base.keys(), ...patches.keys()])) {
+      const baseConfig = base.get(id);
+      const patch = patches.get(id);
+      const effective = patch ? mergeParticipantPatch(baseConfig, patch) : baseConfig!;
+      if (patch) {
+        const errors = validateEffectiveParticipant(effective);
+        if (errors.length > 0) {
+          const paths = [
+            baseConfig ? `${PARTICIPANTS_PREFIX}/${id}.json` : undefined,
+            `${PARTICIPANTS_PREFIX}/${id}.${environment}.json`,
+          ]
+            .filter(Boolean)
+            .join(' + ');
+          throw new Error(
+            `Invalid participant '${id}' after applying environment '${environment}' (${paths}): ${errors.join('; ')}`,
+          );
+        }
+      }
+      participants.set(id, effective);
+    }
+
+    const collective = new Collective(storage, [...participants.values()]);
+    collective._environment = environment;
+    collective.baseParticipants = base;
+    collective.envPatches = patches;
+    collective.allPatchIds = patchIds;
+    return collective;
+  }
+
+  getBase(id: string): ParticipantConfig | undefined {
+    const participant = this.baseParticipants.get(id);
+    return participant ? structuredClone(participant) : undefined;
+  }
+
+  hasAnyPatch(id: string): boolean {
+    return this.allPatchIds.has(id);
   }
 
   get(id: string): ParticipantConfig | undefined {
@@ -100,14 +192,52 @@ export class Collective {
     );
   }
 
-  private async persist(config: ParticipantConfig): Promise<void> {
+  private async persistBase(config: ParticipantConfig): Promise<void> {
     if (!this.storage) return;
     await this.storage.writeJson(`${PARTICIPANTS_PREFIX}/${config.id}.json`, config);
   }
 
+  private async persistPatch(
+    id: string,
+    environment: string,
+    patch: ParticipantPatch,
+  ): Promise<void> {
+    if (!this.storage) return;
+    await this.storage.writeJson(`${PARTICIPANTS_PREFIX}/${id}.${environment}.json`, patch);
+  }
+
+  private async readPatch(id: string, environment: string): Promise<ParticipantPatch | null> {
+    if (!this.storage) return null;
+    return this.storage.readJson<ParticipantPatch>(
+      `${PARTICIPANTS_PREFIX}/${id}.${environment}.json`,
+    );
+  }
+
+  private recompute(id: string): void {
+    const base = this.baseParticipants.get(id);
+    const patch = this.envPatches.get(id);
+    if (!base && !patch) {
+      this.participants.delete(id);
+      return;
+    }
+    if (!patch) {
+      this.participants.set(id, base!);
+      return;
+    }
+    const effective = mergeParticipantPatch(base, patch);
+    const errors = validateEffectiveParticipant(effective);
+    if (errors.length > 0) {
+      throw new Error(
+        `Invalid participant '${id}' after applying environment '${this._environment}': ${errors.join('; ')}`,
+      );
+    }
+    this.participants.set(id, effective);
+  }
+
   private async persistAndPublish(config: ParticipantConfig): Promise<void> {
-    await this.persist(config);
-    this.participants.set(config.id, config);
+    await this.persistBase(config);
+    this.baseParticipants.set(config.id, config);
+    this.recompute(config.id);
   }
 
   private async withParticipantMutation<T>(id: string, mutate: () => Promise<T>): Promise<T> {
@@ -152,6 +282,29 @@ export class Collective {
     });
   }
 
+  private async addEnvWithoutCreationLock(
+    config: ParticipantConfig,
+    environment: string,
+  ): Promise<void> {
+    await this.withParticipantMutation(config.id, async () => {
+      if (this.baseParticipants.has(config.id) || this.allPatchIds.has(config.id)) {
+        throw new ConflictError(`Participant already exists: ${config.id}`);
+      }
+      const withStatus: ParticipantConfig = { status: 'active', ...config };
+      const errors = validateEffectiveParticipant(withStatus);
+      if (errors.length > 0) {
+        throw new InvariantError(`Invalid participant '${config.id}': ${errors.join('; ')}`);
+      }
+      const patch = structuredClone(withStatus) as unknown as ParticipantPatch;
+      await this.persistPatch(config.id, environment, patch);
+      this.allPatchIds.add(config.id);
+      if (environment === this._environment) {
+        this.envPatches.set(config.id, patch);
+        this.recompute(config.id);
+      }
+    });
+  }
+
   private async seedWithoutCreationLock(participants: ParticipantConfig[]): Promise<void> {
     for (const participant of participants) {
       await this.withParticipantMutation(participant.id, async () => {
@@ -167,55 +320,113 @@ export class Collective {
     await this.withParticipantCreation(() => this.addWithoutCreationLock(detached));
   }
 
-  async update(id: string, patch: Partial<ParticipantConfig>): Promise<void> {
+  async addEnv(config: ParticipantConfig, environment: string): Promise<void> {
+    const detached = structuredClone(config);
+    await this.withParticipantCreation(() => this.addEnvWithoutCreationLock(detached, environment));
+  }
+
+  async update(
+    id: string,
+    patch: Partial<ParticipantConfig> | ParticipantPatch,
+    options: CollectiveWriteOptions = {},
+  ): Promise<void> {
+    const environment = options.environment ?? null;
     await this.withParticipantMutation(id, async () => {
-      const existing = this.getStoredOrThrow(id);
-      const updated = { ...existing, ...patch } as ParticipantConfig;
-      // Optional fields cleared via `undefined` must not remain as own
-      // properties: middleware snapshots reject undefined values as non-JSON.
-      for (const key of Object.keys(updated) as (keyof ParticipantConfig)[]) {
-        if (updated[key] === undefined) delete updated[key];
-      }
-      if (Object.hasOwn(patch, 'middleware')) {
-        updated.middleware =
-          patch.middleware === undefined ? undefined : structuredClone(patch.middleware);
-        updated.middlewareRevision = (existing.middlewareRevision ?? 0) + 1;
-      } else if (patch.middlewareRevision !== undefined) {
-        updated.middlewareRevision = Math.max(
-          existing.middlewareRevision ?? 0,
-          patch.middlewareRevision,
-        );
-      }
-      if (existing.operator === true && updated.operator === false) {
-        const otherOperators = this.operatorsStored().filter(
-          (participant) => participant.id !== id,
-        );
-        if (otherOperators.length === 0) {
-          throw new InvariantError('Cannot strip operator authority from the last operator');
+      if (environment === null) {
+        const existing = this.baseParticipants.get(id);
+        if (!existing) {
+          throw new InvariantError(
+            `Participant '${id}' has no base file; pass environment to edit an environment overlay`,
+          );
         }
+        const basePatch = patch as Partial<ParticipantConfig>;
+        const updated = { ...existing, ...basePatch } as ParticipantConfig;
+        for (const key of Object.keys(updated) as (keyof ParticipantConfig)[]) {
+          if (updated[key] === undefined) delete updated[key];
+        }
+        if (Object.hasOwn(basePatch, 'middleware')) {
+          updated.middleware =
+            basePatch.middleware === undefined ? undefined : structuredClone(basePatch.middleware);
+          updated.middlewareRevision = (existing.middlewareRevision ?? 0) + 1;
+        } else if (basePatch.middlewareRevision !== undefined) {
+          updated.middlewareRevision = Math.max(
+            existing.middlewareRevision ?? 0,
+            basePatch.middlewareRevision,
+          );
+        }
+        if (existing.operator === true && updated.operator === false) {
+          const otherOperators = this.operatorsStored().filter(
+            (participant) => participant.id !== id,
+          );
+          if (otherOperators.length === 0) {
+            throw new InvariantError('Cannot strip operator authority from the last operator');
+          }
+        }
+        await this.persistAndPublish(updated);
+        return;
       }
-      await this.persistAndPublish(updated);
+
+      const existingPatch = (await this.readPatch(id, environment)) ?? {};
+      const nextPatch = applyPatchToEnvPatch(existingPatch, patch as ParticipantPatch);
+      await this.persistPatch(id, environment, nextPatch);
+      this.allPatchIds.add(id);
+      if (environment === this._environment) {
+        this.envPatches.set(id, nextPatch);
+        this.recompute(id);
+      }
     });
   }
 
   async replaceMiddleware(
     participantId: string,
     middleware: MiddlewareInstanceConfig[],
+    options: CollectiveWriteOptions = {},
   ): Promise<ParticipantConfig> {
+    const environment = options.environment ?? null;
     const detachedMiddleware = structuredClone(middleware);
     return this.withParticipantMutation(participantId, async () => {
-      const existing = this.getStoredOrThrow(participantId);
-      const updated = {
-        ...existing,
+      if (environment === null) {
+        const existing = this.baseParticipants.get(participantId);
+        if (!existing) {
+          throw new InvariantError(
+            `Participant '${participantId}' has no base file; pass environment to edit an environment overlay`,
+          );
+        }
+        const updated = {
+          ...existing,
+          middleware: detachedMiddleware,
+          middlewareRevision: (existing.middlewareRevision ?? 0) + 1,
+        } as ParticipantConfig;
+        await this.persistAndPublish(updated);
+        return structuredClone(this.participants.get(participantId)!);
+      }
+
+      const effective =
+        this.participants.get(participantId) ?? this.baseParticipants.get(participantId);
+      const revision = (effective?.middlewareRevision ?? 0) + 1;
+      const existingPatch = (await this.readPatch(participantId, environment)) ?? {};
+      const nextPatch = {
+        ...existingPatch,
         middleware: detachedMiddleware,
-        middlewareRevision: (existing.middlewareRevision ?? 0) + 1,
-      } as ParticipantConfig;
-      await this.persistAndPublish(updated);
-      return structuredClone(updated);
+        middlewareRevision: revision,
+      };
+      await this.persistPatch(participantId, environment, nextPatch);
+      this.allPatchIds.add(participantId);
+      if (environment === this._environment) {
+        this.envPatches.set(participantId, nextPatch);
+        this.recompute(participantId);
+      }
+      const base = this.baseParticipants.get(participantId);
+      return structuredClone(
+        environment === this._environment
+          ? this.participants.get(participantId)!
+          : mergeParticipantPatch(base, nextPatch),
+      );
     });
   }
 
-  async retire(id: string): Promise<void> {
+  async retire(id: string, options: CollectiveWriteOptions = {}): Promise<void> {
+    const environment = options.environment ?? null;
     await this.withParticipantMutation(id, async () => {
       const existing = this.getStoredOrThrow(id);
       if (existing.protected) {
@@ -229,8 +440,25 @@ export class Collective {
           throw new InvariantError('Cannot retire the last active operator');
         }
       }
-      const updated = { ...existing, status: 'retired' as const };
-      await this.persistAndPublish(updated);
+
+      if (environment === null) {
+        const base = this.baseParticipants.get(id);
+        if (!base) {
+          throw new InvariantError(
+            `Participant '${id}' has no base file; pass environment to edit an environment overlay`,
+          );
+        }
+        await this.persistAndPublish({ ...base, status: 'retired' as const });
+      } else {
+        const existingPatch = (await this.readPatch(id, environment)) ?? {};
+        const nextPatch = { ...existingPatch, status: 'retired' as const };
+        await this.persistPatch(id, environment, nextPatch);
+        this.allPatchIds.add(id);
+        if (environment === this._environment) {
+          this.envPatches.set(id, nextPatch);
+          this.recompute(id);
+        }
+      }
       this.eventBus?.emit('participant:retired', { participantId: id });
     });
   }
@@ -248,4 +476,22 @@ export class Collective {
       return defaults.map((participant) => participant.id);
     });
   }
+}
+
+function applyPatchToEnvPatch(
+  existing: ParticipantPatch,
+  patch: ParticipantPatch,
+): ParticipantPatch {
+  const next = structuredClone(existing);
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) {
+      delete next[key];
+    } else {
+      // Persist only the supplied fields. Nested values such as `tools` are
+      // replaced wholesale so a patch reflects exactly what this write set;
+      // `null` entries inside `tools` still remove the tool on merge.
+      next[key] = structuredClone(value);
+    }
+  }
+  return next;
 }
