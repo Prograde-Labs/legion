@@ -3507,8 +3507,6 @@ The base participant templates are dev-friendly. The `prod` overlays retire
 keeps `execute_command` and the process family `auto` (accepted residual risk
 until path-scoped tool policy exists).
 
-````
-
 - [ ] **Step 8: Allow provisioning a git-root workspace**
 
 In `scripts/provision-workspace.sh`, replace the git check:
@@ -3518,7 +3516,7 @@ if [ -d "$ROOT/.git" ] && [ "${LEGION_ALLOW_GIT_ROOT:-0}" != "1" ]; then
   echo "ERROR: $ROOT is a git repo — set LEGION_ALLOW_GIT_ROOT=1 to seed it anyway" >&2
   exit 1
 fi
-````
+```
 
 - [ ] **Step 9: Validate the JSON templates and run the collective tests**
 
