@@ -108,7 +108,7 @@ describe('Collective environment writes', () => {
   it('env updates can remove a tool with null', async () => {
     await collective.update('assistant', { tools: { communicate: null } }, { environment: 'dev' });
     expect(collective.get('assistant')?.tools.communicate).toBeUndefined();
-    expect(collective.get('assistant')?.tools.file_write).toBe('auto');
+    expect(collective.get('assistant')?.tools.file_write).toBe('requires_approval');
   });
 
   it('refuses a base update for an env-only participant', async () => {

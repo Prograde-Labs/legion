@@ -484,12 +484,16 @@ function applyPatchToEnvPatch(
 ): ParticipantPatch {
   const next = structuredClone(existing);
   for (const [key, value] of Object.entries(patch)) {
-    if (value === undefined) {
+    if (key === 'tools') {
+      const tools = { ...((next.tools as Record<string, unknown>) ?? {}) };
+      for (const [tool, policy] of Object.entries((value ?? {}) as Record<string, unknown>)) {
+        if (policy === undefined) continue;
+        tools[tool] = policy;
+      }
+      next.tools = tools;
+    } else if (value === undefined) {
       delete next[key];
     } else {
-      // Persist only the supplied fields. Nested values such as `tools` are
-      // replaced wholesale so a patch reflects exactly what this write set;
-      // `null` entries inside `tools` still remove the tool on merge.
       next[key] = structuredClone(value);
     }
   }
