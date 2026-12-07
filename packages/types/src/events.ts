@@ -2,7 +2,7 @@ import type { ConversationEventMetadata } from './conversation.js';
 import type { FailureMode, MiddlewarePhase } from './middleware.js';
 
 export interface LegionEventMap {
-  'process:ready': { workspaceRoot: string };
+  'process:ready': { workspaceRoot: string; environment: string | null };
   'conversation:created': { conversation: ConversationEventMetadata };
   'conversation:updated': {
     conversationId: string;

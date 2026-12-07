@@ -429,7 +429,7 @@ export class LegionProcess {
     await serviceManager.autoStart();
 
     // ── Step 11: Emit process:ready ───────────────────────────────────────────
-    eventBus.emit('process:ready', { workspaceRoot });
+    eventBus.emit('process:ready', { workspaceRoot, environment: null });
 
     return new LegionProcess(
       router,

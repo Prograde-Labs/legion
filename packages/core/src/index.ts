@@ -1,4 +1,5 @@
 export * from './errors/LegionError.js';
+export * from './environment/environment.js';
 export * from '@legion-collective/types';
 export * from './events/EventBus.js';
 export * from './storage/Storage.js';
