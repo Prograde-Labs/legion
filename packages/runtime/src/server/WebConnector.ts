@@ -168,11 +168,14 @@ export class WebConnector implements Connector {
     }
 
     // ── HTTP routes ───────────────────────────────────────────────────────────
-    await registerHealthRoute(app);
+    await registerHealthRoute(app, {
+      environment: this.deps.environment ?? null,
+    });
     await registerAuthRoutes(app, {
       collective: this.deps.collective,
       credentials: this.deps.credentials,
       jwtSecret: this.jwtSecret,
+      environment: this.deps.environment ?? null,
     });
     await registerExecuteRoute(app, {
       collective: this.deps.collective,

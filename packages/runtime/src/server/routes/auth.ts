@@ -13,6 +13,8 @@ export async function registerAuthRoutes(
     jwtSecret: JwtSecret;
     /** Optional override, mainly for tests; one limiter per connector by default. */
     limiter?: LoginRateLimiter;
+    /** Active environment label, or null when no environment is selected. */
+    environment?: string | null;
   },
 ): Promise<void> {
   const { collective, credentials, jwtSecret } = deps;
@@ -94,6 +96,7 @@ export async function registerAuthRoutes(
       operator: participant.operator ?? false,
       tools: Object.keys(participant.tools),
       approvalAuthority: participant.approvalAuthority ?? null,
+      environment: deps.environment ?? null,
     });
   });
 }
