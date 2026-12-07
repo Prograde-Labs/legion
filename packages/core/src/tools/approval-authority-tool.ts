@@ -1,6 +1,7 @@
 import type { ApprovalAuthority, ToolResult } from '@legion-collective/types';
 import type { Tool, ToolContext } from './Tool.js';
 import { resolveEnvironment } from '../environment/environment.js';
+import { requireTargetParticipant } from './management-tools.js';
 
 function requireCollective(context: ToolContext): NonNullable<ToolContext['collective']> {
   if (!context.collective) throw new Error('collective unavailable in context');
@@ -67,10 +68,6 @@ export const setApprovalAuthorityTool: Tool = {
     };
     try {
       const collective = requireCollective(context);
-      if (!collective.get(participantId)) {
-        return { status: 'error', error: `Participant not found: ${participantId}` };
-      }
-      const validated = validateAuthority(authority);
       const environment =
         typeof (args as Record<string, unknown>).environment === 'string'
           ? resolveEnvironment(
@@ -78,6 +75,8 @@ export const setApprovalAuthorityTool: Tool = {
               context.config?.environments,
             )
           : null;
+      await requireTargetParticipant(context, participantId, environment);
+      const validated = validateAuthority(authority);
       if (validated === null) {
         await collective.update(
           participantId,

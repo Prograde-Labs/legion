@@ -2,14 +2,10 @@ import type { ToolPolicy, ToolResult, UserConfig } from '@legion-collective/type
 import type { Tool, ToolContext } from './Tool.js';
 import { validateToolsMap } from '../auth/validateToolPolicy.js';
 import { workspaceRootError } from '../collective/workspace-root.js';
-import {
-  parseContacts,
-  parseGroups,
-  validateContactIds,
-  visibleIds,
-} from '../collective/directory.js';
+import { parseContacts, parseGroups, validateContactIds } from '../collective/directory.js';
 import { pairTool } from './pair-tool.js';
 import { resolveEnvironment } from '../environment/environment.js';
+import { requireTargetParticipant } from './management-tools.js';
 
 /**
  * Read/subscription tools every user needs for the web UI to be live: approval
@@ -175,7 +171,8 @@ export const modifyUserTool: Tool = {
       tools: {
         type: 'object',
         description:
-          'Full replacement tools map. Omit to keep existing. Pass {} to clear all tool access. ' +
+          'Tools map. Base writes replace the whole map ({} clears all access); environment ' +
+          'writes merge supplied entries into the existing overlay ({} is a no-op). Omit to keep. ' +
           'Each policy is "auto", "requires_approval", or ' +
           '{ policy: "auto" | "requires_approval", scope?: { <arg>: {...} } } where scope ' +
           'is keyed by top-level argument name.',
@@ -233,15 +230,6 @@ export const modifyUserTool: Tool = {
     }
     try {
       const collective = requireCollective(context);
-      // Enforce target visibility: a restricted caller must not read or modify a
-      // participant outside its address book. Self is always visible.
-      if (!visibleIds(collective, context.participant.id).has(id)) {
-        return { status: 'error', error: `Participant not found: ${id}` };
-      }
-      const existing = collective.get(id);
-      if (!existing) return { status: 'error', error: `User not found: ${id}` };
-      if (existing.type !== 'user')
-        return { status: 'error', error: `Participant ${id} is not a user` };
       const raw = args as Record<string, unknown>;
       const environment =
         typeof (args as Record<string, unknown>).environment === 'string'
@@ -250,6 +238,11 @@ export const modifyUserTool: Tool = {
               context.config?.environments,
             )
           : null;
+      // Enforce target visibility: a restricted caller must not read or modify a
+      // participant outside its address book. Self is always visible.
+      const existing = await requireTargetParticipant(context, id, environment);
+      if (existing.type !== 'user')
+        return { status: 'error', error: `Participant ${id} is not a user` };
 
       if (environment === null) {
         const patch: Partial<UserConfig> = {};
@@ -312,7 +305,11 @@ export const modifyUserTool: Tool = {
         if (Array.isArray(patch.contacts)) validateContactIds(collective, patch.contacts);
         await collective.update(id, patch, { environment });
       }
-      return { status: 'success', data: collective.getOrThrow(id) };
+      const updated =
+        (environment === null
+          ? collective.get(id)
+          : await collective.getEffective(id, environment)) ?? existing;
+      return { status: 'success', data: updated };
     } catch (err) {
       return toError(err);
     }

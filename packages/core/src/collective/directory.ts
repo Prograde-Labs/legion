@@ -38,7 +38,7 @@ export function validateContactIds(
   contacts: string[],
   extraAllowed: string[] = [],
 ): void {
-  const allowed = new Set(collective.list().map((participant) => participant.id));
+  const allowed = collective.allParticipantIds();
   for (const id of extraAllowed) allowed.add(id);
   for (const id of contacts) {
     if (!allowed.has(id)) throw new Error(`Unknown participant id in contacts: ${id}`);

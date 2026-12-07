@@ -139,6 +139,30 @@ export class Collective {
     return this.allPatchIds.has(id);
   }
 
+  /**
+   * Resolve a participant as it would appear in `environment` without changing
+   * active state. `null` means the base record; the active environment uses the
+   * in-memory effective record; any other environment merges the stored patch
+   * over the base (or the patch alone for an env-only participant).
+   */
+  async getEffective(
+    id: string,
+    environment: string | null,
+  ): Promise<ParticipantConfig | undefined> {
+    if (environment === null) return this.getBase(id);
+    if (environment === this._environment) return this.get(id);
+    const base = this.baseParticipants.get(id);
+    const patch = await this.readPatch(id, environment);
+    if (!base && !patch) return undefined;
+    if (!patch) return base ? structuredClone(base) : undefined;
+    return structuredClone(mergeParticipantPatch(base, patch));
+  }
+
+  /** Base participant ids plus ids that exist only as environment patches. */
+  allParticipantIds(): Set<string> {
+    return new Set([...this.baseParticipants.keys(), ...this.allPatchIds]);
+  }
+
   get(id: string): ParticipantConfig | undefined {
     const participant = this.getStored(id);
     return participant ? structuredClone(participant) : undefined;
@@ -190,6 +214,26 @@ export class Collective {
       (participant) =>
         (participant.status ?? 'active') === 'active' && participant.operator === true,
     );
+  }
+
+  private async activeOperatorIds(
+    environment: string | null,
+    excludeId: string,
+  ): Promise<string[]> {
+    const ids = new Set([...this.baseParticipants.keys(), ...this.allPatchIds]);
+    const operators: string[] = [];
+    for (const id of ids) {
+      if (id === excludeId) continue;
+      const participant = await this.getEffective(id, environment);
+      if (
+        participant &&
+        (participant.status ?? 'active') === 'active' &&
+        participant.operator === true
+      ) {
+        operators.push(id);
+      }
+    }
+    return operators;
   }
 
   private async persistBase(config: ParticipantConfig): Promise<void> {
@@ -428,14 +472,17 @@ export class Collective {
   async retire(id: string, options: CollectiveWriteOptions = {}): Promise<void> {
     const environment = options.environment ?? null;
     await this.withParticipantMutation(id, async () => {
-      const existing = this.getStoredOrThrow(id);
+      const existing =
+        environment === null ? this.getStoredOrThrow(id) : await this.getEffective(id, environment);
+      if (!existing) throw new ParticipantNotFoundError(id);
       if (existing.protected) {
         throw new InvariantError(`Cannot retire protected participant: ${id}`);
       }
       if (existing.operator === true) {
-        const otherActiveOperators = this.operatorsStored().filter(
-          (participant) => participant.id !== id,
-        );
+        const otherActiveOperators =
+          environment === null
+            ? this.operatorsStored().filter((participant) => participant.id !== id)
+            : await this.activeOperatorIds(environment, id);
         if (otherActiveOperators.length === 0) {
           throw new InvariantError('Cannot retire the last active operator');
         }

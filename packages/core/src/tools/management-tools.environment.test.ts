@@ -9,22 +9,26 @@ import {
   retireAgentTool,
   setParticipantGroupsTool,
   setParticipantContactsTool,
+  setParticipantMiddlewareTool,
   setToolPolicyTool,
   removeToolPolicyTool,
 } from './management-tools.js';
 import { setApprovalAuthorityTool } from './approval-authority-tool.js';
 import { createUserTool, modifyUserTool } from './user-tools.js';
 
-async function makeContext() {
+async function makeContext(environment: string | null = null) {
   const storage = new MemoryStorage();
-  const collective = await Collective.load(storage);
+  const collective = await Collective.load(storage, { environment });
   await collective.seedDefaultsIfEmpty();
   const toolRegistry = new ToolRegistry();
   for (const name of ['communicate', 'file_write', 'file_read', 'list_participants']) {
     toolRegistry.register({
       name,
       description: name,
-      parameters: { type: 'object', properties: {} },
+      parameters:
+        name === 'file_write'
+          ? { type: 'object', properties: { path: { type: 'string' } } }
+          : { type: 'object', properties: {} },
       execute: async () => ({ status: 'success', data: null }),
     });
   }
@@ -193,5 +197,159 @@ describe('management tools: environment targets', () => {
       'collective/participants/operator.json',
     );
     expect(base?.tools.file_write).toBe('requires_approval');
+  });
+
+  it('modifies and retires an env-only participant across environments', async () => {
+    const { context, storage } = await makeContext();
+    await createAgentTool.execute(
+      {
+        id: 'dev-only',
+        name: 'Dev Only',
+        systemPrompt: 'base',
+        model: { model: 'gpt-4o' },
+        environment: 'dev',
+      },
+      context,
+    );
+    expect(await storage.exists('collective/participants/dev-only.json')).toBe(false);
+
+    const modify = await modifyAgentTool.execute(
+      { id: 'dev-only', systemPrompt: 'dev prompt', environment: 'dev' },
+      context,
+    );
+    expect(modify.status).toBe('success');
+    expect((modify.data as Record<string, unknown>).systemPrompt).toBe('dev prompt');
+
+    const retire = await retireAgentTool.execute({ id: 'dev-only', environment: 'dev' }, context);
+    expect(retire.status).toBe('success');
+    const patch = await storage.readJson<Record<string, any>>(
+      'collective/participants/dev-only.dev.json',
+    );
+    expect(patch?.status).toBe('retired');
+    expect(await storage.exists('collective/participants/dev-only.json')).toBe(false);
+  });
+
+  it('modifies an env-only user across environments', async () => {
+    const { context, storage } = await makeContext();
+    await createUserTool.execute({ id: 'dev-user', name: 'Dev User', environment: 'dev' }, context);
+    expect(await storage.exists('collective/participants/dev-user.json')).toBe(false);
+
+    const result = await modifyUserTool.execute(
+      { id: 'dev-user', name: 'Dev Renamed', environment: 'dev' },
+      context,
+    );
+    expect(result.status).toBe('success');
+    const patch = await storage.readJson<Record<string, any>>(
+      'collective/participants/dev-user.dev.json',
+    );
+    expect(patch?.name).toBe('Dev Renamed');
+    expect(await storage.exists('collective/participants/dev-user.json')).toBe(false);
+  });
+
+  it('set_tool_policy base writes do not inherit the active overlay scope', async () => {
+    const { context, storage } = await makeContext('dev');
+    await setToolPolicyTool.execute(
+      {
+        participantId: 'operator',
+        tool: 'file_write',
+        policy: 'auto',
+        scope: { path: { pathPrefix: 'base' } },
+      },
+      context,
+    );
+    await setToolPolicyTool.execute(
+      {
+        participantId: 'operator',
+        tool: 'file_write',
+        policy: 'auto',
+        scope: { path: { pathPrefix: 'dev' } },
+        environment: 'dev',
+      },
+      context,
+    );
+    const result = await setToolPolicyTool.execute(
+      { participantId: 'operator', tool: 'file_write', policy: 'requires_approval' },
+      context,
+    );
+    expect(result.status).toBe('success');
+
+    const base = await storage.readJson<Record<string, any>>(
+      'collective/participants/operator.json',
+    );
+    expect(base?.tools.file_write).toEqual({
+      policy: 'requires_approval',
+      scope: { path: { pathPrefix: 'base' } },
+    });
+    const patch = await storage.readJson<Record<string, any>>(
+      'collective/participants/operator.dev.json',
+    );
+    expect(patch?.tools.file_write).toEqual({
+      policy: 'auto',
+      scope: { path: { pathPrefix: 'dev' } },
+    });
+  });
+
+  it('set_participant_middleware env write on an unknown id leaves no patch', async () => {
+    const { context, storage } = await makeContext();
+    const result = await setParticipantMiddlewareTool.execute(
+      { participantId: 'ghost', middleware: [], environment: 'dev' },
+      context,
+    );
+    expect(result.status).toBe('error');
+    expect(result.error).toMatch(/Participant not found: ghost/);
+    expect(await storage.exists('collective/participants/ghost.dev.json')).toBe(false);
+  });
+
+  it('modify_agent environment tools merge into the overlay', async () => {
+    const { context, storage } = await makeContext();
+    await createAgentTool.execute(
+      {
+        id: 'agent',
+        name: 'Agent',
+        systemPrompt: 'base',
+        model: { model: 'gpt-4o' },
+        tools: { file_read: 'auto' },
+      },
+      context,
+    );
+    const first = await modifyAgentTool.execute(
+      { id: 'agent', tools: { file_write: 'requires_approval' }, environment: 'dev' },
+      context,
+    );
+    expect(first.status).toBe('success');
+    expect(await storage.readJson('collective/participants/agent.dev.json')).toEqual({
+      tools: { file_write: 'requires_approval' },
+    });
+
+    const second = await modifyAgentTool.execute(
+      { id: 'agent', tools: { file_read: 'requires_approval' }, environment: 'dev' },
+      context,
+    );
+    expect(second.status).toBe('success');
+    expect(await storage.readJson('collective/participants/agent.dev.json')).toEqual({
+      tools: { file_write: 'requires_approval', file_read: 'requires_approval' },
+    });
+  });
+
+  it('accepts env-only participant ids in contacts', async () => {
+    const { context, storage } = await makeContext();
+    await createAgentTool.execute(
+      {
+        id: 'dev-only',
+        name: 'Dev Only',
+        systemPrompt: 'x',
+        model: { model: 'gpt-4o' },
+        environment: 'dev',
+      },
+      context,
+    );
+    const result = await setParticipantContactsTool.execute(
+      { participantId: 'operator', contacts: ['dev-only'], environment: 'dev' },
+      context,
+    );
+    expect(result.status).toBe('success');
+    expect(await storage.readJson('collective/participants/operator.dev.json')).toEqual({
+      contacts: ['dev-only'],
+    });
   });
 });

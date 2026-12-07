@@ -53,6 +53,51 @@ function requireVisibleParticipant(context: ToolContext, participantId: string):
   return collective.getOrThrow(participantId);
 }
 
+function isTargetVisible(
+  viewer: ParticipantConfig,
+  participantId: string,
+  target: ParticipantConfig,
+): boolean {
+  if (participantId === viewer.id) return true;
+  if (!isRestricted(viewer)) return true;
+  if ((viewer.contacts ?? []).includes(participantId)) return true;
+  const groups = new Set(viewer.contactGroups ?? []);
+  return (
+    groups.size > 0 &&
+    (target.status ?? 'active') === 'active' &&
+    (target.groups ?? []).some((group) => groups.has(group))
+  );
+}
+
+/**
+ * Resolve a participant in the target environment and apply the caller's
+ * restricted-viewer rules to that target. Base writes target the base record;
+ * environment writes target the effective overlay in that environment (which
+ * may exist only as a patch). Throws "Participant not found" when absent or
+ * hidden from a restricted caller.
+ */
+export async function requireTargetParticipant(
+  context: ToolContext,
+  participantId: string,
+  environment: string | null,
+): Promise<ParticipantConfig> {
+  const collective = requireCollective(context);
+  const target =
+    environment === null
+      ? collective.getBase(participantId)
+      : await collective.getEffective(participantId, environment);
+  if (!target) throw new Error(`Participant not found: ${participantId}`);
+  // Prefer the stored current-environment record for the viewer so restrictions
+  // reflect persisted contacts/contactGroups; fall back to the principal.
+  const viewer = context.participant
+    ? (collective.get(context.participant.id) ?? context.participant)
+    : undefined;
+  if (viewer && !isTargetVisible(viewer, participantId, target)) {
+    throw new Error(`Participant not found: ${participantId}`);
+  }
+  return target;
+}
+
 function sanitizeModelConfig(model: ModelConfig): ModelConfig {
   const sanitized: ModelConfig = { model: model.model };
   if (model.temperature !== undefined) sanitized.temperature = model.temperature;
@@ -470,9 +515,9 @@ export const setParticipantGroupsTool: Tool = {
   async execute(args, context): Promise<ToolResult> {
     const { participantId, groups } = args as { participantId: string; groups: unknown };
     try {
-      requireVisibleParticipant(context, participantId);
-      const normalized = parseGroups(groups);
       const environment = targetEnvironment(context, (args as Record<string, unknown>).environment);
+      await requireTargetParticipant(context, participantId, environment);
+      const normalized = parseGroups(groups);
       await requireCollective(context).update(
         participantId,
         { groups: normalized },
@@ -544,9 +589,9 @@ export const setParticipantContactsTool: Tool = {
       return { status: 'error', error: 'participantId must be a string' };
     }
     try {
-      requireVisibleParticipant(context, participantId);
-      const collective = requireCollective(context);
       const environment = targetEnvironment(context, raw.environment);
+      const target = await requireTargetParticipant(context, participantId, environment);
+      const collective = requireCollective(context);
       const patch: Record<string, unknown> = {};
       if (Object.hasOwn(raw, 'contacts')) {
         patch.contacts =
@@ -566,7 +611,10 @@ export const setParticipantContactsTool: Tool = {
       }
       if (Array.isArray(patch.contacts)) validateContactIds(collective, patch.contacts);
       await collective.update(participantId, patch, { environment });
-      const updated = collective.getOrThrow(participantId);
+      const updated =
+        (environment === null
+          ? collective.get(participantId)
+          : await collective.getEffective(participantId, environment)) ?? target;
       return {
         status: 'success',
         data: {
@@ -610,8 +658,10 @@ export const setToolPolicyTool: Tool = {
     // Authorization is the caller's own tool policy: holding set_tool_policy is
     // the grant to manage policies for any participant, regardless of type.
     try {
+      const raw = args as Record<string, unknown>;
+      const environment = targetEnvironment(context, raw.environment);
       const collective = requireCollective(context);
-      const participant = collective.getOrThrow(participantId);
+      const participant = await requireTargetParticipant(context, participantId, environment);
       const existing = normalizeToolPolicy(participant.tools[tool]);
 
       let next: ToolPolicy;
@@ -629,10 +679,8 @@ export const setToolPolicyTool: Tool = {
         next = validated.policy;
       }
 
-      const environment = targetEnvironment(context, (args as Record<string, unknown>).environment);
       if (environment === null) {
-        const base = collective.getBase(participantId) ?? participant;
-        const tools = { ...base.tools, [tool]: next };
+        const tools = { ...participant.tools, [tool]: next };
         await collective.update(participantId, { tools }, { environment });
       } else {
         await collective.update(participantId, { tools: { [tool]: next } }, { environment });
@@ -661,12 +709,12 @@ export const removeToolPolicyTool: Tool = {
   async execute(args, context): Promise<ToolResult> {
     const { participantId, tool } = args as { participantId: string; tool: string };
     try {
+      const raw = args as Record<string, unknown>;
+      const environment = targetEnvironment(context, raw.environment);
       const collective = requireCollective(context);
-      const participant = collective.getOrThrow(participantId);
-      const environment = targetEnvironment(context, (args as Record<string, unknown>).environment);
+      const participant = await requireTargetParticipant(context, participantId, environment);
       if (environment === null) {
-        const base = collective.getBase(participantId) ?? participant;
-        const tools = { ...base.tools };
+        const tools = { ...participant.tools };
         delete tools[tool];
         await collective.update(participantId, { tools }, { environment });
       } else {
@@ -705,6 +753,7 @@ export const setParticipantMiddlewareTool: Tool = {
         context,
       );
       const environment = targetEnvironment(context, input.environment);
+      await requireTargetParticipant(context, input.participantId, environment);
       const participant = await requireCollective(context).replaceMiddleware(
         input.participantId,
         middleware,
@@ -1149,7 +1198,8 @@ export const modifyAgentTool: Tool = {
       tools: {
         type: 'object',
         description:
-          'Full replacement tools map. Omit to keep existing. Pass {} to clear all tool access. ' +
+          'Tools map. Base writes replace the whole map ({} clears all access); environment ' +
+          'writes merge supplied entries into the existing overlay ({} is a no-op). Omit to keep. ' +
           'Each policy is "auto", "requires_approval", or ' +
           '{ policy: "auto" | "requires_approval", scope?: { <arg>: {...} } } where scope ' +
           'is keyed by top-level argument name.',
@@ -1207,12 +1257,12 @@ export const modifyAgentTool: Tool = {
       const collective = requireCollective(context);
       // Enforce target visibility: a restricted caller must not read or modify a
       // participant outside its address book. Self is always visible.
-      const existing = requireVisibleParticipant(context, id);
+      const existing = await requireTargetParticipant(context, id, environment);
       if (existing.type !== 'agent') {
         return { status: 'error', error: `Participant ${id} is not an agent` };
       }
 
-      const source = (collective.getBase(id) ?? existing) as AgentConfig;
+      const source = existing as AgentConfig;
       const updatedModel: ModelConfig =
         typeof model === 'string'
           ? sanitizeModelConfig({
@@ -1289,7 +1339,11 @@ export const modifyAgentTool: Tool = {
         await collective.update(id, patch, { environment });
       }
 
-      return { status: 'success', data: collective.getOrThrow(id) };
+      const updated =
+        (environment === null
+          ? collective.get(id)
+          : await collective.getEffective(id, environment)) ?? existing;
+      return { status: 'success', data: updated };
     } catch (err) {
       return { status: 'error', error: err instanceof Error ? err.message : String(err) };
     }
