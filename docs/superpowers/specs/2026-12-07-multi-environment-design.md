@@ -61,15 +61,15 @@ connectors to branch on.
 
 ## 4. Concepts
 
-| Term | Meaning |
-| --- | --- |
-| **Environment** | A named configuration variant (`dev`, `prod`, …), selected by `LEGION_ENV`. |
-| **Base config** | `.legion/config.json` — the shared configuration. |
-| **Env config** | `.legion/config.<env>.json` — a partial override of base config. |
-| **Base participant** | `.legion/collective/participants/<id>.json` — the shared definition. |
-| **Env participant patch** | `.legion/collective/participants/<id>.<env>.json` — a partial override of a base participant, or a full env-only participant when no base exists. |
-| **Effective participant** | The merged view of base + the active env patch. Reads (`get`, `list`, `listActive`) always return this. |
-| **Deployment** | A Legion process, its `LEGION_WORKSPACE`, secrets, connector state, and port. Environments are deployment-time labels; isolation is the operator's concern. |
+| Term                      | Meaning                                                                                                                                                     |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Environment**           | A named configuration variant (`dev`, `prod`, …), selected by `LEGION_ENV`.                                                                                 |
+| **Base config**           | `.legion/config.json` — the shared configuration.                                                                                                           |
+| **Env config**            | `.legion/config.<env>.json` — a partial override of base config.                                                                                            |
+| **Base participant**      | `.legion/collective/participants/<id>.json` — the shared definition.                                                                                        |
+| **Env participant patch** | `.legion/collective/participants/<id>.<env>.json` — a partial override of a base participant, or a full env-only participant when no base exists.           |
+| **Effective participant** | The merged view of base + the active env patch. Reads (`get`, `list`, `listActive`) always return this.                                                     |
+| **Deployment**            | A Legion process, its `LEGION_WORKSPACE`, secrets, connector state, and port. Environments are deployment-time labels; isolation is the operator's concern. |
 
 ## 5. Environment selection and validation
 
@@ -201,16 +201,16 @@ participants.
 
 Start from the base participant (or `{}` when absent) and apply the patch:
 
-| Patch value | Result |
-| --- | --- |
-| top-level scalar / array / object (`model`, `systemPrompt`, `identities`, `workspaceRoot`, …) | replaces the base value |
-| `tools: { "name": policy }` | merges key-by-key into the base tools map |
-| `tools: { "name": null }` | removes that tool from the effective map |
-| `null` for any other top-level key | removes the key from the effective participant |
-| `status: "retired"` | effective participant is retired |
-| `status: "active"` | effective participant is active |
-| `middleware: [...]` | replaces the base middleware list; if the patch also supplies `middlewareRevision`, the effective revision is `max(base, patch)`; otherwise it is `(base.middlewareRevision ?? 0) + 1` |
-| absent field | inherits base |
+| Patch value                                                                                   | Result                                                                                                                                                                                 |
+| --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| top-level scalar / array / object (`model`, `systemPrompt`, `identities`, `workspaceRoot`, …) | replaces the base value                                                                                                                                                                |
+| `tools: { "name": policy }`                                                                   | merges key-by-key into the base tools map                                                                                                                                              |
+| `tools: { "name": null }`                                                                     | removes that tool from the effective map                                                                                                                                               |
+| `null` for any other top-level key                                                            | removes the key from the effective participant                                                                                                                                         |
+| `status: "retired"`                                                                           | effective participant is retired                                                                                                                                                       |
+| `status: "active"`                                                                            | effective participant is active                                                                                                                                                        |
+| `middleware: [...]`                                                                           | replaces the base middleware list; if the patch also supplies `middlewareRevision`, the effective revision is `max(base, patch)`; otherwise it is `(base.middlewareRevision ?? 0) + 1` |
+| absent field                                                                                  | inherits base                                                                                                                                                                          |
 
 Arrays replace; `tools` is the only map that merges. An env-only patch must be
 a complete participant (required `id`, `name`, `type`, type-specific fields),
@@ -445,7 +445,7 @@ risk until Legion gains path-scoped tool policy.
         - LEGION_WORKSPACE=/workspace
         - LEGION_ENV=${LEGION_ENV:-}
       ports:
-        - "${LEGION_HOST_PORT:-3000}:3000"
+        - '${LEGION_HOST_PORT:-3000}:3000'
       env_file: ${LEGION_ENV_FILE:-/opt/data/secrets/legion-collective.env}
       volumes:
         - ${LEGION_WORKSPACE_HOST:-/home/chris/workspace}:/workspace
@@ -454,6 +454,7 @@ risk until Legion gains path-scoped tool policy.
   The current mount (`/home/chris/hermes-next-workspace`) is stale relative to
   the running container (`/home/chris/workspace`); parameterization fixes that.
   The connector, MCP, service, and provider bind mounts are unchanged.
+
 - Add `deploy/.env.example` with two profiles:
   - dev: `LEGION_ENV=dev`, `LEGION_HOST_PORT=3001`,
     `LEGION_WORKSPACE_HOST=/home/chris/legion-dev-workspace`,
@@ -549,27 +550,27 @@ Deployment:
 
 ## 15. Decisions recorded
 
-| Decision | Choice |
-| --- | --- |
-| Layer | Legion core |
-| Workspace isolation | Operator/deployment concern; Legion only changes config |
-| Selection | `LEGION_ENV`; unset = no environment |
-| Overlay layout | `config.<env>.json` + `<id>.<env>.json` |
-| Participant merge | Field merge, tools map merge, `null` removal |
-| Config precedence | base → env → local |
-| Env validation | Optional allow-list; fail closed when present |
-| Label exposure | Core contexts, health/events, web badge |
-| Overlay scope | Config + participants only |
-| Thread scope | Core + collective deployment |
-| Spec location | `legion/docs/superpowers/specs/` |
-| Thread setup | Legion worktree; collective edited in place |
-| Envs | `dev`, `prod` |
-| Roster delta | caretaker-agent dev-only; prod approval-gates mutations |
-| Prod posture | Approval-gated mutations; shell stays auto |
-| Cross-env writes | Any valid label; tool policy is the permission |
-| Default write target | Base when `environment` omitted |
-| MCP `update_agent` | Optional `environment` |
-| Env routing | Supported; system → env → local |
-| Array merge | `connectors`/`mcpServers` by name |
-| Live application | Repo + deploy docs; inert live seed |
-| Template refresh | Refresh from live operational roster |
+| Decision             | Choice                                                  |
+| -------------------- | ------------------------------------------------------- |
+| Layer                | Legion core                                             |
+| Workspace isolation  | Operator/deployment concern; Legion only changes config |
+| Selection            | `LEGION_ENV`; unset = no environment                    |
+| Overlay layout       | `config.<env>.json` + `<id>.<env>.json`                 |
+| Participant merge    | Field merge, tools map merge, `null` removal            |
+| Config precedence    | base → env → local                                      |
+| Env validation       | Optional allow-list; fail closed when present           |
+| Label exposure       | Core contexts, health/events, web badge                 |
+| Overlay scope        | Config + participants only                              |
+| Thread scope         | Core + collective deployment                            |
+| Spec location        | `legion/docs/superpowers/specs/`                        |
+| Thread setup         | Legion worktree; collective edited in place             |
+| Envs                 | `dev`, `prod`                                           |
+| Roster delta         | caretaker-agent dev-only; prod approval-gates mutations |
+| Prod posture         | Approval-gated mutations; shell stays auto              |
+| Cross-env writes     | Any valid label; tool policy is the permission          |
+| Default write target | Base when `environment` omitted                         |
+| MCP `update_agent`   | Optional `environment`                                  |
+| Env routing          | Supported; system → env → local                         |
+| Array merge          | `connectors`/`mcpServers` by name                       |
+| Live application     | Repo + deploy docs; inert live seed                     |
+| Template refresh     | Refresh from live operational roster                    |
