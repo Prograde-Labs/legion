@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -110,6 +110,70 @@ describe('LegionProcess environment resolution', () => {
       workspaceRoot,
       environment: 'dev',
     });
+  });
+
+  it('refuses direct connector submission to the retired prod caretaker', async () => {
+    process_ = await LegionProcess.start(workspaceRoot, { environment: 'prod' });
+    const result = await process_.connectorContext.submit({
+      senderId: 'assistant',
+      recipientId: 'caretaker-agent',
+      content: 'hello',
+    });
+    expect(result.status).toBe('error');
+    expect(result.error).toMatch(/retired|not found/i);
+  });
+  it.each([null, { connectors: [{ name: 'web' }, { name: 'web' }] }, { logging: [] }])(
+    'rejects invalid config %j with its path',
+    async (overlay) => {
+      await writeFile(join(workspaceRoot, '.legion', 'config.dev.json'), JSON.stringify(overlay));
+      await expect(LegionProcess.start(workspaceRoot, { environment: 'dev' })).rejects.toThrow(
+        /config\.dev\.json/,
+      );
+    },
+  );
+  it('boots with an env-only user and writes grants into the patch, not base', async () => {
+    await writeFile(
+      join(workspaceRoot, '.legion', 'collective', 'participants', 'viewer.dev.json'),
+      JSON.stringify({ id: 'viewer', name: 'Viewer', type: 'user', status: 'active', tools: {} }),
+    );
+    process_ = await LegionProcess.start(workspaceRoot, { environment: 'dev' });
+    const basePath = join(workspaceRoot, '.legion', 'collective', 'participants', 'viewer.json');
+    await expect(readFile(basePath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    const patch = JSON.parse(
+      await readFile(
+        join(workspaceRoot, '.legion', 'collective', 'participants', 'viewer.dev.json'),
+        'utf8',
+      ),
+    );
+    expect(patch.tools.watch_activity).toBe('auto');
+    expect(process_.collective.get('viewer')?.tools.watch_activity).toBe('auto');
+  });
+
+  it('derives boot grants from base, not the effective environment patch', async () => {
+    await writeFile(
+      join(workspaceRoot, '.legion', 'collective', 'participants', 'viewer.json'),
+      JSON.stringify({ id: 'viewer', name: 'Viewer', type: 'user', status: 'active', tools: {} }),
+    );
+    await writeFile(
+      join(workspaceRoot, '.legion', 'collective', 'participants', 'viewer.dev.json'),
+      JSON.stringify({ tools: { file_write: 'requires_approval' } }),
+    );
+    process_ = await LegionProcess.start(workspaceRoot, { environment: 'dev' });
+    const base = JSON.parse(
+      await readFile(
+        join(workspaceRoot, '.legion', 'collective', 'participants', 'viewer.json'),
+        'utf8',
+      ),
+    );
+    expect(base.tools.watch_activity).toBe('auto');
+    expect(base.tools.file_write).toBeUndefined();
+    const patch = JSON.parse(
+      await readFile(
+        join(workspaceRoot, '.legion', 'collective', 'participants', 'viewer.dev.json'),
+        'utf8',
+      ),
+    );
+    expect(patch).toEqual({ tools: { file_write: 'requires_approval' } });
   });
 
   it('ignores overlays when no environment is selected', async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkspaceConfig } from '@legion-collective/types';
-import { deepMerge, mergeEnvironmentConfig } from './config-merge.js';
+import { deepMerge, mergeEnvironmentConfig, validateEnvironmentConfig } from './config-merge.js';
 
 const base: WorkspaceConfig = {
   version: '2',
@@ -82,5 +82,36 @@ describe('mergeEnvironmentConfig', () => {
     expect(deepMerge(base, { connectors: [{ name: 'web' }] }).connectors).toEqual([
       { name: 'web' },
     ]);
+  });
+});
+
+describe('validateEnvironmentConfig', () => {
+  it('rejects null and non-object overlays', () => {
+    expect(() => validateEnvironmentConfig(null, 'config.dev.json')).toThrow(
+      /must be a JSON object in config\.dev\.json/,
+    );
+    expect(() => validateEnvironmentConfig([], 'config.dev.json')).toThrow(/config\.dev\.json/);
+  });
+
+  it('rejects duplicate names within one overlay layer', () => {
+    expect(() =>
+      validateEnvironmentConfig(
+        { connectors: [{ name: 'web' }, { name: 'web' }] },
+        'config.dev.json',
+      ),
+    ).toThrow(/duplicate connectors name "web" in config\.dev\.json/);
+    expect(() => validateEnvironmentConfig({ mcpServers: [{ name: 'x' }, { name: 'x' }] })).toThrow(
+      /duplicate mcpServers name "x"/,
+    );
+  });
+
+  it('accepts one match across layers and rejects malformed sections', () => {
+    expect(() =>
+      validateEnvironmentConfig({ connectors: [{ name: 'web' }] }, 'config.dev.json'),
+    ).not.toThrow();
+    expect(() => validateEnvironmentConfig({ logging: [] })).toThrow(/logging must be an object/);
+    expect(() => validateEnvironmentConfig({ connectors: [{ name: '' }] })).toThrow(
+      /non-empty name/,
+    );
   });
 });

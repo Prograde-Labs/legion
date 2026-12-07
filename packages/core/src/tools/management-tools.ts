@@ -30,7 +30,8 @@ import {
 import { UsageQuery } from '../usage/UsageQuery.js';
 import type { GroupBy, UsageFilter } from '../usage/usage-types.js';
 import { workspaceRootError } from '../collective/workspace-root.js';
-import { resolveEnvironment } from '../environment/environment.js';
+import { InvariantError } from '../errors/LegionError.js';
+import { resolveWriteEnvironment } from '../environment/environment.js';
 import {
   isRestricted,
   parseContacts,
@@ -86,7 +87,14 @@ export async function requireTargetParticipant(
     environment === null
       ? collective.getBase(participantId)
       : await collective.getEffective(participantId, environment);
-  if (!target) throw new Error(`Participant not found: ${participantId}`);
+  if (!target) {
+    if (environment === null && collective.hasAnyPatch(participantId)) {
+      throw new InvariantError(
+        `Participant '${participantId}' has no base file; pass environment to edit an environment overlay`,
+      );
+    }
+    throw new Error(`Participant not found: ${participantId}`);
+  }
   // Prefer the stored current-environment record for the viewer so restrictions
   // reflect persisted contacts/contactGroups; fall back to the principal.
   const viewer = context.participant
@@ -234,10 +242,11 @@ const environmentSchema = {
   description: 'Target environment overlay; omit to edit the base participant.',
 } as const;
 
-function targetEnvironment(context: ToolContext, value: unknown): string | null {
-  if (value === undefined || value === null) return null;
-  if (typeof value !== 'string') throw new Error('environment must be a string');
-  return resolveEnvironment(value, context.config?.environments);
+export function targetEnvironment(context: ToolContext, value: unknown): string | null {
+  return resolveWriteEnvironment(
+    value,
+    context.allowedEnvironments ?? context.config?.environments,
+  );
 }
 
 const middlewareSchema = {
@@ -345,7 +354,7 @@ export const createAgentTool: Tool = {
         raw.contactGroups === undefined || raw.contactGroups === null
           ? undefined
           : parseGroups(raw.contactGroups, 'contactGroups');
-      if (contacts !== undefined) validateContactIds(collective, contacts, [id]);
+      if (contacts !== undefined) await validateContactIds(collective, contacts, [id], environment);
       const validatedMiddleware =
         middleware === undefined
           ? undefined
@@ -388,7 +397,9 @@ export const retireAgentTool: Tool = {
     const { id } = args as { id: string };
     try {
       const environment = targetEnvironment(context, (args as Record<string, unknown>).environment);
-      await requireCollective(context).retire(id, { environment });
+      const collective = requireCollective(context);
+      await requireTargetParticipant(context, id, environment);
+      await collective.retire(id, { environment });
       return { status: 'success', data: { id } };
     } catch (err) {
       return { status: 'error', error: err instanceof Error ? err.message : String(err) };
@@ -609,7 +620,8 @@ export const setParticipantContactsTool: Tool = {
               : null
             : parseGroups(raw.contactGroups, 'contactGroups');
       }
-      if (Array.isArray(patch.contacts)) validateContactIds(collective, patch.contacts);
+      if (Array.isArray(patch.contacts))
+        await validateContactIds(collective, patch.contacts, [], environment);
       await collective.update(participantId, patch, { environment });
       const updated =
         (environment === null
@@ -1304,7 +1316,8 @@ export const modifyAgentTool: Tool = {
               ? undefined
               : parseGroups(raw.contactGroups, 'contactGroups');
         }
-        if (patch.contacts !== undefined) validateContactIds(collective, patch.contacts);
+        if (patch.contacts !== undefined)
+          await validateContactIds(collective, patch.contacts, [], environment);
         await collective.update(id, patch);
       } else {
         const patch: Record<string, unknown> = {};
@@ -1335,7 +1348,8 @@ export const modifyAgentTool: Tool = {
           patch.contactGroups =
             raw.contactGroups === null ? null : parseGroups(raw.contactGroups, 'contactGroups');
         }
-        if (Array.isArray(patch.contacts)) validateContactIds(collective, patch.contacts);
+        if (Array.isArray(patch.contacts))
+          await validateContactIds(collective, patch.contacts, [], environment);
         await collective.update(id, patch, { environment });
       }
 

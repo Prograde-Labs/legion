@@ -19,6 +19,9 @@ export function mergeParticipantPatch(
     if (value === null) {
       delete result[key];
     } else if (key === 'tools') {
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        throw new Error('participant patch tools must be an object');
+      }
       const merged: Record<string, ToolPolicy> = {
         ...((result.tools as Record<string, ToolPolicy>) ?? {}),
       };
@@ -45,7 +48,12 @@ export function mergeParticipantPatch(
   return result as unknown as ParticipantConfig;
 }
 
-export function validateEffectiveParticipant(config: ParticipantConfig): string[] {
+/**
+ * Shape checks that apply to every record, including legacy base files whose
+ * optional agent/service fields may be absent. Effective participants get the
+ * stricter `validateEffectiveParticipant`.
+ */
+export function validateParticipantShape(config: ParticipantConfig): string[] {
   const errors: string[] = [];
 
   if (typeof config.id !== 'string' || !PARTICIPANT_ID_PATTERN.test(config.id)) {
@@ -65,6 +73,11 @@ export function validateEffectiveParticipant(config: ParticipantConfig): string[
       if (!result.ok) errors.push(`tools.${tool}: ${result.error}`);
     }
   }
+  return errors;
+}
+
+export function validateEffectiveParticipant(config: ParticipantConfig): string[] {
+  const errors = validateParticipantShape(config);
   if (config.type === 'agent') {
     if (typeof config.model?.model !== 'string' || config.model.model.trim() === '') {
       errors.push('agent.model.model is required');

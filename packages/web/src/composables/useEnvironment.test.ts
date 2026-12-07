@@ -41,10 +41,45 @@ describe('useEnvironment', () => {
         ok: true,
         json: async () => ({ token: 'tok-1', participantId: 'p1', expiresAt: 9999999999 }),
       } as Response)
-      .mockResolvedValueOnce({ ok: false, json: async () => ({}) } as Response);
+      .mockRejectedValueOnce(new Error('offline'));
     await useAuth().login('admin', 'secret');
     const { environment, load } = useEnvironment();
     await load();
     expect(environment.value).toBeNull();
   });
+});
+
+it('clears the label when the network rejects or the JSON body is invalid', async () => {
+  globalThis.fetch = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ token: 'tok-1', participantId: 'p1', expiresAt: 9999999999 }),
+    } as Response)
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => {
+        throw new SyntaxError('bad json');
+      },
+    } as unknown as Response);
+  await useAuth().login('admin', 'secret');
+  const { environment, load } = useEnvironment();
+  environment.value = 'prod';
+  await load();
+  expect(environment.value).toBeNull();
+});
+
+it('clears the label when fetch rejects', async () => {
+  globalThis.fetch = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ token: 'tok-1', participantId: 'p1', expiresAt: 9999999999 }),
+    } as Response)
+    .mockRejectedValueOnce(new Error('offline'));
+  await useAuth().login('admin', 'secret');
+  const { environment, load } = useEnvironment();
+  environment.value = 'prod';
+  await expect(load()).resolves.toBeUndefined();
+  expect(environment.value).toBeNull();
 });

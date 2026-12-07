@@ -163,3 +163,125 @@ describe('Collective environment writes', () => {
     expect(patch?.middlewareRevision).toBe(1);
   });
 });
+
+it('rejects invalid candidates before publishing or writing any target', async () => {
+  const storage = await seed();
+  const collective = await Collective.load(storage, { environment: 'dev' });
+  for (const environment of [null, 'dev', 'prod']) {
+    const key = `collective/participants/assistant${environment ? '.' + environment : ''}.json`;
+    const before = await storage.read(key);
+    await expect(collective.update('assistant', { name: '' }, { environment })).rejects.toThrow();
+    expect(await storage.read(key)).toBe(before);
+    expect(collective.get('assistant')?.name).toBe('Assistant');
+    await Collective.load(storage, { environment });
+  }
+  await expect(
+    collective.replaceMiddleware('missing', [], { environment: 'prod' }),
+  ).rejects.toThrow();
+  await expect(
+    collective.update('missing', { name: 'ghost' }, { environment: 'prod' }),
+  ).rejects.toThrow();
+});
+it.each([null, [], 1, { id: 'wrong' }, { tools: [] }])(
+  'rejects malformed patch %j with path',
+  async (patch) => {
+    const storage = await seed();
+    await storage.writeJson('collective/participants/assistant.dev.json', patch);
+    await expect(Collective.load(storage, { environment: 'dev' })).rejects.toThrow(
+      /assistant\.dev\.json/,
+    );
+  },
+);
+it('checks operator counts in the write target even across concurrent demotions', async () => {
+  const collective = await Collective.load(await seed(), { environment: 'dev' });
+  await collective.addEnv({ ...baseUser, id: 'second' }, 'dev');
+  await expect(collective.update('operator', { operator: false })).rejects.toThrow(/last operator/);
+  const results = await Promise.allSettled(
+    ['operator', 'second'].map((id) =>
+      collective.update(id, { operator: false }, { environment: 'dev' }),
+    ),
+  );
+  expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
+});
+
+describe('Collective active-view mutations', () => {
+  it('conflicts on creation with an id that exists only as an inactive patch', async () => {
+    const storage = await seed();
+    await storage.writeJson('collective/participants/ghost.prod.json', {
+      id: 'ghost',
+      name: 'Ghost',
+      type: 'user',
+      tools: {},
+    });
+    const collective = await Collective.load(storage, { environment: 'dev' });
+    await expect(
+      collective.add({ id: 'ghost', name: 'New', type: 'user', tools: {} }),
+    ).rejects.toThrow(/already exists/);
+  });
+
+  it('uses the target environment revision for cross-environment middleware', async () => {
+    const storage = await seed();
+    await storage.writeJson('collective/participants/assistant.json', {
+      ...baseAgent,
+      middlewareRevision: 2,
+    });
+    await storage.writeJson('collective/participants/assistant.dev.json', {
+      middlewareRevision: 5,
+    });
+    const collective = await Collective.load(storage, { environment: 'dev' });
+    const updated = await collective.replaceMiddleware(
+      'assistant',
+      [{ id: 'm', type: 'test', config: {} }],
+      { environment: 'prod' },
+    );
+    expect(updated.middlewareRevision).toBe(3);
+    const patch = await storage.readJson<Record<string, unknown>>(
+      'collective/participants/assistant.prod.json',
+    );
+    expect(patch?.middlewareRevision).toBe(3);
+  });
+
+  it('counts operators in the write target for a base demotion', async () => {
+    const storage = await seed();
+    await storage.writeJson('collective/participants/second.dev.json', {
+      id: 'second',
+      name: 'Second',
+      type: 'user',
+      tools: {},
+      operator: true,
+    });
+    const collective = await Collective.load(storage, { environment: 'dev' });
+    await expect(collective.update('operator', { operator: false })).rejects.toThrow(
+      /last operator/,
+    );
+  });
+
+  it('emits lifecycle events only on an active-view transition', async () => {
+    const storage = await seed();
+    await storage.writeJson('collective/participants/assistant.dev.json', { status: 'active' });
+    const collective = await Collective.load(storage, { environment: 'dev' });
+    const seen: string[] = [];
+    collective.eventBus = {
+      emit: (event: string) => seen.push(event),
+    } as never;
+    await collective.retire('assistant');
+    expect(seen).toEqual([]);
+    await collective.retire('assistant', { environment: 'dev' });
+    expect(seen).toEqual(['participant:retired']);
+  });
+
+  it('rejects an id that does not match its filename', async () => {
+    const storage = new MemoryStorage();
+    await storage.writeJson('collective/participants/assistant.json', {
+      ...baseAgent,
+      id: 'other',
+    });
+    await expect(Collective.load(storage)).rejects.toThrow(/assistant\.json/);
+    const patched = new MemoryStorage();
+    await patched.writeJson('collective/participants/assistant.json', baseAgent);
+    await patched.writeJson('collective/participants/assistant.dev.json', { id: 'other' });
+    await expect(Collective.load(patched, { environment: 'dev' })).rejects.toThrow(
+      /assistant\.dev\.json/,
+    );
+  });
+});

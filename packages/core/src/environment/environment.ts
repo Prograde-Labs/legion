@@ -60,3 +60,15 @@ export function resolveEnvironment(
   }
   return label;
 }
+
+/**
+ * Strict write-target resolver: only an omitted (`undefined`) value selects the
+ * base record. A supplied value must be a non-empty string and a valid label,
+ * and a member of the base allow-list when one is configured.
+ */
+export function resolveWriteEnvironment(value: unknown, allowed?: string[]): string | null {
+  if (value === undefined) return null;
+  if (typeof value !== 'string') throw new EnvironmentError('environment must be a string');
+  if (value === '') throw new EnvironmentError('environment must be a non-empty string');
+  return resolveEnvironment(value, allowed);
+}

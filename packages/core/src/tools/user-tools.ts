@@ -4,8 +4,7 @@ import { validateToolsMap } from '../auth/validateToolPolicy.js';
 import { workspaceRootError } from '../collective/workspace-root.js';
 import { parseContacts, parseGroups, validateContactIds } from '../collective/directory.js';
 import { pairTool } from './pair-tool.js';
-import { resolveEnvironment } from '../environment/environment.js';
-import { requireTargetParticipant } from './management-tools.js';
+import { requireTargetParticipant, targetEnvironment } from './management-tools.js';
 
 /**
  * Read/subscription tools every user needs for the web UI to be live: approval
@@ -116,13 +115,7 @@ export const createUserTool: Tool = {
     try {
       const raw = args as Record<string, unknown>;
       const collective = requireCollective(context);
-      const environment =
-        typeof (args as Record<string, unknown>).environment === 'string'
-          ? resolveEnvironment(
-              (args as Record<string, unknown>).environment as string,
-              context.config?.environments,
-            )
-          : null;
+      const environment = targetEnvironment(context, (args as Record<string, unknown>).environment);
       const groups =
         raw.groups === undefined || raw.groups === null ? undefined : parseGroups(raw.groups);
       const contacts =
@@ -133,7 +126,7 @@ export const createUserTool: Tool = {
         raw.contactGroups === undefined || raw.contactGroups === null
           ? undefined
           : parseGroups(raw.contactGroups, 'contactGroups');
-      if (contacts !== undefined) validateContactIds(collective, contacts, [id]);
+      if (contacts !== undefined) await validateContactIds(collective, contacts, [id], environment);
       const config: UserConfig = {
         id,
         name,
@@ -231,13 +224,7 @@ export const modifyUserTool: Tool = {
     try {
       const collective = requireCollective(context);
       const raw = args as Record<string, unknown>;
-      const environment =
-        typeof (args as Record<string, unknown>).environment === 'string'
-          ? resolveEnvironment(
-              (args as Record<string, unknown>).environment as string,
-              context.config?.environments,
-            )
-          : null;
+      const environment = targetEnvironment(context, (args as Record<string, unknown>).environment);
       // Enforce target visibility: a restricted caller must not read or modify a
       // participant outside its address book. Self is always visible.
       const existing = await requireTargetParticipant(context, id, environment);
@@ -273,7 +260,8 @@ export const modifyUserTool: Tool = {
               ? undefined
               : parseGroups(raw.contactGroups, 'contactGroups');
         }
-        if (patch.contacts !== undefined) validateContactIds(collective, patch.contacts);
+        if (patch.contacts !== undefined)
+          await validateContactIds(collective, patch.contacts, [], environment);
         await collective.update(id, patch);
       } else {
         const patch: Record<string, unknown> = {};
@@ -302,7 +290,8 @@ export const modifyUserTool: Tool = {
           patch.contactGroups =
             raw.contactGroups === null ? null : parseGroups(raw.contactGroups, 'contactGroups');
         }
-        if (Array.isArray(patch.contacts)) validateContactIds(collective, patch.contacts);
+        if (Array.isArray(patch.contacts))
+          await validateContactIds(collective, patch.contacts, [], environment);
         await collective.update(id, patch, { environment });
       }
       const updated =

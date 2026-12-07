@@ -45,6 +45,59 @@ async function makeContext(environment: string | null = null) {
 }
 
 describe('management tools: environment targets', () => {
+  it('rejects empty or non-string environment targets instead of treating them as base', async () => {
+    const { context } = await makeContext();
+    for (const environment of ['', 1, null]) {
+      const result = await modifyAgentTool.execute(
+        { id: 'operator', name: 'x', environment },
+        context,
+      );
+      expect(result.status).toBe('error');
+      expect((result as { error: string }).error).toMatch(
+        /environment must be a (non-empty )?string/,
+      );
+    }
+  });
+
+  it('rejects a target outside the base allow-list', async () => {
+    const { context } = await makeContext();
+    const result = await modifyAgentTool.execute(
+      { id: 'operator', name: 'x', environment: 'staging' },
+      context,
+    );
+    expect(result.status).toBe('error');
+    expect((result as { error: string }).error).toMatch(/allowed: dev, prod/);
+  });
+
+  it('base update of an env-only participant asks for an environment', async () => {
+    const { context } = await makeContext();
+    await createAgentTool.execute(
+      {
+        id: 'dev-only',
+        name: 'Dev Only',
+        systemPrompt: 'dev',
+        model: { model: 'gpt-4o' },
+        environment: 'dev',
+      },
+      context,
+    );
+    const result = await modifyAgentTool.execute({ id: 'dev-only', name: 'x' }, context);
+    expect(result.status).toBe('error');
+    expect((result as { error: string }).error).toMatch(/pass environment/);
+  });
+
+  it('retire_agent honours restricted-viewer visibility', async () => {
+    const { context, collective } = await makeContext();
+    await createAgentTool.execute(
+      { id: 'hidden-agent', name: 'Hidden', systemPrompt: 'x', model: { model: 'gpt-4o' } },
+      context,
+    );
+    await createUserTool.execute({ id: 'viewer', name: 'Viewer', contacts: [] }, context);
+    context.participant = collective.getOrThrow('viewer');
+    const result = await retireAgentTool.execute({ id: 'hidden-agent' }, context);
+    expect(result.status).toBe('error');
+    expect((result as { error: string }).error).toMatch(/not found/i);
+  });
   it('create_agent writes an env-only participant', async () => {
     const { context, storage } = await makeContext();
     const result = await createAgentTool.execute(

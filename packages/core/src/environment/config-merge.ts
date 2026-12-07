@@ -22,6 +22,48 @@ export function deepMerge<T extends object>(base: T, override: object): T {
   return result as T;
 }
 
+const OBJECT_FIELDS = ['server', 'storage', 'logging', 'communication', 'routing'] as const;
+
+/**
+ * Validate the parsed shape of `.legion/config.<env>.json` before merging.
+ * Rejects non-objects (`null` included), non-array name-keyed lists, malformed
+ * entries, duplicate names within this layer, and non-object config sections.
+ */
+export function validateEnvironmentConfig(overlay: unknown, source?: string): EnvironmentConfig {
+  const where = source ? ` in ${source}` : '';
+  if (!isPlainObject(overlay)) {
+    throw new Error(`environment config must be a JSON object${where}`);
+  }
+  for (const kind of ['connectors', 'mcpServers'] as const) {
+    const entries = overlay[kind];
+    if (entries === undefined) continue;
+    if (!Array.isArray(entries)) {
+      throw new Error(`${kind} must be an array${where}`);
+    }
+    const names = new Set<string>();
+    for (const entry of entries) {
+      if (!isPlainObject(entry) || typeof entry['name'] !== 'string' || entry['name'] === '') {
+        throw new Error(`${kind} entries must be objects with a non-empty name${where}`);
+      }
+      const name = entry['name'];
+      if (names.has(name)) {
+        throw new Error(`duplicate ${kind} name "${name}"${where}`);
+      }
+      names.add(name);
+    }
+  }
+  for (const field of OBJECT_FIELDS) {
+    const value = overlay[field];
+    if (value !== undefined && !isPlainObject(value)) {
+      throw new Error(`${field} must be an object${where}`);
+    }
+  }
+  if (overlay['middlewareModules'] !== undefined && !Array.isArray(overlay['middlewareModules'])) {
+    throw new Error(`middlewareModules must be an array${where}`);
+  }
+  return overlay as EnvironmentConfig;
+}
+
 function mergeNamedArray<T extends { name: string }>(
   base: T[] | undefined,
   overlay: T[] | undefined,

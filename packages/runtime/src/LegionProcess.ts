@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { ToolPolicy } from '@legion-collective/types';
 import {
   // Core engine
   Collective,
@@ -60,6 +61,7 @@ import {
   // Environment
   deepMerge,
   mergeEnvironmentConfig,
+  validateEnvironmentConfig,
   resolveEnvironment,
   validateEnvironmentAllowList,
   // Types
@@ -248,6 +250,7 @@ export class LegionProcess {
           secrets,
           signal,
           environment,
+          allowedEnvironments: workspaceConfig.environments,
         }),
     });
     const middlewareLifecycle = new MiddlewareLifecycle(middlewareRunner, eventBus);
@@ -427,6 +430,7 @@ export class LegionProcess {
       secrets,
       credentials,
       environment,
+      allowedEnvironments: workspaceConfig.environments,
     });
 
     const connectorTools = new Map<string, string[]>();
@@ -552,47 +556,71 @@ const OLD_RUNTIME_TOOL_NAMES = [
 // pending-approval list (already scoped server-side). None of these can mutate
 // tool policies, credentials, or provider/MCP config.
 
-export async function ensureBootstrapRuntimeToolPolicies(collective: Collective): Promise<void> {
-  const operator = collective.get(BOOTSTRAP_OPERATOR_ID);
-  if (operator) {
-    const tools = { ...operator.tools };
-    let changed = false;
-    for (const name of RUNTIME_TOOL_NAMES) {
-      if (!(name in tools)) {
-        tools[name] = 'auto';
-        changed = true;
-      }
+function withRuntimeGrants(
+  tools: Record<string, ToolPolicy>,
+  names: readonly string[],
+  removeOldRuntimeNames = false,
+): {
+  tools: Record<string, ToolPolicy>;
+  changed: boolean;
+} {
+  const next = { ...tools };
+  let changed = false;
+  for (const name of names) {
+    if (!(name in next)) {
+      next[name] = 'auto';
+      changed = true;
     }
-    for (const name of SUBSCRIPTION_TOOL_NAMES) {
-      if (!(name in tools)) {
-        tools[name] = 'auto';
-        changed = true;
-      }
-    }
+  }
+  if (removeOldRuntimeNames) {
     for (const name of OLD_RUNTIME_TOOL_NAMES) {
-      if (name in tools) {
-        delete tools[name];
+      if (name in next) {
+        delete next[name];
         changed = true;
       }
     }
+  }
+  return { tools: next, changed };
+}
 
+const OPERATOR_GRANTS = [...RUNTIME_TOOL_NAMES, ...SUBSCRIPTION_TOOL_NAMES];
+
+/**
+ * Grant the runtime/subscription tools at boot. Edits are derived from the
+ * record being written (base for base writes, the active env patch for env-only
+ * users), never from the effective view, so environment overrides are not baked
+ * into base files.
+ */
+export async function ensureBootstrapRuntimeToolPolicies(collective: Collective): Promise<void> {
+  const environment = collective.environment;
+  const operatorBase = collective.getBase(BOOTSTRAP_OPERATOR_ID);
+  if (operatorBase) {
+    const { tools, changed } = withRuntimeGrants(operatorBase.tools, OPERATOR_GRANTS, true);
     if (changed) await collective.update(BOOTSTRAP_OPERATOR_ID, { tools });
+  } else {
+    const operator = collective.get(BOOTSTRAP_OPERATOR_ID);
+    if (operator) {
+      const { tools, changed } = withRuntimeGrants(operator.tools, OPERATOR_GRANTS, true);
+      if (changed) await collective.update(BOOTSTRAP_OPERATOR_ID, { tools }, { environment });
+    }
   }
 
   // Non-operator users (approvers/participants) get only the read/subscription
   // tools, so the shell and thread can stream approvals/messages without the
   // participant needing watch_activity granted explicitly.
-  for (const participant of collective.list()) {
+  for (const participant of collective.listBase()) {
     if (participant.type !== 'user') continue;
-    const tools = { ...participant.tools };
-    let changed = false;
-    for (const name of USER_SUBSCRIPTION_TOOL_NAMES) {
-      if (!(name in tools)) {
-        tools[name] = 'auto';
-        changed = true;
-      }
-    }
+    const { tools, changed } = withRuntimeGrants(participant.tools, USER_SUBSCRIPTION_TOOL_NAMES);
     if (changed) await collective.update(participant.id, { tools });
+  }
+  if (environment) {
+    for (const id of collective.allParticipantIds()) {
+      if (collective.getBase(id)) continue;
+      const participant = collective.get(id);
+      if (!participant || participant.type !== 'user') continue;
+      const { tools, changed } = withRuntimeGrants(participant.tools, USER_SUBSCRIPTION_TOOL_NAMES);
+      if (changed) await collective.update(id, { tools }, { environment });
+    }
   }
 }
 
@@ -798,6 +826,7 @@ interface MiddlewareToolContextDeps {
   secrets?: SecretStore;
   signal: AbortSignal;
   environment: string | null;
+  allowedEnvironments?: string[];
 }
 
 function buildMiddlewareToolContext(deps: MiddlewareToolContextDeps): ToolContext {
@@ -825,6 +854,7 @@ function buildMiddlewareToolContext(deps: MiddlewareToolContextDeps): ToolContex
     secretStore: deps.secrets,
     signal: deps.signal,
     environment: deps.environment,
+    allowedEnvironments: deps.allowedEnvironments,
   };
 }
 
@@ -910,10 +940,10 @@ async function loadEnvironmentConfig(
     );
   }
   try {
-    return JSON.parse(raw) as EnvironmentConfig;
+    return validateEnvironmentConfig(JSON.parse(raw), configPath);
   } catch (err) {
     throw new Error(
-      `Failed to parse environment config ${configPath}: ${err instanceof Error ? err.message : String(err)}`,
+      `Invalid environment config ${configPath}: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
 }
@@ -974,6 +1004,7 @@ interface ConnectorContextDeps {
   secrets?: SecretStore;
   credentials: FileCredentialStore;
   environment: string | null;
+  allowedEnvironments?: string[];
 }
 
 /** Build the `ConnectorContext` passed to every connector's `start()`. */
@@ -996,6 +1027,7 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
     secrets,
     credentials,
     environment,
+    allowedEnvironments,
   } = deps;
 
   function buildToolContext(
@@ -1026,6 +1058,7 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
       secretStore: secrets,
       credentialStore: credentials,
       environment,
+      allowedEnvironments,
     };
   }
 
@@ -1033,6 +1066,8 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
     const participant = collective.get(participantId);
     if (!participant)
       return { ok: false, error: `Participant not found: ${participantId}` } as const;
+    if ((participant.status ?? 'active') !== 'active')
+      return { ok: false, error: `Participant '${participantId}' is retired` } as const;
 
     const effectiveRoot = resolveParticipantWorkspaceRoot(participant, config, workspaceRoot);
     const result = authEngine.authorize(participantId, toolName, args, participant.tools, {
@@ -1067,7 +1102,11 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
 
   return {
     async submit(msg) {
-      const sender = collective.getOrThrow(msg.senderId);
+      const sender = collective.get(msg.senderId);
+      if (!sender) throw new Error(`Participant not found: ${msg.senderId}`);
+      if ((sender.status ?? 'active') !== 'active') {
+        throw new Error(`Participant '${msg.senderId}' is retired`);
+      }
       return router.send({
         senderId: msg.senderId,
         recipientId: msg.recipientId,
