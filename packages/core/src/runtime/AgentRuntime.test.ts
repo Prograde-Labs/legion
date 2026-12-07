@@ -469,10 +469,14 @@ describe('AgentRuntime', () => {
     expect(events).toEqual(['iteration', 'tool:call', 'tool:result', 'iteration']);
   });
 
-  it('stops at maxIterations and returns a limit message', async () => {
+  it.each([
+    { settings: { maxIterations: 3 }, limit: 3 },
+    { settings: { runtimeConfig: { maxIterations: 2 } }, limit: 2 },
+    { settings: { maxIterations: 3, runtimeConfig: { maxIterations: 2 } }, limit: 3 },
+    { settings: {}, limit: 20 },
+  ])('stops at $limit iterations with settings $settings', async ({ settings, limit }) => {
     const storage = new MemoryStorage();
     const conversationStore = new FileConversationStore(storage);
-    // Agent with maxIterations: 2
     await storage.writeJson('collective/participants/agent-1.json', {
       id: 'agent-1',
       name: 'Limited',
@@ -480,7 +484,7 @@ describe('AgentRuntime', () => {
       systemPrompt: 'You are helpful.',
       model: { model: 'm' },
       tools: { echo: 'auto' },
-      runtimeConfig: { maxIterations: 2, communicationDepthLimit: 10 },
+      ...settings,
       status: 'active',
     } as AgentConfig);
     const collective = await Collective.load(storage);
@@ -532,8 +536,10 @@ describe('AgentRuntime', () => {
     const calc = new UsageCalculator(new MockPricingSource({}), new Map());
     const runtime = new AgentRuntime('agent-1', router, calc);
     const result = await runtime.handle(inbound, context);
-    expect((result as { kind: string; content: string }).content).toMatch(/maximum iteration/i);
-    expect((result as { kind: string; content: string }).content).toContain('2');
+    expect(tcId).toBe(limit);
+    expect(result).toMatchObject({
+      content: `[Agent reached maximum iteration limit of ${limit}]`,
+    });
   });
 
   it('returns an error message when no provider is registered for the agent model', async () => {

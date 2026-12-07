@@ -139,7 +139,8 @@ async function load(): Promise<void> {
       const model = p['model'] as { model?: string } | undefined;
       modelText.value = model?.model ?? '';
       systemPrompt.value = String(p['systemPrompt'] ?? '');
-      maxIterations.value = Number(p['maxIterations'] ?? 20);
+      const runtimeConfig = p['runtimeConfig'] as { maxIterations?: number } | undefined;
+      maxIterations.value = Number(p['maxIterations'] ?? runtimeConfig?.maxIterations ?? 20);
       workspaceRoot.value = String(p['workspaceRoot'] ?? '');
       groups.value = Array.isArray(p['groups']) ? (p['groups'] as string[]) : [];
       contacts.value = Array.isArray(p['contacts']) ? (p['contacts'] as string[]) : [];

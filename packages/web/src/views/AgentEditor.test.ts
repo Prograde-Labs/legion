@@ -60,10 +60,10 @@ function toolResponse(_tool: string, data: unknown): Response {
   return new Response(JSON.stringify({ result: { status: 'success', data } }), { status: 200 });
 }
 
-function stubFetch(): ReturnType<typeof vi.fn> {
+function stubFetch(agent: Record<string, unknown> = AGENT): ReturnType<typeof vi.fn> {
   return vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body ?? '{}'));
-    if (body.tool === 'get_participant') return toolResponse('get_participant', AGENT);
+    if (body.tool === 'get_participant') return toolResponse('get_participant', agent);
     if (body.tool === 'list_tools')
       return toolResponse('list_tools', { tools: ['communicate', 'file_read'], callerPolicy: {} });
     if (body.tool === 'list_models')
@@ -100,6 +100,31 @@ describe('AgentEditor', () => {
     );
     expect(wrapper.find('[data-test="agent-system-prompt"]').element.textContent).toContain('x');
   });
+
+  it.each([
+    { maxIterations: 200, runtimeConfig: { maxIterations: 5 }, expected: 200 },
+    { maxIterations: undefined, runtimeConfig: { maxIterations: 5 }, expected: 5 },
+  ])(
+    'shows the effective limit $expected and saves edits to maxIterations',
+    async ({ expected, ...settings }) => {
+      const fetchMock = stubFetch({ ...AGENT, ...settings });
+      vi.stubGlobal('fetch', fetchMock);
+      const wrapper = mount(AgentEditor, { props: { participantId: 'agent-a' } });
+      const input = wrapper.get<HTMLInputElement>('[data-test="agent-max-iterations"]');
+      await vi.waitFor(() => expect(input.element.value).toBe(String(expected)));
+      await input.setValue('42');
+      await wrapper.get('[data-test="agent-save"]').trigger('click');
+      await vi.waitFor(() => {
+        const calls = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+        expect(calls).toContainEqual(
+          expect.objectContaining({
+            tool: 'modify_agent',
+            args: expect.objectContaining({ maxIterations: 42 }),
+          }),
+        );
+      });
+    },
+  );
 
   it('hydrates name, system prompt and tool override policies for an existing agent', async () => {
     vi.stubGlobal(

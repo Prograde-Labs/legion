@@ -305,7 +305,11 @@ export class AgentRuntime implements Runtime {
     // -------------------------------------------------------------------------
     // LLM agentic loop
     // -------------------------------------------------------------------------
-    const maxIterations = (agent.runtimeConfig?.maxIterations ?? DEFAULT_MAX_ITERATIONS) as number;
+    // The participant editor and management tools write the top-level setting.
+    const maxIterations =
+      agent.maxIterations ??
+      (agent.runtimeConfig?.maxIterations as number | undefined) ??
+      DEFAULT_MAX_ITERATIONS;
 
     // Present only tools in the participant's tools map to the LLM. Auth check runs at execution time.
     const providerTools: ProviderTool[] = context.toolRegistry
