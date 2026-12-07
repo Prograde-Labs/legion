@@ -58,7 +58,7 @@ const name = ref('');
 const modelText = ref('');
 const modelInputId = useId();
 const systemPrompt = ref('');
-const maxIterations = ref(20);
+const maxIterationsText = ref('20');
 const workspaceRoot = ref('');
 const overrides = ref<ToolOverride[]>([]);
 const availableTools = ref<string[]>([]);
@@ -123,7 +123,7 @@ async function load(): Promise<void> {
     name.value = '';
     modelText.value = '';
     systemPrompt.value = '';
-    maxIterations.value = 20;
+    maxIterationsText.value = '20';
     workspaceRoot.value = '';
     groups.value = [];
     contacts.value = [];
@@ -140,11 +140,12 @@ async function load(): Promise<void> {
       modelText.value = model?.model ?? '';
       systemPrompt.value = String(p['systemPrompt'] ?? '');
       const runtimeConfig = p['runtimeConfig'] as { maxIterations?: unknown } | undefined;
-      maxIterations.value =
+      maxIterationsText.value = String(
         [p['maxIterations'], runtimeConfig?.maxIterations].find(
           (value): value is number =>
             typeof value === 'number' && Number.isSafeInteger(value) && value > 0,
-        ) ?? 20;
+        ) ?? 20,
+      );
       workspaceRoot.value = String(p['workspaceRoot'] ?? '');
       groups.value = Array.isArray(p['groups']) ? (p['groups'] as string[]) : [];
       contacts.value = Array.isArray(p['contacts']) ? (p['contacts'] as string[]) : [];
@@ -226,8 +227,14 @@ watch(
 );
 
 async function save(): Promise<void> {
-  busy.value = true;
+  const input = maxIterationsText.value.trim();
+  const maxIterations = Number(input);
+  if (!/^[0-9]+$/.test(input) || !Number.isSafeInteger(maxIterations) || maxIterations <= 0) {
+    error.value = 'Max iterations must be a whole number from 1 to 9,007,199,254,740,991.';
+    return;
+  }
   error.value = null;
+  busy.value = true;
   try {
     // Directory: restricted agents carry explicit contact lists; an unrestricted
     // existing agent sends nulls to clear the restriction, and a new unrestricted
@@ -244,7 +251,7 @@ async function save(): Promise<void> {
         systemPrompt: systemPrompt.value,
         model: { model: modelText.value },
         tools: toToolPolicies(overrides.value),
-        maxIterations: maxIterations.value,
+        maxIterations,
         workspaceRoot: workspaceRoot.value,
         groups: groups.value,
         ...directory,
@@ -268,7 +275,7 @@ async function save(): Promise<void> {
         systemPrompt: systemPrompt.value,
         model: { model: modelText.value },
         tools: toToolPolicies(overrides.value),
-        maxIterations: maxIterations.value,
+        maxIterations,
         workspaceRoot: workspaceRoot.value,
         groups: groups.value,
         ...directory,
@@ -392,8 +399,9 @@ const modelChoices = computed(() => {
       <label class="flex flex-col gap-1">
         <span class="text-xs text-faint">Max iterations</span>
         <input
-          v-model.number="maxIterations"
-          type="number"
+          v-model="maxIterationsText"
+          type="text"
+          inputmode="numeric"
           data-test="agent-max-iterations"
           class="rounded border border-line bg-surface px-2 py-1"
         />

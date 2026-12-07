@@ -105,6 +105,7 @@ describe('AgentEditor', () => {
     { maxIterations: 200, runtimeConfig: { maxIterations: 5 }, expected: 200 },
     { maxIterations: undefined, runtimeConfig: { maxIterations: 5 }, expected: 5 },
     { maxIterations: '', runtimeConfig: { maxIterations: 5 }, expected: 5 },
+    { maxIterations: 2.5, runtimeConfig: { maxIterations: 0 }, expected: 20 },
   ])(
     'shows the effective limit $expected and saves edits to maxIterations',
     async ({ expected, ...settings }) => {
@@ -112,7 +113,8 @@ describe('AgentEditor', () => {
       vi.stubGlobal('fetch', fetchMock);
       const wrapper = mount(AgentEditor, { props: { participantId: 'agent-a' } });
       const input = wrapper.get<HTMLInputElement>('[data-test="agent-max-iterations"]');
-      await vi.waitFor(() => expect(input.element.value).toBe(String(expected)));
+      await flushPromises();
+      expect(input.element.value).toBe(String(expected));
       await input.setValue('42');
       await wrapper.get('[data-test="agent-save"]').trigger('click');
       await vi.waitFor(() => {
@@ -126,6 +128,81 @@ describe('AgentEditor', () => {
       });
     },
   );
+
+  it.each(['', '   ', '0', '-1', '2.5', '2.0000000000000001', '9007199254740992', '４２', '1e2'])(
+    'rejects invalid iteration input %j without writing or losing edits',
+    async (invalid) => {
+      const fetchMock = stubFetch();
+      vi.stubGlobal('fetch', fetchMock);
+      const wrapper = mount(AgentEditor, { props: { participantId: 'agent-a' } });
+      await flushPromises();
+      const input = wrapper.get<HTMLInputElement>('[data-test="agent-max-iterations"]');
+      const name = wrapper.get<HTMLInputElement>('[data-test="agent-name"]');
+      await name.setValue('Renamed');
+      await input.setValue(invalid);
+      fetchMock.mockClear();
+      await wrapper.get('[data-test="agent-save"]').trigger('click');
+      await flushPromises();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(wrapper.emitted('saved')).toBeUndefined();
+      expect(wrapper.get('[data-test="editor-error"]').text()).toContain('Max iterations');
+      expect(input.element.value).toBe(invalid);
+      expect(name.element.value).toBe('Renamed');
+    },
+  );
+
+  it.each([
+    { participantId: 'agent-a', tool: 'modify_agent' },
+    { participantId: 'new', tool: 'create_agent' },
+  ])(
+    'clears iteration validation on a corrected $tool submission',
+    async ({ participantId, tool }) => {
+      const fetchMock = stubFetch();
+      vi.stubGlobal('fetch', fetchMock);
+      const wrapper = mount(AgentEditor, { props: { participantId } });
+      await flushPromises();
+      await wrapper.get('[data-test="agent-name"]').setValue('Edited Agent');
+      if (participantId === 'new') {
+        await wrapper.get('[data-test="agent-model"]').trigger('focus');
+        await wrapper.get('[role="option"]').trigger('click');
+      }
+      const input = wrapper.get('[data-test="agent-max-iterations"]');
+      await input.setValue('2.5');
+      fetchMock.mockClear();
+      await wrapper.get('[data-test="agent-save"]').trigger('click');
+      await flushPromises();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(wrapper.get('[data-test="editor-error"]').text()).toContain('Max iterations');
+
+      await input.setValue(' 42 ');
+      await wrapper.get('[data-test="agent-save"]').trigger('click');
+      expect(wrapper.find('[data-test="editor-error"]').exists()).toBe(false);
+      await flushPromises();
+      expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toContainEqual(
+        expect.objectContaining({
+          tool,
+          args: expect.objectContaining({ maxIterations: 42, name: 'Edited Agent' }),
+        }),
+      );
+      expect(wrapper.emitted('saved')).toHaveLength(1);
+    },
+  );
+
+  it('clears iteration validation when switching participants', async () => {
+    vi.stubGlobal('fetch', stubFetch({ ...AGENT, maxIterations: 42 }));
+    const wrapper = mount(AgentEditor, { props: { participantId: 'agent-a' } });
+    await flushPromises();
+    const input = wrapper.get<HTMLInputElement>('[data-test="agent-max-iterations"]');
+    await input.setValue('0');
+    await wrapper.get('[data-test="agent-save"]').trigger('click');
+    expect(wrapper.get('[data-test="editor-error"]').text()).toContain('Max iterations');
+
+    vi.stubGlobal('fetch', stubFetch({ ...AGENT, id: 'agent-b', maxIterations: 75 }));
+    await wrapper.setProps({ participantId: 'agent-b' });
+    await flushPromises();
+    expect(wrapper.find('[data-test="editor-error"]').exists()).toBe(false);
+    expect(input.element.value).toBe('75');
+  });
 
   it('hydrates name, system prompt and tool override policies for an existing agent', async () => {
     vi.stubGlobal(
