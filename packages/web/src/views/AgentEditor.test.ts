@@ -104,6 +104,7 @@ describe('AgentEditor', () => {
   it.each([
     { maxIterations: 200, runtimeConfig: { maxIterations: 5 }, expected: 200 },
     { maxIterations: undefined, runtimeConfig: { maxIterations: 5 }, expected: 5 },
+    { maxIterations: '', runtimeConfig: { maxIterations: 5 }, expected: 5 },
   ])(
     'shows the effective limit $expected and saves edits to maxIterations',
     async ({ expected, ...settings }) => {

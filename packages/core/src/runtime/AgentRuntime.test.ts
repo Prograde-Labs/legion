@@ -473,6 +473,8 @@ describe('AgentRuntime', () => {
     { settings: { maxIterations: 3 }, limit: 3 },
     { settings: { runtimeConfig: { maxIterations: 2 } }, limit: 2 },
     { settings: { maxIterations: 3, runtimeConfig: { maxIterations: 2 } }, limit: 3 },
+    { settings: { maxIterations: '', runtimeConfig: { maxIterations: 2 } }, limit: 2 },
+    { settings: { maxIterations: -1, runtimeConfig: { maxIterations: 0 } }, limit: 20 },
     { settings: {}, limit: 20 },
   ])('stops at $limit iterations with settings $settings', async ({ settings, limit }) => {
     const storage = new MemoryStorage();
@@ -486,7 +488,7 @@ describe('AgentRuntime', () => {
       tools: { echo: 'auto' },
       ...settings,
       status: 'active',
-    } as AgentConfig);
+    });
     const collective = await Collective.load(storage);
     const conv = await conversationStore.create({
       schemaVersion: '2.0',
