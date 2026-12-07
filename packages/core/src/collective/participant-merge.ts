@@ -16,17 +16,17 @@ export function mergeParticipantPatch(
   const baseRevision = base?.middlewareRevision ?? 0;
 
   for (const [key, value] of Object.entries(patch)) {
-    if (key === 'tools') {
+    if (value === null) {
+      delete result[key];
+    } else if (key === 'tools') {
       const merged: Record<string, ToolPolicy> = {
         ...((result.tools as Record<string, ToolPolicy>) ?? {}),
       };
       for (const [tool, policy] of Object.entries((value ?? {}) as Record<string, unknown>)) {
         if (policy === null) delete merged[tool];
-        else merged[tool] = policy as ToolPolicy;
+        else merged[tool] = structuredClone(policy) as ToolPolicy;
       }
       result.tools = merged;
-    } else if (value === null) {
-      delete result[key];
     } else {
       result[key] = structuredClone(value);
     }

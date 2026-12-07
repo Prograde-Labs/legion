@@ -33,6 +33,27 @@ describe('mergeParticipantPatch', () => {
     expect(mergeParticipantPatch(base, { groups: null }).groups).toBeUndefined();
   });
 
+  it('removes the tools field with null', () => {
+    expect(mergeParticipantPatch(base, { tools: null }).tools).toBeUndefined();
+  });
+
+  it('removes middleware with null and bumps the revision', () => {
+    const merged = mergeParticipantPatch(
+      { ...base, middleware: [{ id: 'm', type: 't', config: {} }], middlewareRevision: 2 },
+      { middleware: null },
+    );
+    expect(merged.middleware).toBeUndefined();
+    expect(merged.middlewareRevision).toBe(3);
+  });
+
+  it('clones tool policy objects from the patch', () => {
+    const policy = { policy: 'requires_approval' as const };
+    const patch = { tools: { file_write: policy } };
+    const merged = mergeParticipantPatch(base, patch);
+    (merged.tools.file_write as { policy: string }).policy = 'auto';
+    expect(policy.policy).toBe('requires_approval');
+  });
+
   it('retires via status', () => {
     expect(mergeParticipantPatch(base, { status: 'retired' }).status).toBe('retired');
   });
