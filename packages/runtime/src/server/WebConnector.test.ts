@@ -62,7 +62,9 @@ function makeConnectorContext(
   };
 }
 
-async function makeConnector(opts: { toolResult?: ToolResult; webDistPath?: string } = {}) {
+async function makeConnector(
+  opts: { toolResult?: ToolResult; webDistPath?: string; environment?: string | null } = {},
+) {
   const storage = new MemoryStorage();
   const collective = await makeCollective();
   const credentials = makeCredentials(storage);
@@ -75,6 +77,7 @@ async function makeConnector(opts: { toolResult?: ToolResult; webDistPath?: stri
     eventBus,
     serverConfig: { port: 0 },
     webDistPath: opts.webDistPath,
+    environment: opts.environment ?? null,
   });
 
   const ctx = makeConnectorContext(opts.toolResult);
@@ -126,11 +129,44 @@ describe('WebConnector: GET /api/health', () => {
     // cleanup handled per-test
   });
 
-  it('returns { status: "ok" }', async () => {
+  it('returns { status: "ok", environment: null }', async () => {
     const { connector } = await makeConnector();
     const res = await inject(connector, { method: 'GET', url: '/api/health' });
     expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body)).toEqual({ status: 'ok' });
+    expect(JSON.parse(res.body)).toEqual({ status: 'ok', environment: null });
+    await connector.stop();
+  });
+});
+
+describe('WebConnector: environment exposure', () => {
+  it('returns the environment from /api/health', async () => {
+    const { connector } = await makeConnector({ environment: 'dev' });
+    const res = await inject(connector, { method: 'GET', url: '/api/health' });
+    expect(JSON.parse(res.body)).toEqual({ status: 'ok', environment: 'dev' });
+    await connector.stop();
+  });
+
+  it('returns null when no environment is selected', async () => {
+    const { connector } = await makeConnector();
+    const res = await inject(connector, { method: 'GET', url: '/api/health' });
+    expect(JSON.parse(res.body)).toEqual({ status: 'ok', environment: null });
+    await connector.stop();
+  });
+
+  it('returns the environment from /api/auth/me', async () => {
+    const { connector } = await makeConnector({ environment: 'prod' });
+    const loginRes = await inject(connector, {
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { name: 'Operator', password: 'hunter2' },
+    });
+    const { token } = JSON.parse(loginRes.body) as { token: string };
+    const meRes = await inject(connector, {
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(JSON.parse(meRes.body).environment).toBe('prod');
     await connector.stop();
   });
 });

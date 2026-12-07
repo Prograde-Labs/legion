@@ -58,7 +58,15 @@ export const pairTool: Tool = {
         };
       }
 
-      const identities = target.identities ?? [];
+      // Base writes must persist base identities. Only when the active
+      // environment overrides `identities` (or the participant exists only as a
+      // patch) does the new pairing belong in the environment patch.
+      const base = collective.getBase(participantId);
+      const environment = collective.environment;
+      const patchTarget =
+        !base || (environment !== null && collective.hasIdentityOverlay(participantId));
+      const source = patchTarget ? target : base;
+      const identities = source.identities ?? [];
       if (identities.some((i) => i.connector === connector && i.externalId === externalId)) {
         return {
           status: 'success',
@@ -67,7 +75,11 @@ export const pairTool: Tool = {
       }
 
       const next: ConnectorIdentity[] = [...identities, { connector, externalId }];
-      await collective.update(participantId, { identities: next });
+      await collective.update(
+        participantId,
+        { identities: next },
+        { environment: patchTarget ? environment : null },
+      );
       return { status: 'success', data: { participantId, connector, externalId } };
     });
   },

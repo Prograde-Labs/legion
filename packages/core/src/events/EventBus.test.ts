@@ -19,10 +19,10 @@ describe('EventBus', () => {
     let count = 0;
     const off = bus.on('process:ready', () => (count += 1));
     bus.on('process:ready', () => (count += 1));
-    bus.emit('process:ready', { workspaceRoot: '/w' });
+    bus.emit('process:ready', { workspaceRoot: '/w', environment: null });
     expect(count).toBe(2);
     off();
-    bus.emit('process:ready', { workspaceRoot: '/w' });
+    bus.emit('process:ready', { workspaceRoot: '/w', environment: null });
     expect(count).toBe(3);
   });
 
@@ -45,10 +45,10 @@ describe('EventBus', () => {
       bus.on('process:ready', lateHandler);
     });
 
-    bus.emit('process:ready', { workspaceRoot: '/w' });
+    bus.emit('process:ready', { workspaceRoot: '/w', environment: null });
     expect(calls).toEqual(['first']);
 
-    bus.emit('process:ready', { workspaceRoot: '/w' });
+    bus.emit('process:ready', { workspaceRoot: '/w', environment: null });
     expect(calls).toEqual(['first', 'first', 'late']);
   });
 
@@ -59,7 +59,9 @@ describe('EventBus', () => {
       throw new Error('boom');
     });
     bus.on('process:ready', () => (reached = true));
-    expect(() => bus.emit('process:ready', { workspaceRoot: '/w' })).not.toThrow();
+    expect(() =>
+      bus.emit('process:ready', { workspaceRoot: '/w', environment: null }),
+    ).not.toThrow();
     expect(reached).toBe(true);
   });
 
@@ -72,7 +74,7 @@ describe('EventBus', () => {
     bus.on('process:ready', () => {
       throw boom;
     });
-    bus.emit('process:ready', { workspaceRoot: '/w' });
+    bus.emit('process:ready', { workspaceRoot: '/w', environment: null });
     expect(errors).toHaveLength(1);
     expect(errors[0].event).toBe('process:ready');
     expect(errors[0].err).toBe(boom);
@@ -84,7 +86,7 @@ describe('EventBus: onAny', () => {
     const bus = new EventBus();
     const calls: [string, unknown][] = [];
     bus.onAny((event, payload) => calls.push([event, payload]));
-    bus.emit('process:ready', { workspaceRoot: '/w' });
+    bus.emit('process:ready', { workspaceRoot: '/w', environment: null });
     bus.emit('iteration', { conversationId: 'c', participantId: 'p', iteration: 1 });
     expect(calls).toHaveLength(2);
     expect(calls[0][0]).toBe('process:ready');
@@ -95,9 +97,9 @@ describe('EventBus: onAny', () => {
     const bus = new EventBus();
     let count = 0;
     const off = bus.onAny(() => (count += 1));
-    bus.emit('process:ready', { workspaceRoot: '/w' });
+    bus.emit('process:ready', { workspaceRoot: '/w', environment: null });
     off();
-    bus.emit('process:ready', { workspaceRoot: '/w' });
+    bus.emit('process:ready', { workspaceRoot: '/w', environment: null });
     expect(count).toBe(1);
   });
 
@@ -107,7 +109,7 @@ describe('EventBus: onAny', () => {
     let any = 0;
     bus.on('process:ready', () => (typed += 1));
     bus.onAny(() => (any += 1));
-    bus.emit('process:ready', { workspaceRoot: '/w' });
+    bus.emit('process:ready', { workspaceRoot: '/w', environment: null });
     expect(typed).toBe(1);
     expect(any).toBe(1);
   });

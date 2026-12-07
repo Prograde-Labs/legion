@@ -35,6 +35,11 @@ describe('isRestricted', () => {
     expect(isRestricted(user('a', { contacts: [] }))).toBe(true);
     expect(isRestricted(user('a', { contactGroups: ['eng'] }))).toBe(true);
   });
+
+  it('validates contacts against the intended environment roster', async () => {
+    const collective = collectiveWith([user('alice'), user('bob')]);
+    await expect(validateContactIds(collective, ['bob'], [], 'dev')).resolves.toBeUndefined();
+  });
 });
 
 describe('visibleIds', () => {
@@ -109,13 +114,35 @@ describe('validation helpers', () => {
     expect(() => parseGroups([''])).toThrow('groups entries must be non-empty');
   });
 
-  it('rejects empty contact ids and unknown ids', () => {
+  it('rejects empty contact ids and unknown ids', async () => {
     expect(parseContacts([' alice ', 'alice'])).toEqual(['alice']);
     expect(() => parseContacts([''])).toThrow('contacts entries must be non-empty');
     const collective = collectiveWith([user('alice'), user('bob')]);
-    expect(() => validateContactIds(collective, ['nobody'])).toThrow(
+    await expect(validateContactIds(collective, ['nobody'])).rejects.toThrow(
       'Unknown participant id in contacts: nobody',
     );
-    expect(() => validateContactIds(collective, ['self'], ['self'])).not.toThrow();
+    await expect(validateContactIds(collective, ['self'], ['self'])).resolves.toBeUndefined();
+  });
+});
+
+describe('validateContactIds environment roster', () => {
+  it('accepts ids visible in the target environment', async () => {
+    const collective = await Collective.load(new MemoryStorage(), { environment: 'dev' });
+    await collective.addEnv({ id: 'alice', name: 'Alice', type: 'user', tools: {} }, 'dev');
+    await expect(validateContactIds(collective, ['alice'], [], 'dev')).resolves.toBeUndefined();
+  });
+
+  it('rejects ids that exist only in another environment', async () => {
+    const storage = new MemoryStorage();
+    await storage.writeJson('collective/participants/bob.prod.json', {
+      id: 'bob',
+      name: 'Bob',
+      type: 'user',
+      tools: {},
+    });
+    const collective = await Collective.load(storage, { environment: 'dev' });
+    await expect(validateContactIds(collective, ['bob'], [], 'dev')).rejects.toThrow(
+      /Unknown participant id/,
+    );
   });
 });

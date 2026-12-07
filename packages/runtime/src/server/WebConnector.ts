@@ -38,6 +38,8 @@ export interface WebConnectorDeps {
   webSrcPath?: string;
   /** When true, serve the SPA via Vite middleware with HMR instead of static files. */
   dev?: boolean;
+  /** Active environment label, or null when no environment is selected. */
+  environment?: string | null;
 }
 
 /** Auth timeout for WebSocket connections: close if no auth message within this window. */
@@ -166,11 +168,14 @@ export class WebConnector implements Connector {
     }
 
     // ── HTTP routes ───────────────────────────────────────────────────────────
-    await registerHealthRoute(app);
+    await registerHealthRoute(app, {
+      environment: this.deps.environment ?? null,
+    });
     await registerAuthRoutes(app, {
       collective: this.deps.collective,
       credentials: this.deps.credentials,
       jwtSecret: this.jwtSecret,
+      environment: this.deps.environment ?? null,
     });
     await registerExecuteRoute(app, {
       collective: this.deps.collective,

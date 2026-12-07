@@ -4,6 +4,7 @@ import { createRouter, createWebHashHistory } from 'vue-router';
 import AppShell from './AppShell.vue';
 import { useAuth } from '../composables/useAuth.js';
 import { useApprovals } from '../composables/useApprovals.js';
+import { useEnvironment } from '../composables/useEnvironment.js';
 
 // Mounted shells stay subscribed to the module-scoped approval store; unmount
 // every wrapper so watchers from one test cannot fire during the next.
@@ -63,8 +64,11 @@ async function seedAuth(expiresAt = 9999999999): Promise<void> {
 }
 
 /** Serve the two execute calls AppShell makes: the activity stream + refresh. */
-function installExecuteFetch(): ReturnType<typeof vi.fn> {
-  executeFetch = vi.fn(async (_url: string, init?: RequestInit) => {
+function installExecuteFetch(environment: string | null = null): ReturnType<typeof vi.fn> {
+  executeFetch = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/me') {
+      return new Response(JSON.stringify({ environment }), { status: 200 });
+    }
     const body = JSON.parse(String(init?.body ?? '{}')) as { tool?: string };
     if (body.tool === 'watch_activity') {
       return new Response(JSON.stringify({ streamId: 'activity', conversationId: '' }), {
@@ -85,10 +89,10 @@ function installExecuteFetch(): ReturnType<typeof vi.fn> {
   return executeFetch;
 }
 
-async function mountShellAt(path: string) {
+async function mountShellAt(path: string, environment: string | null = null) {
   await router.push(path);
   await router.isReady();
-  installExecuteFetch();
+  installExecuteFetch(environment);
   return mount(AppShell, { global: { plugins: [router] } });
 }
 
@@ -96,6 +100,7 @@ describe('AppShell', () => {
   beforeEach(() => {
     useAuth().logout();
     useApprovals().reset();
+    useEnvironment().environment.value = null;
     wsMocks.connectionId!.value = 'conn-1';
     wsMocks.streamChunkHandler = null;
     serverApprovals = [];
@@ -118,6 +123,20 @@ describe('AppShell', () => {
     await seedAuth();
     const wrapper = await mountShellAt('/');
     expect(wrapper.find('nav').exists()).toBe(true);
+  });
+
+  it('renders the environment badge when authenticated', async () => {
+    await seedAuth();
+    const wrapper = await mountShellAt('/', 'prod');
+    await flushPromises();
+    expect(wrapper.find('[data-test="env-badge"]').text()).toContain('prod');
+  });
+
+  it('hides the environment badge when no environment is set', async () => {
+    await seedAuth();
+    const wrapper = await mountShellAt('/');
+    await flushPromises();
+    expect(wrapper.find('[data-test="env-badge"]').exists()).toBe(false);
   });
 
   it('renders no nav when unauthenticated on /login', async () => {

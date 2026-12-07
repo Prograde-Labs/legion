@@ -139,7 +139,7 @@ describe.skipIf(!LIVE)('WebConnector: WebSocket (integration)', () => {
       ws.on('message', (raw) => {
         const msg = JSON.parse(raw.toString());
         if ((msg as any).type === 'connected') {
-          eventBusRef.emit('process:ready', { workspaceRoot: '/test' });
+          eventBusRef.emit('process:ready', { workspaceRoot: '/test', environment: null });
         } else if ((msg as any).type === 'event') {
           events.push(msg);
           resolve();
