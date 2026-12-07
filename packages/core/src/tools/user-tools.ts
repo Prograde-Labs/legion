@@ -9,6 +9,7 @@ import {
   visibleIds,
 } from '../collective/directory.js';
 import { pairTool } from './pair-tool.js';
+import { resolveEnvironment } from '../environment/environment.js';
 
 /**
  * Read/subscription tools every user needs for the web UI to be live: approval
@@ -85,6 +86,10 @@ export const createUserTool: Tool = {
         nullable: true,
         description: 'Group names this user may reach. Omit or pass null for none.',
       },
+      environment: {
+        type: 'string',
+        description: 'Target environment overlay; omit to edit the base participant.',
+      },
     },
     required: ['id', 'name'],
   },
@@ -115,6 +120,13 @@ export const createUserTool: Tool = {
     try {
       const raw = args as Record<string, unknown>;
       const collective = requireCollective(context);
+      const environment =
+        typeof (args as Record<string, unknown>).environment === 'string'
+          ? resolveEnvironment(
+              (args as Record<string, unknown>).environment as string,
+              context.config?.environments,
+            )
+          : null;
       const groups =
         raw.groups === undefined || raw.groups === null ? undefined : parseGroups(raw.groups);
       const contacts =
@@ -140,7 +152,8 @@ export const createUserTool: Tool = {
         status: 'active',
         ...(operator === undefined ? {} : { operator }),
       };
-      await collective.add(config);
+      if (environment === null) await collective.add(config);
+      else await collective.addEnv(config, environment);
       return { status: 'success', data: { id } };
     } catch (err) {
       return toError(err);
@@ -196,6 +209,10 @@ export const modifyUserTool: Tool = {
           'Group names this user may reach. Omit to keep; pass null to clear; ' +
           'pass an array to replace.',
       },
+      environment: {
+        type: 'string',
+        description: 'Target environment overlay; omit to edit the base participant.',
+      },
     },
     required: ['id'],
   },
@@ -226,34 +243,75 @@ export const modifyUserTool: Tool = {
       if (existing.type !== 'user')
         return { status: 'error', error: `Participant ${id} is not a user` };
       const raw = args as Record<string, unknown>;
-      const patch: Partial<UserConfig> = {};
-      if (name !== undefined) patch.name = name;
-      if (operator !== undefined) patch.operator = operator;
-      if (tools !== undefined) patch.tools = tools;
-      if (workspaceRoot !== undefined) {
-        if (workspaceRoot === null || workspaceRoot.trim() === '') {
-          patch.workspaceRoot = undefined;
-        } else {
-          const problem = await workspaceRootError(
-            workspaceRoot.trim(),
-            context.collectiveWorkspaceRoot ?? context.workspaceRoot,
-          );
-          if (problem) return { status: 'error', error: problem };
-          patch.workspaceRoot = workspaceRoot.trim();
+      const environment =
+        typeof (args as Record<string, unknown>).environment === 'string'
+          ? resolveEnvironment(
+              (args as Record<string, unknown>).environment as string,
+              context.config?.environments,
+            )
+          : null;
+
+      if (environment === null) {
+        const patch: Partial<UserConfig> = {};
+        if (name !== undefined) patch.name = name;
+        if (operator !== undefined) patch.operator = operator;
+        if (tools !== undefined) patch.tools = tools;
+        if (workspaceRoot !== undefined) {
+          if (workspaceRoot === null || workspaceRoot.trim() === '') {
+            patch.workspaceRoot = undefined;
+          } else {
+            const problem = await workspaceRootError(
+              workspaceRoot.trim(),
+              context.collectiveWorkspaceRoot ?? context.workspaceRoot,
+            );
+            if (problem) return { status: 'error', error: problem };
+            patch.workspaceRoot = workspaceRoot.trim();
+          }
         }
+        if (Object.hasOwn(raw, 'groups')) {
+          patch.groups = raw.groups === null ? undefined : parseGroups(raw.groups);
+        }
+        if (Object.hasOwn(raw, 'contacts')) {
+          patch.contacts = raw.contacts === null ? undefined : parseContacts(raw.contacts);
+        }
+        if (Object.hasOwn(raw, 'contactGroups')) {
+          patch.contactGroups =
+            raw.contactGroups === null
+              ? undefined
+              : parseGroups(raw.contactGroups, 'contactGroups');
+        }
+        if (patch.contacts !== undefined) validateContactIds(collective, patch.contacts);
+        await collective.update(id, patch);
+      } else {
+        const patch: Record<string, unknown> = {};
+        if (name !== undefined) patch.name = name;
+        if (operator !== undefined) patch.operator = operator;
+        if (tools !== undefined) patch.tools = tools;
+        if (workspaceRoot !== undefined) {
+          if (workspaceRoot === null || workspaceRoot.trim() === '') {
+            patch.workspaceRoot = null;
+          } else {
+            const problem = await workspaceRootError(
+              workspaceRoot.trim(),
+              context.collectiveWorkspaceRoot ?? context.workspaceRoot,
+            );
+            if (problem) return { status: 'error', error: problem };
+            patch.workspaceRoot = workspaceRoot.trim();
+          }
+        }
+        if (Object.hasOwn(raw, 'groups')) {
+          patch.groups = raw.groups === null ? null : parseGroups(raw.groups);
+        }
+        if (Object.hasOwn(raw, 'contacts')) {
+          patch.contacts = raw.contacts === null ? null : parseContacts(raw.contacts);
+        }
+        if (Object.hasOwn(raw, 'contactGroups')) {
+          patch.contactGroups =
+            raw.contactGroups === null ? null : parseGroups(raw.contactGroups, 'contactGroups');
+        }
+        if (Array.isArray(patch.contacts)) validateContactIds(collective, patch.contacts);
+        await collective.update(id, patch, { environment });
       }
-      if (Object.hasOwn(raw, 'groups')) {
-        patch.groups = raw.groups === null ? undefined : parseGroups(raw.groups);
-      }
-      if (Object.hasOwn(raw, 'contacts')) {
-        patch.contacts = raw.contacts === null ? undefined : parseContacts(raw.contacts);
-      }
-      if (Object.hasOwn(raw, 'contactGroups')) {
-        patch.contactGroups =
-          raw.contactGroups === null ? undefined : parseGroups(raw.contactGroups, 'contactGroups');
-      }
-      if (patch.contacts !== undefined) validateContactIds(collective, patch.contacts);
-      await collective.update(id, patch);
       return { status: 'success', data: collective.getOrThrow(id) };
     } catch (err) {
       return toError(err);

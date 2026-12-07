@@ -30,6 +30,7 @@ import {
 import { UsageQuery } from '../usage/UsageQuery.js';
 import type { GroupBy, UsageFilter } from '../usage/usage-types.js';
 import { workspaceRootError } from '../collective/workspace-root.js';
+import { resolveEnvironment } from '../environment/environment.js';
 import {
   isRestricted,
   parseContacts,
@@ -183,6 +184,17 @@ async function validateEnabledMiddleware(
   return structuredClone(middleware);
 }
 
+const environmentSchema = {
+  type: 'string',
+  description: 'Target environment overlay; omit to edit the base participant.',
+} as const;
+
+function targetEnvironment(context: ToolContext, value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') throw new Error('environment must be a string');
+  return resolveEnvironment(value, context.config?.environments);
+}
+
 const middlewareSchema = {
   type: 'array',
   items: {
@@ -242,6 +254,7 @@ export const createAgentTool: Tool = {
         nullable: true,
         description: 'Group names this participant may reach. Omit or pass null for none.',
       },
+      environment: environmentSchema,
     },
     required: ['id', 'name', 'systemPrompt', 'model'],
   } as JSONSchema,
@@ -275,6 +288,7 @@ export const createAgentTool: Tool = {
         participantRoot = workspaceRoot.trim();
       }
       const collective = requireCollective(context);
+      const environment = targetEnvironment(context, (args as Record<string, unknown>).environment);
       const raw = args as Record<string, unknown>;
       const groups =
         raw.groups === undefined || raw.groups === null ? undefined : parseGroups(raw.groups);
@@ -308,7 +322,8 @@ export const createAgentTool: Tool = {
           ? {}
           : { middleware: validatedMiddleware, middlewareRevision: 0 }),
       };
-      await collective.add(config);
+      if (environment === null) await collective.add(config);
+      else await collective.addEnv(config, environment);
       return { status: 'success', data: { id } };
     } catch (err) {
       return { status: 'error', error: err instanceof Error ? err.message : String(err) };
@@ -321,13 +336,14 @@ export const retireAgentTool: Tool = {
   description: 'Retire a participant by id.',
   parameters: {
     type: 'object',
-    properties: { id: { type: 'string' } },
+    properties: { id: { type: 'string' }, environment: environmentSchema },
     required: ['id'],
   },
   async execute(args, context): Promise<ToolResult> {
     const { id } = args as { id: string };
     try {
-      await requireCollective(context).retire(id);
+      const environment = targetEnvironment(context, (args as Record<string, unknown>).environment);
+      await requireCollective(context).retire(id, { environment });
       return { status: 'success', data: { id } };
     } catch (err) {
       return { status: 'error', error: err instanceof Error ? err.message : String(err) };
@@ -447,6 +463,7 @@ export const setParticipantGroupsTool: Tool = {
     properties: {
       participantId: { type: 'string' },
       groups: { type: 'array', items: { type: 'string' } },
+      environment: environmentSchema,
     },
     required: ['participantId', 'groups'],
   } as JSONSchema,
@@ -455,7 +472,12 @@ export const setParticipantGroupsTool: Tool = {
     try {
       requireVisibleParticipant(context, participantId);
       const normalized = parseGroups(groups);
-      await requireCollective(context).update(participantId, { groups: normalized });
+      const environment = targetEnvironment(context, (args as Record<string, unknown>).environment);
+      await requireCollective(context).update(
+        participantId,
+        { groups: normalized },
+        { environment },
+      );
       return { status: 'success', data: { participantId, groups: normalized } };
     } catch (err) {
       return { status: 'error', error: err instanceof Error ? err.message : String(err) };
@@ -511,6 +533,7 @@ export const setParticipantContactsTool: Tool = {
         nullable: true,
         description: 'Group names this participant may reach; null clears.',
       },
+      environment: environmentSchema,
     },
     required: ['participantId'],
   } as JSONSchema,
@@ -523,17 +546,26 @@ export const setParticipantContactsTool: Tool = {
     try {
       requireVisibleParticipant(context, participantId);
       const collective = requireCollective(context);
-      const patch: Partial<ParticipantConfig> = {};
+      const environment = targetEnvironment(context, raw.environment);
+      const patch: Record<string, unknown> = {};
       if (Object.hasOwn(raw, 'contacts')) {
         patch.contacts =
-          raw.contacts === null ? undefined : parseContacts(raw.contacts, 'contacts');
+          raw.contacts === null
+            ? environment === null
+              ? undefined
+              : null
+            : parseContacts(raw.contacts, 'contacts');
       }
       if (Object.hasOwn(raw, 'contactGroups')) {
         patch.contactGroups =
-          raw.contactGroups === null ? undefined : parseGroups(raw.contactGroups, 'contactGroups');
+          raw.contactGroups === null
+            ? environment === null
+              ? undefined
+              : null
+            : parseGroups(raw.contactGroups, 'contactGroups');
       }
-      if (patch.contacts !== undefined) validateContactIds(collective, patch.contacts);
-      await collective.update(participantId, patch);
+      if (Array.isArray(patch.contacts)) validateContactIds(collective, patch.contacts);
+      await collective.update(participantId, patch, { environment });
       const updated = collective.getOrThrow(participantId);
       return {
         status: 'success',
@@ -564,6 +596,7 @@ export const setToolPolicyTool: Tool = {
         description:
           'Argument scope keyed by argument name. Pass {} to clear; omit to keep the existing scope.',
       },
+      environment: environmentSchema,
     },
     required: ['participantId', 'tool', 'policy'],
   },
@@ -596,8 +629,14 @@ export const setToolPolicyTool: Tool = {
         next = validated.policy;
       }
 
-      const tools = { ...participant.tools, [tool]: next };
-      await collective.update(participantId, { tools });
+      const environment = targetEnvironment(context, (args as Record<string, unknown>).environment);
+      if (environment === null) {
+        const base = collective.getBase(participantId) ?? participant;
+        const tools = { ...base.tools, [tool]: next };
+        await collective.update(participantId, { tools }, { environment });
+      } else {
+        await collective.update(participantId, { tools: { [tool]: next } }, { environment });
+      }
       return { status: 'success', data: { participantId, tool, policy: next } };
     } catch (err) {
       return { status: 'error', error: err instanceof Error ? err.message : String(err) };
@@ -615,6 +654,7 @@ export const removeToolPolicyTool: Tool = {
     properties: {
       participantId: { type: 'string' },
       tool: { type: 'string' },
+      environment: environmentSchema,
     },
     required: ['participantId', 'tool'],
   } as JSONSchema,
@@ -623,9 +663,15 @@ export const removeToolPolicyTool: Tool = {
     try {
       const collective = requireCollective(context);
       const participant = collective.getOrThrow(participantId);
-      const tools = { ...participant.tools };
-      delete tools[tool];
-      await collective.update(participantId, { tools });
+      const environment = targetEnvironment(context, (args as Record<string, unknown>).environment);
+      if (environment === null) {
+        const base = collective.getBase(participantId) ?? participant;
+        const tools = { ...base.tools };
+        delete tools[tool];
+        await collective.update(participantId, { tools }, { environment });
+      } else {
+        await collective.update(participantId, { tools: { [tool]: null } }, { environment });
+      }
       return { status: 'success', data: { participantId, tool } };
     } catch (err) {
       return { status: 'error', error: err instanceof Error ? err.message : String(err) };
@@ -641,6 +687,7 @@ export const setParticipantMiddlewareTool: Tool = {
     properties: {
       participantId: { type: 'string' },
       middleware: middlewareSchema,
+      environment: environmentSchema,
     },
     required: ['participantId', 'middleware'],
   } as JSONSchema,
@@ -657,9 +704,11 @@ export const setParticipantMiddlewareTool: Tool = {
         validateMiddleware(input.middleware),
         context,
       );
+      const environment = targetEnvironment(context, input.environment);
       const participant = await requireCollective(context).replaceMiddleware(
         input.participantId,
         middleware,
+        { environment },
       );
       return {
         status: 'success',
@@ -1134,6 +1183,7 @@ export const modifyAgentTool: Tool = {
           'Group names this participant may reach. Omit to keep; pass null to clear; ' +
           'pass an array to replace.',
       },
+      environment: environmentSchema,
     },
     required: ['id'],
   } as JSONSchema,
@@ -1148,6 +1198,8 @@ export const modifyAgentTool: Tool = {
       workspaceRoot?: string | null;
     };
     try {
+      const raw = args as Record<string, unknown>;
+      const environment = targetEnvironment(context, raw.environment);
       if (tools !== undefined) {
         const validated = validateToolsMap(context.toolRegistry, tools);
         if (!validated.ok) throw new Error(validated.error);
@@ -1156,51 +1208,86 @@ export const modifyAgentTool: Tool = {
       // Enforce target visibility: a restricted caller must not read or modify a
       // participant outside its address book. Self is always visible.
       const existing = requireVisibleParticipant(context, id);
-      if (existing.type !== 'agent')
+      if (existing.type !== 'agent') {
         return { status: 'error', error: `Participant ${id} is not an agent` };
+      }
 
-      const raw = args as Record<string, unknown>;
-      const agent = existing as AgentConfig;
+      const source = (collective.getBase(id) ?? existing) as AgentConfig;
       const updatedModel: ModelConfig =
         typeof model === 'string'
           ? sanitizeModelConfig({
               model,
-              temperature: agent.model.temperature,
-              maxTokens: agent.model.maxTokens,
+              temperature: source.model.temperature,
+              maxTokens: source.model.maxTokens,
             })
-          : sanitizeModelConfig(model ?? agent.model);
+          : sanitizeModelConfig(model ?? source.model);
 
-      const patch: Partial<AgentConfig> = {
-        name: name ?? agent.name,
-        model: updatedModel,
-        systemPrompt: systemPrompt ?? agent.systemPrompt,
-        maxIterations: maxIterations ?? agent.maxIterations,
-        tools: tools ?? agent.tools,
-      };
-      if (workspaceRoot !== undefined) {
-        if (workspaceRoot === null || workspaceRoot.trim() === '') {
-          patch.workspaceRoot = undefined;
-        } else {
-          const problem = await workspaceRootError(
-            workspaceRoot.trim(),
-            context.collectiveWorkspaceRoot ?? context.workspaceRoot,
-          );
-          if (problem) throw new Error(problem);
-          patch.workspaceRoot = workspaceRoot.trim();
+      if (environment === null) {
+        const patch: Partial<AgentConfig> = {
+          name: name ?? source.name,
+          model: updatedModel,
+          systemPrompt: systemPrompt ?? source.systemPrompt,
+          maxIterations: maxIterations ?? source.maxIterations,
+          tools: tools ?? source.tools,
+        };
+        if (workspaceRoot !== undefined) {
+          if (workspaceRoot === null || workspaceRoot.trim() === '') {
+            patch.workspaceRoot = undefined;
+          } else {
+            const problem = await workspaceRootError(
+              workspaceRoot.trim(),
+              context.collectiveWorkspaceRoot ?? context.workspaceRoot,
+            );
+            if (problem) throw new Error(problem);
+            patch.workspaceRoot = workspaceRoot.trim();
+          }
         }
+        if (Object.hasOwn(raw, 'groups')) {
+          patch.groups = raw.groups === null ? undefined : parseGroups(raw.groups);
+        }
+        if (Object.hasOwn(raw, 'contacts')) {
+          patch.contacts = raw.contacts === null ? undefined : parseContacts(raw.contacts);
+        }
+        if (Object.hasOwn(raw, 'contactGroups')) {
+          patch.contactGroups =
+            raw.contactGroups === null
+              ? undefined
+              : parseGroups(raw.contactGroups, 'contactGroups');
+        }
+        if (patch.contacts !== undefined) validateContactIds(collective, patch.contacts);
+        await collective.update(id, patch);
+      } else {
+        const patch: Record<string, unknown> = {};
+        if (name !== undefined) patch.name = name;
+        if (model !== undefined) patch.model = updatedModel;
+        if (systemPrompt !== undefined) patch.systemPrompt = systemPrompt;
+        if (maxIterations !== undefined) patch.maxIterations = maxIterations;
+        if (tools !== undefined) patch.tools = tools;
+        if (workspaceRoot !== undefined) {
+          if (workspaceRoot === null || workspaceRoot.trim() === '') {
+            patch.workspaceRoot = null;
+          } else {
+            const problem = await workspaceRootError(
+              workspaceRoot.trim(),
+              context.collectiveWorkspaceRoot ?? context.workspaceRoot,
+            );
+            if (problem) throw new Error(problem);
+            patch.workspaceRoot = workspaceRoot.trim();
+          }
+        }
+        if (Object.hasOwn(raw, 'groups')) {
+          patch.groups = raw.groups === null ? null : parseGroups(raw.groups);
+        }
+        if (Object.hasOwn(raw, 'contacts')) {
+          patch.contacts = raw.contacts === null ? null : parseContacts(raw.contacts);
+        }
+        if (Object.hasOwn(raw, 'contactGroups')) {
+          patch.contactGroups =
+            raw.contactGroups === null ? null : parseGroups(raw.contactGroups, 'contactGroups');
+        }
+        if (Array.isArray(patch.contacts)) validateContactIds(collective, patch.contacts);
+        await collective.update(id, patch, { environment });
       }
-      if (Object.hasOwn(raw, 'groups')) {
-        patch.groups = raw.groups === null ? undefined : parseGroups(raw.groups);
-      }
-      if (Object.hasOwn(raw, 'contacts')) {
-        patch.contacts = raw.contacts === null ? undefined : parseContacts(raw.contacts);
-      }
-      if (Object.hasOwn(raw, 'contactGroups')) {
-        patch.contactGroups =
-          raw.contactGroups === null ? undefined : parseGroups(raw.contactGroups, 'contactGroups');
-      }
-      if (patch.contacts !== undefined) validateContactIds(collective, patch.contacts);
-      await collective.update(id, patch);
 
       return { status: 'success', data: collective.getOrThrow(id) };
     } catch (err) {

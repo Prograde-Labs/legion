@@ -1,5 +1,6 @@
 import type { ApprovalAuthority, ToolResult } from '@legion-collective/types';
 import type { Tool, ToolContext } from './Tool.js';
+import { resolveEnvironment } from '../environment/environment.js';
 
 function requireCollective(context: ToolContext): NonNullable<ToolContext['collective']> {
   if (!context.collective) throw new Error('collective unavailable in context');
@@ -52,6 +53,10 @@ export const setApprovalAuthorityTool: Tool = {
           'ApprovalAuthority: { tools?: Record<string, boolean> | "*", participants?: string[] | "*" }. ' +
           'Pass null to clear.',
       },
+      environment: {
+        type: 'string',
+        description: 'Target environment overlay; omit to edit the base participant.',
+      },
     },
     required: ['participantId', 'authority'],
   },
@@ -66,12 +71,21 @@ export const setApprovalAuthorityTool: Tool = {
         return { status: 'error', error: `Participant not found: ${participantId}` };
       }
       const validated = validateAuthority(authority);
+      const environment =
+        typeof (args as Record<string, unknown>).environment === 'string'
+          ? resolveEnvironment(
+              (args as Record<string, unknown>).environment as string,
+              context.config?.environments,
+            )
+          : null;
       if (validated === null) {
-        // Collective.update shallow-merges patches, so clearing requires an explicit
-        // undefined assignment; storage JSON-serialization drops the key on persist.
-        await collective.update(participantId, { approvalAuthority: undefined });
+        await collective.update(
+          participantId,
+          { approvalAuthority: environment === null ? undefined : null },
+          { environment },
+        );
       } else {
-        await collective.update(participantId, { approvalAuthority: validated });
+        await collective.update(participantId, { approvalAuthority: validated }, { environment });
       }
       return { status: 'success', data: { participantId, authority: validated } };
     } catch (err) {
