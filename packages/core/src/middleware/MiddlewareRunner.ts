@@ -139,6 +139,8 @@ export interface MiddlewareRunnerDependencies {
   collective?: Collective;
   /** Workspace root used to resolve path-based argument scopes. */
   workspaceRoot: string;
+  /** Active environment label, or null when no environment is selected. */
+  environment?: string | null;
   /** Resolves a participant's effective root for argument scopes. */
   resolveWorkspaceRoot?: (participant: ParticipantConfig) => string;
   buildToolContext: (
@@ -2003,6 +2005,7 @@ export class MiddlewareRunner {
       instance: detachedInstance,
       config,
       conversationId: input.thread.id,
+      environment: this.dependencies.environment ?? null,
       activeChain: snapshots.activeChain,
       actions: snapshots.actions,
       getState: () => {

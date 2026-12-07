@@ -253,6 +253,12 @@ describe('ServiceContextImpl', () => {
     expect(ctx.eventBus).toBe(deps.eventBus);
   });
 
+  it('exposes the active environment label', async () => {
+    const { deps } = await setup();
+    const ctx = new ServiceContextImpl({ ...deps, environment: 'dev' });
+    expect(ctx.environment).toBe('dev');
+  });
+
   describe('callTool', () => {
     it('forwards middleware validator into tool context', async () => {
       const { dir: d, deps } = await setup();

@@ -57,6 +57,8 @@ export interface MiddlewareHookContext<TConfig> {
   signal: AbortSignal;
   eventBus: MiddlewareEventBus;
   logger: MiddlewareLogger;
+  /** Active environment label, or null when no environment is selected. */
+  environment?: string | null;
 }
 
 export interface MessageDraftContext<TConfig = unknown> extends MiddlewareHookContext<TConfig> {

@@ -141,6 +141,8 @@ export interface ToolContext {
   collectiveWorkspaceRoot?: string;
   communicationDepth: number;
   toolRegistry: ToolRegistryLike;
+  /** Active environment label, or null when no environment is selected. */
+  environment?: string | null;
   callingParticipantId?: string;
   /** The LLM tool-call id currently being executed, for parent linking in delegation. */
   toolCallId?: string;

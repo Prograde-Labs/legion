@@ -31,6 +31,7 @@ export interface ServiceManagerDeps {
   workspaceConfig: WorkspaceConfig;
   /** The collective (launch) root; tool roots resolve from participant config. */
   workspaceRoot: string;
+  environment?: string | null;
 }
 
 interface ServiceEntry {
@@ -86,6 +87,7 @@ export class ServiceManager {
         messageRouter: manager.deps.messageRouter,
         stopped: abortController.signal,
         serviceManager: manager,
+        environment: manager.deps.environment ?? null,
       };
       return new ServiceContextImpl(ctxDeps);
     };
@@ -212,6 +214,7 @@ export class ServiceManager {
         this.deps.workspaceRoot,
       ),
       collectiveWorkspaceRoot: this.deps.workspaceRoot,
+      environment: this.deps.environment ?? null,
       communicationDepth: 0,
       toolRegistry: this.deps.toolRegistry,
       messageRouter: this.deps.messageRouter,
