@@ -91,8 +91,9 @@ review_rounds: 3
       commits: [1bf7413]
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts
 - [~] 6. Add the native `file_mkdir` tool for single-directory creation.
+      commits: [26fe1fa]
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts
-- [ ] 7. Add the native `file_rename` tool for in-place rename or cross-directory move without replacing a destination.
+- [~] 7. Add the native `file_rename` tool for in-place rename or cross-directory move without replacing a destination.
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts
 - [ ] 8. Add the native `file_delete` tool for entry-generation-checked deletion of regular files and empty directories only.
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts

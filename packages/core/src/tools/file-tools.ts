@@ -872,10 +872,65 @@ export const fileMkdirTool: Tool = {
   },
 };
 
+export const fileRenameTool: Tool = {
+  name: 'file_rename',
+  description:
+    'Move one file or directory within an enrolled workspace without overwriting the destination. A directory move relocates its subtree.',
+  parameters: {
+    ...mutationPathParam,
+    properties: {
+      path: { type: 'string' },
+      destination: { type: 'string' },
+      rootId: { type: 'string' },
+    },
+    required: ['path', 'destination'],
+  },
+  async execute(args, context): Promise<ToolResult> {
+    const { path, destination, rootId } = args as MutationRequest & { destination: string };
+    try {
+      return await guardedOperation(context.workspaceRoot, rootId, async (root) => {
+        const source = await guardedPath(root, path, 'entry');
+        if (path === destination)
+          return {
+            status: 'success',
+            data: { path, destination, moved: false },
+            content: 'No move was needed.',
+          };
+        const output = await guardedPath(root, destination, 'new').catch((err: unknown) => {
+          const code = (err as NodeJS.ErrnoException | null)?.code;
+          if (
+            code === 'ENOENT' ||
+            code === 'ENOTDIR' ||
+            code === 'invalid_path' ||
+            code === 'not_directory'
+          )
+            throw new GuardedFileError(
+              'invalid_destination',
+              'Choose a destination inside an existing workspace folder.',
+            );
+          throw err;
+        });
+        if (source.stat?.isDirectory() && destination.startsWith(`${path}/`))
+          throw new GuardedFileError('invalid_destination', 'Cannot move a folder into itself.');
+        await rename(source.target, output.target);
+        recordChange(root, path, destination);
+        return {
+          status: 'success',
+          data: { path, destination, moved: true },
+          content: 'Moved entry.',
+        };
+      });
+    } catch (err) {
+      return guardedResultError('rename', err);
+    }
+  },
+};
+
 export const fileTools: Tool[] = [
   fileReadTool,
   fileWriteTool,
   fileEditTool,
   fileListTool,
   fileMkdirTool,
+  fileRenameTool,
 ];

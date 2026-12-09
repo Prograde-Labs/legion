@@ -807,6 +807,31 @@ describe.runIf(process.platform === 'linux')('guarded workspace boundary', () =>
     expect(await make('new')).toMatchObject({ status: 'error', data: { code: 'collision' } });
   });
 
+  it('moves only to absent destinations with the first queued move winning', async () => {
+    await mkdir(join(dir, '.legion-files-stage'), { mode: 0o700 });
+    await mkdir(join(dir, 'into'));
+    await writeFile(join(dir, 'first'), 'first');
+    await writeFile(join(dir, 'second'), 'second');
+    const { fileTools } = await import('./file-tools.js');
+    const move = (path: string, destination: string) =>
+      fileTools
+        .find((tool) => tool.name === 'file_rename')
+        ?.execute({ path, destination }, ctx(dir));
+    const [first, second] = await Promise.all([
+      move('first', 'into/target'),
+      move('second', 'into/target'),
+    ]);
+    expect(first).toMatchObject({ status: 'success', data: { moved: true } });
+    expect(second).toMatchObject({ status: 'error', data: { code: 'collision' } });
+    expect(await readFile(join(dir, 'into/target'), 'utf8')).toBe('first');
+    expect(await readFile(join(dir, 'second'), 'utf8')).toBe('second');
+    expect(await move('second', 'second')).toMatchObject({
+      status: 'success',
+      data: { moved: false },
+    });
+    expect(await move('gone', 'gone')).toMatchObject({ status: 'error' });
+  });
+
   it('rejects malformed nonempty configuration when loading file tools', async () => {
     vi.stubEnv(enrollmentEnv, '["relative"]');
     await expect(import('./file-tools.js')).rejects.toThrow(enrollmentEnv);
