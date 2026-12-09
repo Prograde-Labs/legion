@@ -651,7 +651,14 @@ describe.runIf(process.platform === 'linux')('guarded workspace boundary', () =>
       expect(await readFile(join(dir, 'note'), 'utf8')).toBe('original');
       expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('secret draft');
       expect(await fs.readdir(join(dir, '.legion-files-stage'))).toEqual([]);
+      const create = () =>
+        fileWriteTool.execute({ mode: 'create', path: 'new', content: 'complete' }, ctx(dir));
+      expect(await create()).toMatchObject({ status: 'error', data: { code: 'unexpected' } });
+      await expect(stat(join(dir, 'new'))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await fs.readdir(join(dir, '.legion-files-stage'))).toEqual([]);
       fail = false;
+      expect(await create()).toMatchObject({ status: 'success' });
+      expect(await readFile(join(dir, 'new'), 'utf8')).toBe('complete');
       expect((await save()).status).toBe('success');
       expect(await readFile(join(dir, 'note'), 'utf8')).toBe('complete');
     } finally {

@@ -583,7 +583,8 @@ export const fileWriteTool: Tool = {
   name: 'file_write',
   description:
     'Write a UTF-8 text file relative to the participant workspace root, creating parents; absolute paths inside it are accepted. ' +
-    'Prefer file_edit for partial changes.',
+    'Use guarded create mode to create a new file without replacing an existing entry, or conditional mode to save against an observed revision. ' +
+    'Prefer file_edit for partial changes outside guarded roots.',
   parameters: {
     type: 'object',
     properties: {
