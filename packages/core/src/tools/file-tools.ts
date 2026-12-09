@@ -11,6 +11,7 @@ import {
   writeFile,
   readdir,
   rename,
+  rmdir,
   unlink,
 } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
@@ -735,7 +736,12 @@ export const fileEditTool: Tool = {
   },
 };
 
-type Entry = { name: string; type: 'file' | 'directory' | 'other'; path?: string };
+type Entry = {
+  name: string;
+  type: 'file' | 'directory' | 'other';
+  path?: string;
+  deleteToken?: string;
+};
 const order: Record<Entry['type'], number> = { directory: 0, file: 1, other: 2 };
 const compareEntries = (a: Entry, b: Entry) =>
   order[a.type] - order[b.type] || a.name.localeCompare(b.name);
@@ -763,6 +769,7 @@ async function guardedListing(
   path: string,
   rootId: unknown,
   workspaceRoot: string,
+  caller: string,
 ): Promise<ToolResult> {
   try {
     return await guardedOperation(workspaceRoot, rootId, async (root) => {
@@ -784,6 +791,7 @@ async function guardedListing(
             (stat.isDirectory() || (stat.isFile() && stat.nlink === 1n))
           ) {
             entry.path = path === '.' ? name : `${path}/${name}`;
+            entry.deleteToken = signObservation(root, caller, entry.path, 'delete');
           }
         }
         entries.push(entry);
@@ -813,7 +821,8 @@ export const fileListTool: Tool = {
   },
   async execute(args, context): Promise<ToolResult> {
     const { path, mode, rootId } = args as { path: string; mode?: string; rootId?: string };
-    if (mode === 'guarded') return guardedListing(path, rootId, context.workspaceRoot);
+    if (mode === 'guarded')
+      return guardedListing(path, rootId, context.workspaceRoot, context.participant.id);
     const target = resolveInWorkspace(context, path);
     if (!target) return { status: 'error', error: `Invalid path (outside workspace): ${path}` };
 
@@ -926,6 +935,56 @@ export const fileRenameTool: Tool = {
   },
 };
 
+export const fileDeleteTool: Tool = {
+  name: 'file_delete',
+  description:
+    'Delete a regular file or an empty directory in an enrolled workspace. Requires the deleteToken from a guarded listing by the same caller.',
+  parameters: {
+    ...mutationPathParam,
+    properties: {
+      path: { type: 'string' },
+      rootId: { type: 'string' },
+      deleteToken: { type: 'string' },
+    },
+    required: ['path', 'deleteToken'],
+  },
+  async execute(args, context): Promise<ToolResult> {
+    const { path, rootId, deleteToken } = args as MutationRequest & { deleteToken: string };
+    const caller = context.participant.id;
+    try {
+      return await guardedOperation(context.workspaceRoot, rootId, async (root) => {
+        const token = observation(root, caller, path, 'delete', deleteToken);
+        if (!token || !isCurrent(root, token)) throw revisionConflict();
+        const source = await guardedPath(root, path, 'entry').catch((err: unknown) => {
+          const code = (err as NodeJS.ErrnoException | null)?.code;
+          if (
+            code === 'ENOENT' ||
+            code === 'ENOTDIR' ||
+            code === 'unsupported' ||
+            code === 'invalid_path' ||
+            code === 'not_directory'
+          )
+            throw revisionConflict();
+          throw err;
+        });
+        try {
+          if (source.stat!.isDirectory()) await rmdir(source.target);
+          else await unlink(source.target);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | null)?.code;
+          if (code === 'ENOTEMPTY' || code === 'EEXIST')
+            throw new GuardedFileError('not_empty', 'Only empty folders can be deleted.');
+          throw err;
+        }
+        recordChange(root, path);
+        return { status: 'success', data: { path }, content: 'Deleted entry.' };
+      });
+    } catch (err) {
+      return guardedResultError('delete', err);
+    }
+  },
+};
+
 export const fileTools: Tool[] = [
   fileReadTool,
   fileWriteTool,
@@ -933,4 +992,5 @@ export const fileTools: Tool[] = [
   fileListTool,
   fileMkdirTool,
   fileRenameTool,
+  fileDeleteTool,
 ];

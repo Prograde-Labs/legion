@@ -832,6 +832,52 @@ describe.runIf(process.platform === 'linux')('guarded workspace boundary', () =>
     expect(await move('gone', 'gone')).toMatchObject({ status: 'error' });
   });
 
+  it('does not delete replacements or nonempty directories', async () => {
+    await mkdir(join(dir, '.legion-files-stage'), { mode: 0o700 });
+    await mkdir(join(dir, 'nonempty'));
+    await writeFile(join(dir, 'nonempty/sentinel'), 'kept');
+    await writeFile(join(dir, 'entry'), 'A');
+    await writeFile(join(dir, 'replacement'), 'B');
+    const { fileTools, fileListTool } = await import('./file-tools.js');
+    const tool = (name: string) => fileTools.find((tool) => tool.name === name)!;
+    const tokens = async () =>
+      (
+        (await fileListTool.execute({ path: '.', mode: 'guarded' }, ctx(dir))).data as {
+          entries: { path: string; deleteToken: string }[];
+        }
+      ).entries;
+    const token = (entries: Awaited<ReturnType<typeof tokens>>, path: string) =>
+      entries.find((entry) => entry.path === path)?.deleteToken;
+    const entries = await tokens();
+    const remove = (path: string, deleteToken: unknown) =>
+      tool('file_delete').execute({ path, deleteToken }, ctx(dir));
+    expect(await remove('entry', undefined)).toMatchObject({
+      status: 'error',
+      data: { code: 'conflict' },
+    });
+    expect(await remove('nonempty', token(entries, 'nonempty'))).toMatchObject({
+      status: 'error',
+      data: { code: 'not_empty' },
+    });
+    expect(
+      (await tool('file_rename').execute({ path: 'entry', destination: 'old' }, ctx(dir))).status,
+    ).toBe('success');
+    expect(
+      (await tool('file_rename').execute({ path: 'replacement', destination: 'entry' }, ctx(dir)))
+        .status,
+    ).toBe('success');
+    expect(await remove('entry', token(entries, 'entry'))).toMatchObject({
+      status: 'error',
+      data: { code: 'conflict' },
+    });
+    expect(await readFile(join(dir, 'entry'), 'utf8')).toBe('B');
+    expect(await readFile(join(dir, 'nonempty/sentinel'), 'utf8')).toBe('kept');
+    expect(await remove('entry', token(await tokens(), 'entry'))).toMatchObject({
+      status: 'success',
+    });
+    await expect(stat(join(dir, 'entry'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('rejects malformed nonempty configuration when loading file tools', async () => {
     vi.stubEnv(enrollmentEnv, '["relative"]');
     await expect(import('./file-tools.js')).rejects.toThrow(enrollmentEnv);

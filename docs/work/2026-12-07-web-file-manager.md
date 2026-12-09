@@ -94,8 +94,9 @@ review_rounds: 3
       commits: [26fe1fa]
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts
 - [~] 7. Add the native `file_rename` tool for in-place rename or cross-directory move without replacing a destination.
+      commits: [bf8a281]
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts
-- [ ] 8. Add the native `file_delete` tool for entry-generation-checked deletion of regular files and empty directories only.
+- [~] 8. Add the native `file_delete` tool for entry-generation-checked deletion of regular files and empty directories only.
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts
 - [ ] 9. Test the tools through the authenticated connector, including default denial, independent grants, and caller root isolation.
       files: packages/runtime/src/server/WebConnector.test.ts
