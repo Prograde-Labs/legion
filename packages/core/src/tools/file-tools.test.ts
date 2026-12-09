@@ -781,6 +781,17 @@ describe.runIf(process.platform === 'linux')('guarded workspace boundary', () =>
     expect([after.uid, after.gid, after.mode]).toEqual([before.uid, before.gid, before.mode]);
   });
 
+  it('creates text without replacing an existing destination', async () => {
+    await mkdir(join(dir, '.legion-files-stage'), { mode: 0o700 });
+    const { fileWriteTool } = await import('./file-tools.js');
+    const create = (content: string) =>
+      fileWriteTool.execute({ mode: 'create', path: 'note', content }, ctx(dir));
+    expect((await create('first')).status).toBe('success');
+    expect(await create('second')).toMatchObject({ status: 'error', data: { code: 'collision' } });
+    expect(await readFile(join(dir, 'note'), 'utf8')).toBe('first');
+    expect((await stat(join(dir, 'note'))).nlink).toBe(1);
+  });
+
   it('rejects malformed nonempty configuration when loading file tools', async () => {
     vi.stubEnv(enrollmentEnv, '["relative"]');
     await expect(import('./file-tools.js')).rejects.toThrow(enrollmentEnv);

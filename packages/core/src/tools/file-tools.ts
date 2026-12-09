@@ -503,6 +503,33 @@ interface WriteRequest {
   rootId?: string;
   revision?: string;
 }
+function serializedText(content: unknown): Buffer {
+  if (typeof content !== 'string' || Buffer.byteLength(content) > exactByteLimit)
+    throw unsupportedText();
+  const bytes = Buffer.from(content);
+  if (bytes.toString('utf8') !== content) throw unsupportedText();
+  textFormat(bytes);
+  return bytes;
+}
+async function createWrite(
+  { path, content, rootId }: WriteRequest,
+  context: ToolContext,
+): Promise<ToolResult> {
+  try {
+    return await guardedOperation(context.workspaceRoot, rootId, async (root) => {
+      const bytes = serializedText(content);
+      const { target } = await guardedPath(root, path, 'new');
+      return stageMutation<ToolResult>(root, path, target, bytes, undefined, () => ({
+        status: 'success',
+        data: { path, created: true },
+        content: 'Created text file.',
+      }));
+    });
+  } catch (err) {
+    return guardedResultError('create', err);
+  }
+}
+
 async function conditionalWrite(
   { path, content, rootId, revision }: WriteRequest,
   context: ToolContext,
@@ -512,11 +539,7 @@ async function conditionalWrite(
     return await guardedOperation(context.workspaceRoot, rootId, async (root) => {
       const token = observation(root, caller, path, 'revision', revision);
       if (!token || !isCurrent(root, token)) throw revisionConflict();
-      if (typeof content !== 'string' || Buffer.byteLength(content) > exactByteLimit)
-        throw unsupportedText();
-      const bytes = Buffer.from(content);
-      if (bytes.toString('utf8') !== content) throw unsupportedText();
-      textFormat(bytes);
+      const bytes = serializedText(content);
       const { target, stat } = await guardedPath(root, path, 'file').catch((err: unknown) => {
         const code = (err as NodeJS.ErrnoException | null)?.code;
         if (
@@ -565,7 +588,7 @@ export const fileWriteTool: Tool = {
     properties: {
       path: { type: 'string' },
       content: { type: 'string' },
-      mode: { type: 'string', enum: ['conditional'] },
+      mode: { type: 'string', enum: ['conditional', 'create'] },
       rootId: { type: 'string' },
       revision: { type: 'string' },
     },
@@ -574,6 +597,7 @@ export const fileWriteTool: Tool = {
   async execute(args, context): Promise<ToolResult> {
     const request = args as WriteRequest;
     if (request.mode === 'conditional') return conditionalWrite(request, context);
+    if (request.mode === 'create') return createWrite(request, context);
     if (isGuardedConfigured(context.workspaceRoot)) return legacyMutationRefused;
     const { path, content } = request;
     const target = resolveInWorkspace(context, path);
