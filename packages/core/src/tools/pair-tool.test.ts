@@ -5,17 +5,36 @@ import type { ParticipantConfig } from '@legion-collective/types';
 
 function makeContext(
   participants: Record<string, ParticipantConfig>,
-  options: { deferUpdate?: boolean } = {},
+  options: {
+    deferUpdate?: boolean;
+    base?: Record<string, ParticipantConfig>;
+    environment?: string | null;
+    identityOverlay?: boolean;
+  } = {},
 ) {
-  const updates: Array<{ id: string; patch: Partial<ParticipantConfig> }> = [];
+  const updates: Array<{
+    id: string;
+    patch: Partial<ParticipantConfig>;
+    options?: { environment?: string | null };
+  }> = [];
+  const base = options.base ?? participants;
   const collective = {
     get: (id: string) => participants[id],
+    getBase: (id: string) => base[id],
+    get environment() {
+      return options.environment ?? null;
+    },
+    hasIdentityOverlay: () => options.identityOverlay ?? false,
     findByIdentity: (connector: string, externalId: string) =>
       Object.values(participants).find((p) =>
         p.identities?.some((i) => i.connector === connector && i.externalId === externalId),
       ),
-    update: async (id: string, patch: Partial<ParticipantConfig>) => {
-      updates.push({ id, patch });
+    update: async (
+      id: string,
+      patch: Partial<ParticipantConfig>,
+      writeOptions?: { environment?: string | null },
+    ) => {
+      updates.push({ id, patch, options: writeOptions });
       // Simulate asynchronous persistence so concurrent callers can interleave
       // between the read and the write unless the tool serializes them.
       if (options.deferUpdate) await new Promise((resolve) => setTimeout(resolve, 0));
@@ -67,6 +86,55 @@ describe('pair tool', () => {
       { connector: 'web', externalId: 'alice' },
       { connector: 'teams', externalId: 'aad-1' },
     ]);
+  });
+
+  it('pairs into base identities, not an environment override', async () => {
+    const baseAlice = user('alice', [{ connector: 'teams', externalId: 'aad-prod' }]);
+    const effectiveAlice = user('alice', [{ connector: 'teams', externalId: 'aad-dev' }]);
+    const { context, updates } = makeContext(
+      { alice: effectiveAlice },
+      { base: { alice: baseAlice }, environment: 'dev', identityOverlay: true },
+    );
+    await pairTool.execute(
+      { participantId: 'alice', connector: 'teams', externalId: 'aad-new' },
+      context,
+    );
+    expect(updates).toHaveLength(1);
+    expect(updates[0].options).toEqual({ environment: 'dev' });
+    expect(updates[0].patch.identities).toEqual([
+      { connector: 'teams', externalId: 'aad-dev' },
+      { connector: 'teams', externalId: 'aad-new' },
+    ]);
+  });
+
+  it('pairs a base participant without an identity override into base', async () => {
+    const baseAlice = user('alice', [{ connector: 'web', externalId: 'alice' }]);
+    const { context, updates } = makeContext(
+      { alice: baseAlice },
+      { environment: 'dev', base: { alice: baseAlice } },
+    );
+    await pairTool.execute(
+      { participantId: 'alice', connector: 'teams', externalId: 'aad-1' },
+      context,
+    );
+    expect(updates[0].options).toEqual({ environment: null });
+    expect(updates[0].patch.identities).toEqual([
+      { connector: 'web', externalId: 'alice' },
+      { connector: 'teams', externalId: 'aad-1' },
+    ]);
+  });
+
+  it('pairs an env-only participant into its environment patch', async () => {
+    const { context, updates } = makeContext(
+      { alice: user('alice') },
+      { base: {}, environment: 'dev' },
+    );
+    const result = await pairTool.execute(
+      { participantId: 'alice', connector: 'teams', externalId: 'aad-1' },
+      context,
+    );
+    expect(result).toMatchObject({ status: 'success' });
+    expect(updates[0].options).toEqual({ environment: 'dev' });
   });
 
   it('rejects a missing participant', async () => {

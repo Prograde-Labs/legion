@@ -113,6 +113,7 @@ async function fixture(instances: MiddlewareInstanceConfig[] = []) {
     conversationStore,
     collective,
     workspaceRoot: '/workspace',
+    environment: 'dev',
     buildToolContext: (principal, activeThread, signal) => ({
       participant: principal,
       conversationId: activeThread.id,
@@ -212,6 +213,30 @@ describe('MiddlewareRunner', () => {
       Extract<MiddlewarePhaseResult<unknown>, { kind: 'pending_approval' }>
     >().not.toEqualTypeOf<never>();
     expectTypeOf<SystemPromptInput['persistedMessageId']>().toEqualTypeOf<string>();
+  });
+
+  it('threads the environment label into middleware hook contexts', async () => {
+    const f = await fixture([instance('env')]);
+    let seen: string | null | undefined;
+    f.registry.register(
+      middlewareDefinition({
+        buildSystemPrompt: (context) => {
+          seen = context.environment;
+          return { kind: 'continue' };
+        },
+      }),
+      'test:runner',
+    );
+    const promptMessage = await f.persistMessage({ id: 'env-prompt-message' });
+    await f.runner.runSystemPrompt({
+      operationId: 'operation-env',
+      participant: agentParticipant(f.participant),
+      thread: f.thread,
+      prompt: 'x',
+      actions: [],
+      persistedMessageId: promptMessage.id,
+    });
+    expect(seen).toBe('dev');
   });
 
   it('resumes an approved checkpoint once at following hook and retains continuation', async () => {

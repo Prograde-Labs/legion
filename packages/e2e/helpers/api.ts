@@ -12,6 +12,7 @@ export interface MeResult {
   operator: boolean;
   tools: string[];
   approvalAuthority: string | null;
+  environment: string | null;
 }
 
 export interface ExecuteResult<T = unknown> {
@@ -21,6 +22,7 @@ export interface ExecuteResult<T = unknown> {
 
 export interface HealthResult {
   status: string;
+  environment: string | null;
 }
 
 export class ApiClient {

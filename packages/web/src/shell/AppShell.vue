@@ -7,6 +7,7 @@ import { useAuth } from '../composables/useAuth.js';
 import { useApprovals } from '../composables/useApprovals.js';
 import { useToolStream } from '../composables/useToolStream.js';
 import { useWebSocket } from '../composables/useWebSocket.js';
+import { useEnvironment } from '../composables/useEnvironment.js';
 import type { StreamChunk } from '@legion-collective/types';
 import NavBadge from './NavBadge.vue';
 import AccountSlideOver from './AccountSlideOver.vue';
@@ -31,6 +32,7 @@ watch(
 );
 onMounted(() => window.addEventListener('focus', refreshFilesNav));
 onUnmounted(() => window.removeEventListener('focus', refreshFilesNav));
+const { environment, load: loadEnvironment } = useEnvironment();
 const approvals = useApprovals();
 const { pendingCount, oldest } = approvals;
 const accountOpen = ref(false);
@@ -106,8 +108,13 @@ onUnmounted(stopApprovalsFallback);
 watch(
   isAuthenticated,
   (authed) => {
-    if (authed) void approvals.refresh().catch(() => {});
-    else stopApprovalsFallback();
+    if (authed) {
+      void approvals.refresh().catch(() => {});
+      void loadEnvironment();
+    } else {
+      stopApprovalsFallback();
+      environment.value = null;
+    }
   },
   { immediate: true },
 );
@@ -162,6 +169,13 @@ function onLogout(): void {
         :target-conversation-id="oldest?.conversationId ?? null"
         @activate="badgeClick"
       />
+      <span
+        v-if="environment"
+        data-test="env-badge"
+        class="ml-2 rounded-md border border-line px-2 py-1 text-xs text-ink"
+      >
+        env: {{ environment }}
+      </span>
       <div ref="menuRoot" class="ml-auto relative">
         <button
           type="button"

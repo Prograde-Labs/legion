@@ -54,6 +54,8 @@ export interface ServiceContext {
   storage: Storage;
   /** Process-level typed event bus. */
   eventBus: EventBus;
+  /** Active environment label, or null when no environment is selected. */
+  environment?: string | null;
   /**
    * Send a message to another participant.
    * Creates a new conversation if `opts.conversationId` is omitted.

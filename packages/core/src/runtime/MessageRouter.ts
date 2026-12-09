@@ -554,7 +554,20 @@ export class MessageRouter implements MessageRouterPort {
    * `replyTimeoutMs`, else the collective `communication.replyTimeoutMs`, else
    * 30 minutes; `null` waits indefinitely.
    */
+  /** A retired participant must not send, receive, or resume work. */
+  private retiredParticipant(participantId: string): MessageRouterResult | undefined {
+    const participant = this.collective.get(participantId);
+    if (!participant || (participant.status ?? 'active') === 'active') return undefined;
+    return {
+      conversationId: '',
+      status: 'error',
+      error: `Participant '${participantId}' is retired`,
+    };
+  }
+
   async send(opts: SendOptions): Promise<MessageRouterResult> {
+    const retiredSender = this.retiredParticipant(opts.senderId);
+    if (retiredSender) return retiredSender;
     if (!this.collective.get(opts.senderId)) {
       return {
         conversationId: opts.conversationId ?? '',
@@ -562,6 +575,8 @@ export class MessageRouter implements MessageRouterPort {
         error: new ParticipantNotFoundError(opts.senderId).message,
       };
     }
+    const retiredRecipient = this.retiredParticipant(opts.recipientId);
+    if (retiredRecipient) return retiredRecipient;
     if (!this.collective.get(opts.recipientId)) {
       return {
         conversationId: opts.conversationId ?? '',
@@ -696,6 +711,8 @@ export class MessageRouter implements MessageRouterPort {
         error: 'Runtime cancelled',
       };
     }
+    const retiredSender = this.retiredParticipant(opts.senderId);
+    if (retiredSender) return retiredSender;
     if (!this.collective.get(opts.senderId)) {
       return {
         conversationId: opts.conversationId ?? '',
@@ -703,6 +720,8 @@ export class MessageRouter implements MessageRouterPort {
         error: new ParticipantNotFoundError(opts.senderId).message,
       };
     }
+    const retiredRecipient = this.retiredParticipant(opts.recipientId);
+    if (retiredRecipient) return retiredRecipient;
     const recipient = this.collective.get(opts.recipientId);
     if (!recipient) {
       return {
@@ -1089,6 +1108,8 @@ export class MessageRouter implements MessageRouterPort {
     opts: SendOptions,
     releaseLock: () => void,
   ): Promise<MessageRouterResult> {
+    const retiredRecipient = this.retiredParticipant(opts.recipientId);
+    if (retiredRecipient) return retiredRecipient;
     const recipient = this.collective.get(opts.recipientId);
     if (!recipient) {
       return {
@@ -1311,6 +1332,8 @@ export class MessageRouter implements MessageRouterPort {
     approvalIds?: readonly string[],
   ): Promise<MessageRouterResult> {
     let thread = await this.getThread(conversationId);
+    const retired = this.retiredParticipant(participantId);
+    if (retired) return { ...retired, conversationId };
     const participant = this.collective.get(participantId);
     if (!participant) {
       return {
@@ -1670,6 +1693,9 @@ export class MessageRouter implements MessageRouterPort {
         }
         return result;
       }
+      const retiredCheckpoint = this.retiredParticipant(checkpoint.participantId);
+      if (retiredCheckpoint)
+        return { ...retiredCheckpoint, conversationId: checkpoint.conversationId };
       const participant = this.collective.get(checkpoint.participantId);
       const stored = await this.store.load(checkpoint.conversationId);
       if (!participant || !stored) {
@@ -2457,6 +2483,8 @@ export class MessageRouter implements MessageRouterPort {
     context: ToolContext,
     approvalId: string,
   ): Promise<MessageRouterResult> {
+    const retired = this.retiredParticipant(participantId);
+    if (retired) return { ...retired, conversationId: thread.id };
     const participant = this.collective.get(participantId);
     if (!participant)
       return {
@@ -2558,6 +2586,8 @@ export class MessageRouter implements MessageRouterPort {
       let thread = stored
         ? new ConversationThread(stored, this.store)
         : await this.getThread(conversationId);
+      const retired = this.retiredParticipant(participantId);
+      if (retired) return { ...retired, conversationId };
       const participant = this.collective.get(participantId);
       if (!participant) {
         return {

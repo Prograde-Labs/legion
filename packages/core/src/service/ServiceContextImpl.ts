@@ -36,6 +36,7 @@ export interface ServiceContextDeps {
   messageRouter: MessageRouterPort;
   stopped: AbortSignal;
   serviceManager: ServiceManager | undefined;
+  environment?: string | null;
 }
 
 /**
@@ -67,6 +68,10 @@ export class ServiceContextImpl implements ServiceContext {
 
   get eventBus(): EventBus {
     return this.deps.eventBus;
+  }
+
+  get environment(): string | null {
+    return this.deps.environment ?? null;
   }
 
   async communicate(
@@ -168,6 +173,7 @@ export class ServiceContextImpl implements ServiceContext {
       storage: rawStorage,
       workspaceRoot: this.effectiveWorkspaceRoot(),
       collectiveWorkspaceRoot: this.deps.workspaceRoot,
+      environment: this.deps.environment ?? null,
       communicationDepth: 0,
       toolRegistry,
       messageRouter,

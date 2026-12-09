@@ -33,15 +33,16 @@ function parseDirectoryEntries(value: unknown, field: string): string[] {
   return entries;
 }
 
-export function validateContactIds(
+export async function validateContactIds(
   collective: Collective,
   contacts: string[],
   extraAllowed: string[] = [],
-): void {
-  const allowed = new Set(collective.list().map((participant) => participant.id));
-  for (const id of extraAllowed) allowed.add(id);
+  environment: string | null = null,
+): Promise<void> {
   for (const id of contacts) {
-    if (!allowed.has(id)) throw new Error(`Unknown participant id in contacts: ${id}`);
+    if (extraAllowed.includes(id)) continue;
+    const target = await collective.getEffective(id, environment);
+    if (!target) throw new Error(`Unknown participant id in contacts: ${id}`);
   }
 }
 

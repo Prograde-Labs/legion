@@ -14,6 +14,8 @@ export interface RuntimeConfig {
 export interface MCPServerConfig {
   /** Unique name for this MCP server; used in tool namespace: `mcp__<name>__<tool>`. */
   name: string;
+  /** Set false in an environment overlay to disable this server without restating the list. */
+  enabled?: boolean;
   /** Stdio transport: path or name of the executable to spawn. Mutually exclusive with `url`. */
   command?: string;
   /** Stdio transport: arguments passed to the spawned process. */
@@ -108,6 +110,8 @@ export interface CommunicationConfig {
 
 export interface WorkspaceConfig {
   version: '2';
+  /** Optional allow-list of valid environment labels. Read from base config only. */
+  environments?: string[];
   /**
    * Default base directory for participant file/process tools. Does not
    * relocate `.legion/` storage, which stays at the launch root. May be
@@ -125,6 +129,11 @@ export interface WorkspaceConfig {
 
 /** Shape of .legion/config.local.json — gitignored, overrides WorkspaceConfig + adds routing. */
 export interface LocalConfig extends Partial<WorkspaceConfig> {
+  routing?: RoutingConfig;
+}
+
+/** Shape of .legion/config.<env>.json — a partial override of WorkspaceConfig. */
+export interface EnvironmentConfig extends Partial<WorkspaceConfig> {
   routing?: RoutingConfig;
 }
 

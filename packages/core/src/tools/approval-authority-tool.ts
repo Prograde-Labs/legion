@@ -1,5 +1,6 @@
 import type { ApprovalAuthority, ToolResult } from '@legion-collective/types';
 import type { Tool, ToolContext } from './Tool.js';
+import { requireTargetParticipant, targetEnvironment } from './management-tools.js';
 
 function requireCollective(context: ToolContext): NonNullable<ToolContext['collective']> {
   if (!context.collective) throw new Error('collective unavailable in context');
@@ -52,6 +53,10 @@ export const setApprovalAuthorityTool: Tool = {
           'ApprovalAuthority: { tools?: Record<string, boolean> | "*", participants?: string[] | "*" }. ' +
           'Pass null to clear.',
       },
+      environment: {
+        type: 'string',
+        description: 'Target environment overlay; omit to edit the base participant.',
+      },
     },
     required: ['participantId', 'authority'],
   },
@@ -62,16 +67,17 @@ export const setApprovalAuthorityTool: Tool = {
     };
     try {
       const collective = requireCollective(context);
-      if (!collective.get(participantId)) {
-        return { status: 'error', error: `Participant not found: ${participantId}` };
-      }
+      const environment = targetEnvironment(context, (args as Record<string, unknown>).environment);
+      await requireTargetParticipant(context, participantId, environment);
       const validated = validateAuthority(authority);
       if (validated === null) {
-        // Collective.update shallow-merges patches, so clearing requires an explicit
-        // undefined assignment; storage JSON-serialization drops the key on persist.
-        await collective.update(participantId, { approvalAuthority: undefined });
+        await collective.update(
+          participantId,
+          { approvalAuthority: environment === null ? undefined : null },
+          { environment },
+        );
       } else {
-        await collective.update(participantId, { approvalAuthority: validated });
+        await collective.update(participantId, { approvalAuthority: validated }, { environment });
       }
       return { status: 'success', data: { participantId, authority: validated } };
     } catch (err) {

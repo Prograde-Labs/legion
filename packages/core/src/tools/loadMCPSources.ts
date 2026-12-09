@@ -22,6 +22,7 @@ export async function loadMCPSources(
 
   try {
     for (const config of configs) {
+      if (config.enabled === false) continue;
       const source = new MCPToolSource(config);
       const tools = await source.load();
       for (const tool of tools) {

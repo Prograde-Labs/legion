@@ -49,6 +49,9 @@ export interface ConnectorContext {
 
   /** The active-participant registry: register/deregister who this connector fronts. */
   registry: ConnectorRegistry;
+
+  /** Active environment label, or null when no environment is selected. */
+  environment?: string | null;
 }
 
 /** Result of one connector's attempt to push a message outbound. */

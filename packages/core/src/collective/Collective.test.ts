@@ -60,6 +60,7 @@ function seedStorage() {
     tools: { communicate: 'auto' },
     systemPrompt: 'You help.',
     model: { model: 'gpt-4o-mini' },
+    maxIterations: 10,
     status: 'active',
   };
   return { storage, operator, agent };
@@ -467,14 +468,36 @@ describe('Collective: participant events', () => {
     const collective = new Collective(bus);
     const seen: string[] = [];
     bus.on('participant:active', (p) => seen.push(p.participantId));
-    await collective.seed([{ id: 'p1', name: 'alpha', type: 'agent', status: 'active' }]);
+    await collective.seed([
+      {
+        id: 'p1',
+        name: 'alpha',
+        type: 'agent',
+        status: 'active',
+        tools: {},
+        systemPrompt: 'x',
+        model: { model: 'm' },
+        maxIterations: 5,
+      },
+    ]);
     expect(seen).toEqual(['p1']);
   });
 
   it('emits participant:retired when retire() is called', async () => {
     const bus = new EventBus();
     const collective = new Collective(bus);
-    await collective.seed([{ id: 'p1', name: 'alpha', type: 'agent', status: 'active' }]);
+    await collective.seed([
+      {
+        id: 'p1',
+        name: 'alpha',
+        type: 'agent',
+        status: 'active',
+        tools: {},
+        systemPrompt: 'x',
+        model: { model: 'm' },
+        maxIterations: 5,
+      },
+    ]);
     const seen: string[] = [];
     bus.on('participant:retired', (p) => seen.push(p.participantId));
     await collective.retire('p1');

@@ -1,4 +1,6 @@
 export * from './errors/LegionError.js';
+export * from './environment/environment.js';
+export * from './environment/config-merge.js';
 export * from '@legion-collective/types';
 export * from './events/EventBus.js';
 export * from './storage/Storage.js';
@@ -12,6 +14,7 @@ export * from './conversation/FileConversationStore.js';
 export * from './conversation/ConversationThread.js';
 export * from './collective/Collective.js';
 export * from './collective/default-participants.js';
+export * from './collective/participant-merge.js';
 export * from './collective/workspace-root.js';
 export * from './credentials/CredentialStore.js';
 export * from './credentials/FileCredentialStore.js';
