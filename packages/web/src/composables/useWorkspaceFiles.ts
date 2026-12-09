@@ -1,0 +1,443 @@
+import { computed, ref } from 'vue';
+import { useLegionApi } from './useLegionApi.js';
+
+export type FileEntry = {
+  name: string;
+  type: 'file' | 'directory' | 'other';
+  path?: string;
+  deleteToken?: string;
+};
+type Listing = { entries: FileEntry[]; rootId: string; baselineCurrent?: boolean };
+type Exact = { text: string; rootId: string; revision: string; bom: boolean; eol: 'lf' | 'crlf' };
+type BufferState = Omit<Exact, 'revision' | 'rootId'> & {
+  path: string;
+  revision?: string;
+  saved: string;
+};
+type Moved = { moved: boolean };
+export function parentPath(path: string): string {
+  return path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '.';
+}
+function under(path: string, ancestor: string) {
+  return path === ancestor || path.startsWith(`${ancestor}/`);
+}
+export function displayFilePath(path: string) {
+  return (
+    '"' +
+    Array.from(path, (c) =>
+      c === '"' || c === '\\'
+        ? '\\' + c
+        : /^[!-~]$/.test(c)
+          ? c
+          : `\\u{${c.codePointAt(0)!.toString(16)}}`,
+    ).join('') +
+    '"'
+  );
+}
+export function useWorkspaceFiles() {
+  const { execute } = useLegionApi();
+  const grants = ref<Record<string, string>>({});
+  const access = ref<'pending' | 'failed' | 'denied' | 'ready'>('pending');
+  const rootId = ref<string>();
+  const directory = ref('.');
+  const listings = ref(new Map<string, FileEntry[]>());
+  const editor = ref<BufferState>();
+  const draft = ref('');
+  const error = ref('');
+  const notice = ref('');
+  const busy = ref(false);
+  const opening = ref(false);
+  const listing = ref(false);
+  const unknown = ref(false);
+  const recovering = ref(false);
+  const unavailable = ref(false);
+  const dirty = computed(() => !!editor.value && editor.value.saved !== draft.value);
+  const entries = computed(() => listings.value.get(directory.value) ?? []);
+  const can = (name: string) => access.value === 'ready' && grants.value[name] === 'auto';
+  const canMutate = (name: string) =>
+    !!rootId.value && !recovering.value && !unknown.value && can(name);
+  const canSave = computed(
+    () => canMutate('file_write') && !!editor.value?.revision && !opening.value,
+  );
+  let epoch = 0,
+    accessRequest = 0,
+    openRequest = 0,
+    editorVersion = 0;
+  let held: (() => Promise<void>) | undefined;
+  const listingVersions = new Map<string, symbol>();
+
+  function clearEditor() {
+    ++editorVersion;
+    ++openRequest;
+    opening.value = false;
+    editor.value = undefined;
+    draft.value = '';
+  }
+  function clearWorkspace() {
+    epoch++;
+    openRequest++;
+    listingVersions.clear();
+    held = undefined;
+    rootId.value = undefined;
+    directory.value = '.';
+    listings.value.clear();
+    clearEditor();
+    busy.value = false;
+    listing.value = false;
+    unknown.value = false;
+    recovering.value = false;
+    unavailable.value = false;
+  }
+  function closeSession() {
+    ++accessRequest;
+    clearWorkspace();
+    access.value = 'pending';
+    grants.value = {};
+  }
+  function report(err: unknown, fallback: string) {
+    error.value = err instanceof Error ? err.message : fallback;
+  }
+  function errorCode(err: unknown) {
+    return (err as { code?: string } | undefined)?.code;
+  }
+  function discardAllowed() {
+    return (
+      !dirty.value ||
+      window.confirm('Discard your unsaved changes? Copy your draft first if you want to keep it.')
+    );
+  }
+  function invalidateOpen() {
+    ++openRequest;
+    opening.value = false;
+  }
+  function invalidate(path: string, subtree: boolean) {
+    for (const key of new Set([...listings.value.keys(), ...listingVersions.keys()])) {
+      if (key === path || (subtree && under(key, path))) {
+        listings.value.delete(key);
+        listingVersions.delete(key);
+      }
+    }
+  }
+  function markStale() {
+    if (editor.value) editor.value.revision = undefined;
+  }
+
+  async function list(path: string, bootstrap = false) {
+    if (!can('file_list') || !can('file_read')) return false;
+    invalidateOpen();
+    const version = Symbol();
+    listingVersions.set(path, version);
+    const context = epoch;
+    const watched =
+      editor.value?.revision && parentPath(editor.value.path) === path
+        ? { path: editor.value.path, revision: editor.value.revision, generation: editorVersion }
+        : undefined;
+    const sameWatch = () =>
+      watched &&
+      watched.generation === editorVersion &&
+      editor.value?.path === watched.path &&
+      editor.value.revision === watched.revision;
+    const current = () =>
+      context === epoch && listingVersions.get(path) === version && access.value === 'ready';
+    if (directory.value === path) listing.value = true;
+    try {
+      const result = await execute<Listing>('file_list', {
+        mode: 'guarded',
+        path,
+        ...(!bootstrap && rootId.value ? { rootId: rootId.value } : {}),
+        ...(watched ? { watchedPath: watched.path, baseline: watched.revision } : {}),
+      });
+      if (!current()) return false;
+      if (!result.rootId || !Array.isArray(result.entries))
+        throw new Error('The guarded workspace did not return a usable listing.');
+      if (rootId.value && rootId.value !== result.rootId) {
+        const hadDraft = dirty.value;
+        clearWorkspace();
+        if (hadDraft) notice.value = 'The workspace changed. The previous draft was discarded.';
+        if (path !== '.') return list('.', true);
+      }
+      rootId.value = result.rootId;
+      listings.value.set(path, result.entries);
+      unavailable.value = false;
+      if (
+        sameWatch() &&
+        (result.baselineCurrent !== true ||
+          !result.entries.some((entry) => entry.path === watched!.path))
+      )
+        markStale();
+      if (path === directory.value) listing.value = false;
+      return true;
+    } catch (err) {
+      if (!current()) return false;
+      const code = errorCode(err);
+      if (sameWatch() && (code === 'missing' || code === 'not_directory')) markStale();
+      if (bootstrap && code === 'workspace_unavailable') unavailable.value = true;
+      else if (!rootId.value) unavailable.value = true;
+      report(err, 'Could not load folder.');
+      return false;
+    } finally {
+      if (current() && directory.value === path) listing.value = false;
+    }
+  }
+
+  async function verify() {
+    const request = ++accessRequest;
+    access.value = 'pending';
+    try {
+      const { callerPolicy } = await execute<{
+        callerPolicy: Record<string, string | { policy: string }>;
+      }>('list_tools', {});
+      if (request !== accessRequest) return;
+      grants.value = Object.fromEntries(
+        Object.entries(callerPolicy ?? {}).map(([name, policy]) => [
+          name,
+          typeof policy === 'string' ? policy : policy.policy,
+        ]),
+      );
+      if (grants.value.file_list !== 'auto' || grants.value.file_read !== 'auto') {
+        const hadDraft = dirty.value;
+        clearWorkspace();
+        access.value = 'denied';
+        if (hadDraft) notice.value = 'Files access was removed. Your draft was discarded.';
+        return;
+      }
+      access.value = 'ready';
+      error.value = '';
+      const before = rootId.value;
+      if (!(await list('.', true))) return;
+      if (request !== accessRequest || access.value !== 'ready') return;
+      if ((!before || before === rootId.value) && held) {
+        const effect = held;
+        held = undefined;
+        await effect();
+      }
+      const currentOk = directory.value === '.' || (await list(directory.value));
+      const watchedParent = editor.value && parentPath(editor.value.path);
+      if (watchedParent && watchedParent !== '.' && watchedParent !== directory.value)
+        await list(watchedParent);
+      if (recovering.value && currentOk) recovering.value = false;
+    } catch {
+      if (request !== accessRequest) return;
+      access.value = 'failed';
+    }
+  }
+
+  async function open(path: string, force = false) {
+    if (
+      !can('file_read') ||
+      !rootId.value ||
+      busy.value ||
+      (!force && !entries.value.some((entry) => entry.path === path && entry.type === 'file')) ||
+      !discardAllowed()
+    )
+      return;
+    clearEditor();
+    const request = ++openRequest;
+    const context = epoch;
+    const originalRoot = rootId.value;
+    opening.value = true;
+    error.value = '';
+    try {
+      const data = await execute<Exact>('file_read', { path, mode: 'exact', rootId: originalRoot });
+      if (context !== epoch || request !== openRequest || !can('file_read')) return;
+      if (data.rootId !== originalRoot) throw new Error('The workspace changed. Refresh Files.');
+      editor.value = { ...data, path, saved: data.text };
+      draft.value = data.text;
+    } catch (err) {
+      if (context === epoch && request === openRequest) report(err, 'Could not open the file.');
+    } finally {
+      if (request === openRequest) opening.value = false;
+    }
+  }
+
+  async function go(path: string) {
+    if (!rootId.value || busy.value || !can('file_list')) return;
+    directory.value = path;
+    error.value = '';
+    await list(path);
+  }
+  async function refetch(paths: string[]) {
+    for (const path of new Set(paths)) await list(path);
+  }
+  async function refreshChange(path: string, subtree = false) {
+    const parent = parentPath(path);
+    const loaded = listings.value.has(parent);
+    invalidate(parent, false);
+    if (subtree) invalidate(path, true);
+    await refetch([...(loaded ? [parent] : []), directory.value]);
+  }
+  async function mutate<T>(
+    tool: string,
+    args: unknown,
+    apply: (result: T) => Promise<void>,
+    onFailure?: (code?: string) => void,
+  ) {
+    if (!canMutate(tool) || busy.value) return;
+    invalidateOpen();
+    const context = epoch;
+    busy.value = true;
+    error.value = '';
+    let effect: () => Promise<void>;
+    try {
+      const result = await execute<T>(tool, args);
+      effect = async () => {
+        try {
+          await apply(result);
+        } catch {
+          unknown.value = true;
+          error.value = 'The change may have completed. Check Files before retrying.';
+        }
+      };
+    } catch (err) {
+      effect = async () => {
+        const code = errorCode(err);
+        if (!code || code === 'outcome_unknown') unknown.value = true;
+        onFailure?.(code);
+        report(err, 'The change may have completed. Check Files before retrying.');
+        if (code === 'policy' || code === 'workspace_changed' || code === 'workspace_unavailable')
+          void verify();
+      };
+    }
+    if (context !== epoch) return;
+    const settle = async () => {
+      try {
+        await effect();
+      } finally {
+        if (context === epoch) busy.value = false;
+      }
+    };
+    if (access.value !== 'ready') held = settle;
+    else await settle();
+  }
+
+  async function save() {
+    const current = editor.value;
+    const revision = current?.revision;
+    if (!current || !revision || !canSave.value || !dirty.value) return;
+    const submitted = draft.value.replace(/\r\n?/g, '\n');
+    if (
+      submitted.includes('\0') ||
+      submitted.startsWith('\ufeff') ||
+      new TextDecoder().decode(new TextEncoder().encode(submitted)) !== submitted
+    ) {
+      error.value = 'Use valid UTF-8 text without NUL or a leading byte-order mark.';
+      return;
+    }
+    const content =
+      (current.bom ? '\ufeff' : '') +
+      (current.eol === 'crlf' ? submitted.replaceAll('\n', '\r\n') : submitted);
+    if (new TextEncoder().encode(content).length > 1024 * 1024) {
+      error.value = 'The file exceeds 1 MiB.';
+      return;
+    }
+    await mutate<{ revision?: string }>(
+      'file_write',
+      { path: current.path, rootId: rootId.value, mode: 'conditional', revision, content },
+      async (result) => {
+        if (!result?.revision) throw new Error('Missing save revision');
+        editorVersion++;
+        editor.value = {
+          ...current,
+          revision: result.revision,
+          saved: submitted,
+          eol: submitted.includes('\n') ? current.eol : 'lf',
+        };
+        draft.value = submitted;
+        notice.value = 'File saved.';
+        await refreshChange(current.path);
+      },
+      (code) => {
+        if (code === 'conflict') markStale();
+      },
+    );
+  }
+
+  const childPath = (name: string) =>
+    directory.value === '.' ? name : `${directory.value}/${name}`;
+  function create(name: string, folder: boolean) {
+    if (!name || name.includes('/') || name === '.' || name === '..') {
+      error.value = 'Enter a single file or folder name.';
+      return;
+    }
+    const path = childPath(name);
+    return mutate(
+      folder ? 'file_mkdir' : 'file_write',
+      { path, rootId: rootId.value, ...(!folder ? { mode: 'create', content: '' } : {}) },
+      async () => {
+        notice.value = folder ? 'Folder created.' : 'File created.';
+        await refreshChange(path);
+      },
+    );
+  }
+  function move(path: string, destination: string) {
+    return mutate<Moved>(
+      'file_rename',
+      { path, destination, rootId: rootId.value },
+      async (result) => {
+        if (typeof result?.moved !== 'boolean') throw new Error('Missing move status');
+        if (!result.moved) return;
+        const parents = [parentPath(path), parentPath(destination)];
+        const loaded = parents.filter((key) => listings.value.has(key));
+        for (const key of parents) invalidate(key, false);
+        invalidate(path, true);
+        invalidate(destination, true);
+        if (editor.value && under(editor.value.path, path)) {
+          editor.value.path = destination + editor.value.path.slice(path.length);
+          markStale();
+        }
+        if (under(directory.value, path))
+          directory.value = destination + directory.value.slice(path.length);
+        notice.value = 'Entry moved.';
+        await refetch([...loaded, directory.value]);
+      },
+    );
+  }
+  function remove(path: string, deleteToken: string, folder: boolean) {
+    if (editor.value && under(editor.value.path, path) && !discardAllowed()) return;
+    return mutate('file_delete', { path, deleteToken, rootId: rootId.value }, async () => {
+      if (editor.value && under(editor.value.path, path)) clearEditor();
+      if (under(directory.value, path)) directory.value = parentPath(path);
+      notice.value = 'Entry deleted.';
+      await refreshChange(path, folder);
+    });
+  }
+  async function resetUnknown() {
+    if (
+      !window.confirm('The previous change may still complete. Reset Files without retrying it?') ||
+      !discardAllowed()
+    )
+      return;
+    clearWorkspace();
+    recovering.value = true;
+    await verify();
+  }
+  return {
+    access,
+    rootId,
+    directory,
+    editor,
+    draft,
+    error,
+    notice,
+    busy,
+    opening,
+    listing,
+    unknown,
+    recovering,
+    unavailable,
+    dirty,
+    entries,
+    canMutate,
+    canSave,
+    closeSession,
+    verify,
+    open,
+    go,
+    save,
+    create,
+    move,
+    remove,
+    resetUnknown,
+    discardAllowed,
+  };
+}

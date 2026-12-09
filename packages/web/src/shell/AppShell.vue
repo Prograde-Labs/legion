@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useLegionApi } from '../composables/useLegionApi.js';
+import { useToolAccess } from '../composables/useToolAccess.js';
 import { useAuth } from '../composables/useAuth.js';
 import { useApprovals } from '../composables/useApprovals.js';
 import { useToolStream } from '../composables/useToolStream.js';
@@ -12,7 +13,24 @@ import AccountSlideOver from './AccountSlideOver.vue';
 
 const router = useRouter();
 const { logout } = useLegionApi();
-const { isAuthenticated, participantId } = useAuth();
+const { isAuthenticated, participantId, getToken } = useAuth();
+const toolAccess = useToolAccess();
+const filesVisible = computed(
+  () => toolAccess.can('file_list') === 'auto' && toolAccess.can('file_read') === 'auto',
+);
+const refreshFilesNav = () => {
+  if (getToken()) void toolAccess.refresh().catch(() => {});
+};
+watch(
+  getToken,
+  () => {
+    toolAccess.reset();
+    refreshFilesNav();
+  },
+  { immediate: true },
+);
+onMounted(() => window.addEventListener('focus', refreshFilesNav));
+onUnmounted(() => window.removeEventListener('focus', refreshFilesNav));
 const approvals = useApprovals();
 const { pendingCount, oldest } = approvals;
 const accountOpen = ref(false);
@@ -130,6 +148,13 @@ function onLogout(): void {
       </RouterLink>
       <RouterLink to="/config" class="px-3 py-1.5 rounded-md text-sm hover:bg-surface">
         <span aria-hidden="true">⚙️</span><span class="ml-1.5 max-md:hidden">Config</span>
+      </RouterLink>
+      <RouterLink
+        v-if="filesVisible"
+        to="/files"
+        class="px-3 py-1.5 rounded-md text-sm hover:bg-surface"
+      >
+        <span aria-hidden="true">📄</span><span class="ml-1.5">Files</span>
       </RouterLink>
       <NavBadge
         :count="pendingCount"

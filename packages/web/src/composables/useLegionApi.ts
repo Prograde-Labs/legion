@@ -28,7 +28,19 @@ export function useLegionApi() {
     }
     if (!res.ok) throw new Error(await res.text());
     const data = (await res.json()) as { result: { status: string; data?: T; error?: string } };
-    if (data.result.status === 'error') throw new Error(data.result.error ?? 'Tool error');
+    if (data.result.status !== 'success') {
+      const message = data.result.error ?? 'Tool error';
+      const typed = (data.result.data as { code?: unknown } | undefined)?.code;
+      const code =
+        typeof typed === 'string'
+          ? typed
+          : message === 'requires_approval' ||
+              message === 'hidden' ||
+              message.startsWith('argument scope violation:')
+            ? 'policy'
+            : undefined;
+      throw Object.assign(new Error(message), { code });
+    }
     return data.result.data as T;
   }
 

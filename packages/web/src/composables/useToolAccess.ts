@@ -11,19 +11,27 @@ let generation = 0;
 
 export function useToolAccess() {
   async function refresh(): Promise<void> {
-    const requestGeneration = generation;
+    const requestGeneration = ++generation;
     const { execute } = useLegionApi();
-    const data = await execute<{
-      tools: string[];
-      callerPolicy: Record<string, CallerPolicyEntry>;
-    }>('list_tools', {});
-    if (requestGeneration !== generation) return; // reset while in flight — stale identity's response is dropped
-    const normalized: Record<string, ToolAccessPolicy> = {};
-    for (const [tool, entry] of Object.entries(data.callerPolicy ?? {})) {
-      normalized[tool] = typeof entry === 'string' ? entry : entry.policy;
+    try {
+      const data = await execute<{
+        tools: string[];
+        callerPolicy: Record<string, CallerPolicyEntry>;
+      }>('list_tools', {});
+      if (requestGeneration !== generation) return; // reset while in flight — stale identity's response is dropped
+      const normalized: Record<string, ToolAccessPolicy> = {};
+      for (const [tool, entry] of Object.entries(data.callerPolicy ?? {})) {
+        normalized[tool] = typeof entry === 'string' ? entry : entry.policy;
+      }
+      access.value = normalized;
+      loaded.value = true;
+    } catch (error) {
+      if (requestGeneration === generation) {
+        access.value = {};
+        loaded.value = false;
+      }
+      throw error;
     }
-    access.value = normalized;
-    loaded.value = true;
   }
   function reset(): void {
     generation += 1;
