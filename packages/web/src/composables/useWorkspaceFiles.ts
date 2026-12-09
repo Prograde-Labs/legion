@@ -255,15 +255,7 @@ export function useWorkspaceFiles() {
         if (path === directory.value) currentOk = ok;
       }
       if (request !== accessRequest || access.value !== 'ready') return;
-      if (directory.value !== '.' && !expanded.value.has(directory.value))
-        currentOk = await list(directory.value);
-      if (
-        watchedParent &&
-        watchedParent !== '.' &&
-        !watchedChecked &&
-        (watchedParent !== directory.value || expanded.value.has(watchedParent))
-      )
-        await list(watchedParent);
+      if (watchedParent && watchedParent !== '.' && !watchedChecked) await list(watchedParent);
       if (request === accessRequest && recovering.value && (currentOk || directory.value === '.'))
         recovering.value = false;
     } catch {
@@ -477,13 +469,17 @@ export function useWorkspaceFiles() {
         }
         collapse(path);
         const destinations = relocated.map(relocate);
-        if (
-          destinations.length &&
-          (parentPath(destination) === '.' || expanded.value.has(parentPath(destination)))
-        ) {
+        if (under(selected, path)) {
+          directory.value = relocate(selected);
+          // Keep the selected directory reachable even when moved into a collapsed branch.
+          for (let folder = directory.value; folder !== '.'; folder = parentPath(folder)) {
+            expanded.value.add(folder);
+            destinations.push(folder);
+          }
+        }
+        if (parentPath(destination) === '.' || expanded.value.has(parentPath(destination))) {
           for (const key of destinations) expanded.value.add(key);
         }
-        if (under(selected, path)) directory.value = relocate(selected);
         notice.value = 'Entry moved.';
         const paths = [
           ...loaded,

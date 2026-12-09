@@ -378,3 +378,32 @@ it('keeps branch selection on temporary failure and relocates it on rename', asy
     expect.objectContaining({ path: 'Archive/Guides/right.txt' }),
   );
 });
+
+it('reveals a moved selection under a collapsed destination and prunes it if it disappears', async () => {
+  let location = 'Docs';
+  mocks.execute.mockReset().mockImplementation(async (name, args) => {
+    if (name === 'list_tools') return { callerPolicy: fileGrants };
+    if (name === 'file_rename') {
+      location = 'Archive/Docs';
+      return { moved: true };
+    }
+    if (args.path === '.')
+      return result(folderEntry('Archive'), ...(location === 'Docs' ? [folderEntry('Docs')] : []));
+    if (args.path === 'Archive')
+      return result(...(location === 'Archive/Docs' ? [folderEntry(location)] : []));
+    if (args.path === location) return result(folderEntry(`${location}/Guides`));
+    return result();
+  });
+  const files = useWorkspaceFiles();
+  await files.verify();
+  await files.toggleFolder('Docs');
+  await files.toggleFolder('Docs/Guides');
+  await files.move('Docs', 'Archive/Docs');
+  expect(files.directory.value).toBe('Archive/Docs/Guides');
+  expect(files.expanded.value.has('Archive')).toBe(true);
+  expect(files.entriesAt('Archive')).toEqual([folderEntry('Archive/Docs')]);
+  location = '';
+  await files.verify();
+  expect(files.directory.value).toBe('Archive');
+  expect(files.expanded.value.has('Archive/Docs/Guides')).toBe(false);
+});
