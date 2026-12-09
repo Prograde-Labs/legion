@@ -1,6 +1,5 @@
-
 - [ ] T-files-polish-stale-status — Assert conflict footer messaging
-  - source: docs/work/2026-12-07-web-file-manager.md
+  - source: docs/work/done/2026-12-07-web-file-manager.md
   - task: 21
   - commit: c62c79c
   - reviewer: files-polish-code
@@ -11,7 +10,7 @@
   - spec_review: pending
 
 - [ ] T-workspace-chrome-controls — Add interaction assertions to the Workspace chrome test
-  - source: docs/work/2026-12-07-web-file-manager.md
+  - source: docs/work/done/2026-12-07-web-file-manager.md
   - task: 24
   - commit: 951f6e7
   - reviewer: workspace-chrome-code
@@ -19,4 +18,15 @@
   - scope: adjacent
   - failure: The chrome-specific Chromium assertions check the presence of Refresh and absence of folder tint, not the Refresh action or open-file tint.
   - recommendation: Assert that the relocated Refresh fetches a listing and that the open-file row stays selected.
+  - spec_review: pending
+
+- [ ] T-workspace-413-test — Exercise definite HTTP rejection in the editor
+  - source: docs/work/done/2026-12-07-web-file-manager.md
+  - task: 19
+  - commit: eeabf32
+  - reviewer: files-final
+  - round: final
+  - scope: in-scope
+  - failure: The real transport test covers exact-limit success but does not assert that a transport-level 413 preserves the draft without latching an unknown outcome.
+  - recommendation: Add a focused transport-rejection regression.
   - spec_review: pending

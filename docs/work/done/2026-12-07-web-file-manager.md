@@ -1,5 +1,5 @@
 ---
-status: approved
+status: done
 base: 2f26ce8c4870db847ed9b5294193854c46765aa2
 rigor:
   tests: tdd
@@ -9,12 +9,14 @@ rigor:
   design_review: skip
   rereview: always
   execution: inline
-  triggers_fired: [authorization, consumed API contract, concurrency, deleting data, deployment boundary]
+  triggers_fired:
+    [authorization, consumed API contract, concurrency, deleting data, deployment boundary]
 ---
 
 # Web file manager and editor
 
 ## Intent
+
 - **Workspace and visibility:** Add a standalone **Files** page alongside Participants, Processes, and Config. It is a UI for the authenticated user's native file tools, not a new access system. Use that user's effective workspace root, resolved on the server. No workspace picker. List everything `file_list` returns, including dotfiles and symlink entries; do not add a web-only ignore list. Never follow symlinks outside the effective workspace in the Files flow or the new native operations. Conservative v1 design: show links but do not traverse them; no change to the legacy tools' default behavior outside the Files flow.
 - **Permissions:** Expose Files in navigation and allow opening the page only to users who can browse with `file_list` and open with `file_read`. Read-only users can browse, open, and Find but cannot mutate. Gate save/create, mkdir, rename/move and delete separately by the relevant native tool policy; backend policy and argument scopes remain authoritative on every call. For rename, scope both `path` (source) and `destination` against their exact workspace-relative arguments when granting a restricted move. Directory moves are subtree operations: authorization of the two directory endpoints authorizes moving their descendants as part of that operation, not reading or individually operating on them. Document this grant semantic and test denials with either endpoint outside a two-endpoint scope; neither path may change. Until interactive approval is in scope, only direct-execution grants enable UI actions. Fail closed if capabilities cannot be loaded. Explicitly grant all native file tools to the checked-in repository operator only; leave bootstrap and ordinary-user default grants unchanged.
 - **Editor:** Browse folders, open/edit/save/create text files, one file at a time. Add basic in-file Find. Use explicit saves; reject a save when its opened version is stale without discarding the user's draft. Warn before discarding an unsaved buffer. No tabs or side-by-side chat.
@@ -25,6 +27,7 @@ rigor:
 - **Out of scope:** Workspace picker, recursive deletion, uploads/downloads, Git actions, binary editing, autosave, and interactive tool approval UI.
 
 ## Open Questions
+
 - [x] **Workflow provenance:** Use the local `../lean-dev-workflow` checkout at `911a212`, including its pre-approval design review.
 - [x] **Stale saves:** User accepted final-check optimistic concurrency and serialization within one Legion instance, limited to file-tool changes.
 - [x] **Platform scope:** User accepted verifying the intended host first and failing closed elsewhere, limited to file-tool changes. Start with the repository's Linux host; do not claim other platforms.
@@ -34,6 +37,7 @@ rigor:
 - [x] **Staging:** User accepted staged replacement and staged create on the enrolled filesystem. Use the proposed reserved root directory; no hard-link publishing.
 
 ## Unknowns
+
 - [x] **Existing confinement/no-replace backend:** Recon at `2f26ce8` found none: file tools perform lexical checks around `node:fs/promises`; existing ordinary `rename` is not a no-replace primitive. The revised design relies on deployment isolation plus serialized check-and-rename, not on ordinary rename having kernel no-replace semantics. `packages/core/src/tools/file-tools.ts:1–17,138–148,220–235,394`; `packages/core/src/providers/CodexAuthStore.ts:71–78`.
 - [x] **Shell and file UI:** Vue's authenticated `AppShell` provides Chat, Participants, Processes, and Config navigation; the hash router picks the main view. No file browser/editor route exists. Chat renders MCP filesystem listing results as a non-editable tree. `packages/web/src/App.vue:43`; `packages/web/src/shell/AppShell.vue:118–133,172–179`; `packages/web/src/router/index.ts:4–39`; `packages/web/src/renderers/registry.ts:11–16`; `packages/web/src/renderers/FileTreeRenderer.vue:11–23`.
 - [x] **Root resolution:** Participant override → workspace default → collective launch root. The browser session has participant ID, token, and expiry, not the resolved root; the server uses the authenticated participant's effective root for tool calls. `.legion` storage is anchored to the launch directory, which is separate from the effective workspace when overrides are set. `packages/core/src/collective/workspace-root.ts:12–21`; `packages/web/src/composables/useAuth.ts:4–12,49–52`; `packages/runtime/src/LegionProcess.ts:111–123,960–961,974–983`.
@@ -67,9 +71,11 @@ rigor:
 5. **Editor state.** Pending open, clean editable, clean read-only, dirty, saving, conflict/error and unknown outcome are explicit. A successful exact read enters clean editable only with a direct save grant and a usable revision, otherwise clean read-only. Recompute each operation independently on any capability change: loss of delete does not disable move/save; loss of save makes any draft copy-only even if move/delete remain available; restoration of save re-enables editing only with a usable revision and no pending/unknown latch. Test these partial loss/restoration transitions. Freeze editing and in-page operations while any mutation is pending; tag requests by session/view and browser entry generation. Move/delete/refresh invalidate outstanding opens before they can restore a stale entry; an open cancelled this way is not silently retried even if mutation fails. Pending or invalidated opens supply no saveable snapshot; if a save already entered the FIFO, server ordering and the revision check decide the result. Failed or unsupported opens leave no buffer for the target and show an actionable error. Render create only with direct create/write access, mkdir only with direct mkdir, move only with direct rename, delete only with direct delete and eligible target, and Save only with direct write and a usable revision; backend remains authoritative. Test a read-only empty directory has neither create control. A root with no user entries shows “No files yet” with eligible create controls and a separate non-actionable staging row; an empty subdirectory shows the same create controls without that row; test first file/folder creation in both. Dirty navigation asks before discard. A successful same-path move returns an explicit no-op; keep existing paths, revisions, and caches usable and do not run relocation or reload transitions. Test the unchanged editor and cache. A successful actual move updates the affected open path but invalidates its save revision. Keep the draft viewable and copyable, and require explicit reload with discard protection before the buffer can save again; never auto-adopt a revision after a move, even for identical bytes. Test both a moved open file and a moved parent, including same-byte replacement before reload. Successful save adopts the returned revision and recomputes format from the exact bytes just saved: retain BOM, take LF or CRLF if a newline exists, otherwise LF. Test CRLF → remove every newline and save → add a newline and save as LF without reopen. Mark the submitted draft clean; test two consecutive saves without reopen. Stale save preserves the exact draft and invalidates its revision until explicit discard-protected reload. Confirmed deletion clears an affected buffer only after success. Save/create/mkdir/delete success invalidates target parent cache and pending listings, refetches the parent if loaded and current directory with deduplication, and directory delete invalidates its subtree and pending requests. Test each with late pre-mutation replies after refresh. After a successful move, invalidate cached listings for both source and destination parents and both affected subtrees; refetch the two parents if already loaded and refetch the current directory. If the current directory is the moved directory or its descendant, remap it by preserving its suffix under the destination. If a successful delete removes the current empty directory, navigate to its parent. Failed refresh does not negate successful mutation. Test two cached parents and relocation of the browsed directory; reject late replies for invalidated paths. Literal Find searches the current displayed buffer, including read-only text. With only direct list/read grants, open a file, verify Find selects a known match and shows no mutation controls; also test Find against unsaved edits. For each directory, apply only the latest issued listing request in the current view; if it fails, discard older replies and report the latest error. Guarded listings provide a signed caller-bound entry observation for each eligible file. On a successful refresh of the open file’s parent, compare the editor’s baseline sequence against the listing observation using a server-side optional baseline check in the listing call (authorize the listed directory as usual, validate the baseline MAC/caller/root/path, and require its exact watched path to be an immediate child of that directory before consulting the journal; otherwise return no baseline status. Do not dereference a watched file or use the token to grant access). Bind any editor effect of a listing or definitive error to the exact editor generation, baseline revision, and watched path captured when the refresh was issued; a newer exact open/save/reload drops editor effects of earlier replies but does not preclude applying a still-current listing to the browser. Test delayed invalidation of revision A after explicit reload of B. If the watched file is missing, ineligible, or its baseline is invalidated/expired, mark the buffer stale, disable save, and keep it viewable/copyable whether clean or dirty; do not guess a remote move or adopt a new revision. Explicit reload with discard protection is the recovery. A successful watch-bound listing must affirm that the captured baseline is current to keep the revision usable. If status is absent (including MAC invalidation on process restart with unchanged root ID) or not affirmative, mark the exact captured buffer stale, keep its text copyable, and require explicit protected reload. This is a client interpretation of the missing status, not a new server disclosure. Test restart with unchanged workspace ID and an open dirty draft: successful listing still shows the eligible row but omitted baseline status disables Save without discarding text or auto-opening. Focus refresh includes the open parent. A definitive missing/non-directory result for the open parent marks the buffer stale in the same way, including after an ancestor move. Transport failures supply no freshness evidence and never clear a stale marker; final save validation is still authoritative. Test overlapping refreshes delivered in reverse order, latest failure, and refresh of clean and dirty buffers after direct replacements, moves and deletes. A transport failure or typed `outcome_unknown` for any mutation keeps any existing draft and marks the operation unknown. Do not apply success-side path/buffer changes or retry. A reconciliation read, directory refresh, or a matching result cannot establish terminal status. Block further mutations in that view until explicit exit/reset with a warning that the call may still complete. If any dirty draft exists, exit/reset requires separate explicit discard consent in addition to acknowledging the unknown outcome. Offer copy before discard; declining either confirmation keeps the exact draft and the unknown latch, and sends no request. Test a lost save reply with dirty text: cancel reset and verify draft and latch remain, then explicitly consent and verify no replay and no reused revision. After reset, successful context and directory refresh re-enables individually granted non-save mutations without opening any file. Only conditional Save requires a fresh exact-read revision for the new editor state. Failed refresh does not unblock mutations, and no reset retries the original request. Test a lost response to the first mkdir in an empty view with no buffer: reset, successful refresh, create/mkdir available, no Save and no replay of the original mkdir. On write grant loss with browse/read retained, keep the draft viewable/copyable with mutation controls hidden. An in-flight mutation may still resolve for the same session/root; preserve a dirty draft on failure/unknown. Unknown remains latched through write grant loss and restoration; conflict remains until explicit reload, with discard protection. On loss of browse/read, root change or logout, clear listings, editor and pending state (including draft), and discard late responses; communicate the discard on access-loss when a session is still present, without showing stale content. Test delayed results and access changes, failed and matching reconciliation reads, stale disk, cancelled discard, open invalidation, affected current file/parent, Find on unsaved text, and exact confirmation with zero requests on cancel.
 
 ## Tasks
+
 Each phase is one implementation review unit: tasks are test-first and remain `[~]` until the phase passes independent spec+code review. The checklist would normally isolate triggered tasks; the requested phase boundary overrides that default without lowering test, design, or reviewer rigor. New filenames are proposed.
 
 ### Phase 1: Guarded native browsing and saves
+
 review_rounds: 3
 
 - [x] 1. Define and test opt-in enrollment, the shared FIFO, and the guarded workspace path boundary; preserve legacy defaults. Keep listing visibility distinct from permission to dereference an entry.
@@ -85,50 +91,54 @@ review_rounds: 3
 - [x] 4. Add an opt-in conditional save to `file_write`; test stale revisions, metadata preservation, full staged writes including short-write recovery/refusal, sanitized unexpected failures and pre/post-commit outcomes.
       commits: [dca0c11, e4a0de0, 16d929f, eb81daa]
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts
+
 ### Phase 2: Native file and folder mutations
 
-- [~] 5. Add an opt-in create-only mode to `file_write` that never replaces an existing entry; use LF/no BOM for new editor files.
+- [x] 5. Add an opt-in create-only mode to `file_write` that never replaces an existing entry; use LF/no BOM for new editor files.
       commits: [1bf7413]
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts
-- [~] 6. Add the native `file_mkdir` tool for single-directory creation.
+- [x] 6. Add the native `file_mkdir` tool for single-directory creation.
       commits: [26fe1fa]
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts
-- [~] 7. Add the native `file_rename` tool for in-place rename or cross-directory move without replacing a destination.
+- [x] 7. Add the native `file_rename` tool for in-place rename or cross-directory move without replacing a destination.
       commits: [bf8a281]
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts
-- [~] 8. Add the native `file_delete` tool for entry-generation-checked deletion of regular files and empty directories only.
+- [x] 8. Add the native `file_delete` tool for entry-generation-checked deletion of regular files and empty directories only.
       commits: [a3952a9, 98017b5]
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts
-- [~] 9. Test the tools through the authenticated connector, including default denial, independent grants, and caller root isolation.
+- [x] 9. Test the tools through the authenticated connector, including default denial, independent grants, and caller root isolation.
       commits: [5925ef6]
       files: packages/runtime/src/server/WebConnector.test.ts
+
 ### Phase 3: Files browser and text editor
 
-- [~] 10. Build an unlinked Files view with lazy `file_list` browsing and explicit unavailable/empty/error states.
+- [x] 10. Build an unlinked Files view with lazy `file_list` browsing and explicit unavailable/empty/error states.
       files: packages/web/src/views/FilesView.vue, packages/web/src/views/FilesView.test.ts, packages/web/src/composables/useWorkspaceFiles.ts
-- [~] 11. Add the single-file editor with exact open, explicit guarded save, retained draft on failure, and discard protection.
+- [x] 11. Add the single-file editor with exact open, explicit guarded save, retained draft on failure, and discard protection.
       files: packages/web/src/views/FilesView.vue, packages/web/src/views/FilesView.test.ts, packages/web/src/composables/useWorkspaceFiles.ts
-- [~] 12. Add basic in-file Find.
+- [x] 12. Add basic in-file Find.
       files: packages/web/src/views/FilesView.vue, packages/web/src/views/FilesView.test.ts
+
 ### Phase 4: File management controls
 
-- [~] 13. Add new text-file controls backed by create-only writes.
+- [x] 13. Add new text-file controls backed by create-only writes.
       files: packages/web/src/views/FilesView.vue, packages/web/src/views/FilesView.test.ts, packages/web/src/composables/useWorkspaceFiles.ts
-- [~] 14. Add new folder controls backed by `file_mkdir`; prove browser-only unknown-outcome reset without an editor revision or replay.
+- [x] 14. Add new folder controls backed by `file_mkdir`; prove browser-only unknown-outcome reset without an editor revision or replay.
       files: packages/web/src/views/FilesView.vue, packages/web/src/views/FilesView.test.ts, packages/web/src/composables/useWorkspaceFiles.ts
-- [~] 15. Add rename controls backed by `file_rename`; keep the open buffer consistent when renaming its file or parent.
+- [x] 15. Add rename controls backed by `file_rename`; keep the open buffer consistent when renaming its file or parent.
       files: packages/web/src/views/FilesView.vue, packages/web/src/views/FilesView.test.ts, packages/web/src/composables/useWorkspaceFiles.ts
-- [~] 16. Add confirmed delete controls backed by `file_delete`; protect dirty buffers affected by deletion.
+- [x] 16. Add confirmed delete controls backed by `file_delete`; protect dirty buffers affected by deletion.
       files: packages/web/src/views/FilesView.vue, packages/web/src/views/FilesView.test.ts, packages/web/src/composables/useWorkspaceFiles.ts
+
 ### Phase 5: Access, verification, and documentation
 
-- [~] 17. Expose the Files page only to callers with browse/open grants; cover denied direct navigation and distinguish transient grant verification failure from definitive revocation, including a held save result.
+- [x] 17. Expose the Files page only to callers with browse/open grants; cover denied direct navigation and distinguish transient grant verification failure from definitive revocation, including a held save result.
       files: packages/web/src/router/index.ts, packages/web/src/shell/AppShell.vue, packages/web/src/router/files-access.test.ts
-- [~] 18. Grant the checked-in repository operator all existing and new native file tools; leave bootstrap defaults unchanged.
+- [x] 18. Grant the checked-in repository operator all existing and new native file tools; leave bootstrap defaults unchanged.
       files: .legion/collective/participants/operator.json
-- [~] 19. Cover editor, read-only, and denied roles in Playwright (including browse/edit/save and delete confirmation).
+- [x] 19. Cover editor, read-only, and denied roles in Playwright (including browse/edit/save and delete confirmation).
       files: packages/e2e/tests/web-ui/files.spec.ts
-- [~] 20. Document the single-writer setup and operator verification checklist, tool grants, mutation semantics, file visibility, and text limits.
+- [x] 20. Document the single-writer setup and operator verification checklist, tool grants, mutation semantics, file visibility, and text limits.
       files: README.md
 
 ### Phase 6: Files visual refinement
@@ -139,9 +149,9 @@ review_rounds: 3
 
 ### Phase 7: Full-width workspace and lazy file tree
 
-- [~] 22. Use the available width and height under the shell: compact toolbar, full-bleed split panes, independent scrolling, and a stacked narrow layout. Keep theme and controls.
+- [x] 22. Use the available width and height under the shell: compact toolbar, full-bleed split panes, independent scrolling, and a stacked narrow layout. Keep theme and controls.
       files: packages/web/src/views/FilesView.vue
-- [~] 23. Replace single-folder navigation with multiple inline disclosure branches. Fetch only expanded folders, keep siblings visible, keep folder selection explicit for create, and filter the visible tree without fetching. On refresh, reconcile expanded branches against reachable live listings; clear tree state on root/session change, and prevent a stale list from replacing a newer result. Preserve editor and mutation semantics. Test nested expansion, filters, refresh, and selected create target.
+- [x] 23. Replace single-folder navigation with multiple inline disclosure branches. Fetch only expanded folders, keep siblings visible, keep folder selection explicit for create, and filter the visible tree without fetching. On refresh, reconcile expanded branches against reachable live listings; clear tree state on root/session change, and prevent a stale list from replacing a newer result. Preserve editor and mutation semantics. Test nested expansion, filters, refresh, and selected create target.
       files: packages/web/src/views/FilesView.vue, packages/web/src/views/FilesView.test.ts, packages/web/src/composables/useWorkspaceFiles.ts, packages/e2e/tests/web-ui/files.spec.ts
 
 ### Phase 8: Workspace chrome cleanup
@@ -150,6 +160,7 @@ review_rounds: 3
       files: packages/web/src/views/FilesView.vue, packages/web/src/shell/AppShell.vue, packages/e2e/tests/web-ui/files.spec.ts
 
 ## Log
+
 - 2026-12-07: Created `feature/web-file-manager` in the sibling worktree `../legion-web-file-manager` from committed `main` at `2f26ce8`. The existing active work files are unrelated and left untouched. No implementation, staging, or commit.
 - 2026-12-07: Recorded delegated repository findings and first-pass scope choices. Draft remains open for user input.
 - 2026-12-07: User clarified that Files is a standalone UI for existing native file tools using the effective workspace, with full listing parity, explicit saves, and new shared rename/delete/mkdir tools. Recorded compatibility findings and follow-up questions; still draft.
@@ -224,3 +235,6 @@ review_rounds: 3
 - Phase 7 fix `a81524b` landed with tests for pending destination lists, retry/rename selection, and short desktop scrolling; independent re-review pending.
 - Phase 8 implemented: removed redundant full-width heading and folder fill; Refresh stays in the Explorer and the Workspace link now sits between Processes and Config. Build, 484 web tests, four Chromium cases passed.
 - Phase 8 verdict applied: code and spec pass-with-nits (`conv-1796793562273-f57a4`, `conv-1796793568131-d0601`). Minor test note triaged; kept Explorer's row compact by using its trailing slot for Refresh instead of the redundant “Workspace tree” caption. Preview restarted as `proc-1d804107-a973-43a5-9078-1534a1aa2ee7`.
+
+- Final verdict applied: Phase 2–4 pass, Phase 5 pass-with-nits (`conv-1796793707097-05fe7`); Phase 7 spec and code pass (`conv-1796792995351-f531e`, `conv-1796792956911-a9316`). Closed review findings with staged-create rollback evidence, reachable rename selection, bounded HTTP transport for the full 1 MiB file limit, held-save/unknown-outcome tests, and fail-closed root verification. Root changes purge drafts as defined in the approved trust boundary.
+- Ship gate against `origin/main` at `3e4ca49`: root production build and typecheck, web production build, repository-wide Prettier, feature diff scope and whitespace, 1,785 core/runtime tests (22 skipped), 511 web tests, and five real Chromium Workspace tests passed. The broader Playwright run was stopped after failures outside Workspace; clean `main` reproduced the provider listing, WebSocket event, and logout failures. This is not a claim of a green full browser suite.
