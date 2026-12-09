@@ -786,8 +786,9 @@ describe.runIf(process.platform === 'linux')('guarded workspace boundary', () =>
     const { fileWriteTool } = await import('./file-tools.js');
     const create = (content: string) =>
       fileWriteTool.execute({ mode: 'create', path: 'note', content }, ctx(dir));
-    expect((await create('first')).status).toBe('success');
-    expect(await create('second')).toMatchObject({ status: 'error', data: { code: 'collision' } });
+    const [first, second] = await Promise.all([create('first'), create('second')]);
+    expect(first.status).toBe('success');
+    expect(second).toMatchObject({ status: 'error', data: { code: 'collision' } });
     expect(await readFile(join(dir, 'note'), 'utf8')).toBe('first');
     expect((await stat(join(dir, 'note'))).nlink).toBe(1);
   });
@@ -851,6 +852,15 @@ describe.runIf(process.platform === 'linux')('guarded workspace boundary', () =>
     const entries = await tokens();
     const remove = (path: string, deleteToken: unknown) =>
       tool('file_delete').execute({ path, deleteToken }, ctx(dir));
+    const other = ctx(dir);
+    other.participant.id = 'other';
+    expect(
+      await tool('file_delete').execute(
+        { path: 'entry', deleteToken: token(entries, 'entry') },
+        other,
+      ),
+    ).toMatchObject({ status: 'error', data: { code: 'conflict' } });
+    expect(await readFile(join(dir, 'entry'), 'utf8')).toBe('A');
     expect(await remove('entry', undefined)).toMatchObject({
       status: 'error',
       data: { code: 'conflict' },
@@ -876,6 +886,31 @@ describe.runIf(process.platform === 'linux')('guarded workspace boundary', () =>
       status: 'success',
     });
     await expect(stat(join(dir, 'entry'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('reports baseline freshness only for an immediate child of the listed folder', async () => {
+    await mkdir(join(dir, '.legion-files-stage'), { mode: 0o700 });
+    await mkdir(join(dir, 'folder'));
+    await writeFile(join(dir, 'folder/note'), 'original');
+    const { fileReadTool, fileListTool, fileWriteTool } = await import('./file-tools.js');
+    const read = await fileReadTool.execute({ mode: 'exact', path: 'folder/note' }, ctx(dir));
+    const baseline = (read.data as { revision: string }).revision;
+    const list = (path: string) =>
+      fileListTool.execute(
+        { mode: 'guarded', path, watchedPath: 'folder/note', baseline },
+        ctx(dir),
+      );
+    expect((await list('.')).data).not.toHaveProperty('baselineCurrent');
+    expect((await list('folder')).data).toMatchObject({ baselineCurrent: true });
+    expect(
+      (
+        await fileWriteTool.execute(
+          { mode: 'conditional', path: 'folder/note', revision: baseline, content: 'new' },
+          ctx(dir),
+        )
+      ).status,
+    ).toBe('success');
+    expect((await list('folder')).data).toMatchObject({ baselineCurrent: false });
   });
 
   it('rejects malformed nonempty configuration when loading file tools', async () => {

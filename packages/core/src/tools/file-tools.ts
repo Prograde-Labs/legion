@@ -770,6 +770,8 @@ async function guardedListing(
   rootId: unknown,
   workspaceRoot: string,
   caller: string,
+  watchedPath?: string,
+  baseline?: string,
 ): Promise<ToolResult> {
   try {
     return await guardedOperation(workspaceRoot, rootId, async (root) => {
@@ -796,9 +798,22 @@ async function guardedListing(
         }
         entries.push(entry);
       }
+      const watched =
+        typeof watchedPath === 'string' &&
+        (path === '.'
+          ? !watchedPath.includes('/')
+          : watchedPath.slice(0, watchedPath.lastIndexOf('/')) === path)
+          ? observation(root, caller, watchedPath, 'revision', baseline)
+          : undefined;
+      const baselineCurrent = watched ? isCurrent(root, watched) : undefined;
       return {
         status: 'success',
-        data: { path, entries: entries.sort(compareEntries), rootId: root.id },
+        data: {
+          path,
+          entries: entries.sort(compareEntries),
+          rootId: root.id,
+          ...(baselineCurrent !== undefined ? { baselineCurrent } : {}),
+        },
         content: `Read directory, ${entries.length} entries`,
       };
     });
@@ -817,12 +832,27 @@ export const fileListTool: Tool = {
       path: { type: 'string' },
       mode: { type: 'string', enum: ['guarded'] },
       rootId: { type: 'string' },
+      watchedPath: { type: 'string' },
+      baseline: { type: 'string' },
     },
   },
   async execute(args, context): Promise<ToolResult> {
-    const { path, mode, rootId } = args as { path: string; mode?: string; rootId?: string };
+    const { path, mode, rootId, watchedPath, baseline } = args as {
+      path: string;
+      mode?: string;
+      rootId?: string;
+      watchedPath?: string;
+      baseline?: string;
+    };
     if (mode === 'guarded')
-      return guardedListing(path, rootId, context.workspaceRoot, context.participant.id);
+      return guardedListing(
+        path,
+        rootId,
+        context.workspaceRoot,
+        context.participant.id,
+        watchedPath,
+        baseline,
+      );
     const target = resolveInWorkspace(context, path);
     if (!target) return { status: 'error', error: `Invalid path (outside workspace): ${path}` };
 
