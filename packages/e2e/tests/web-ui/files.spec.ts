@@ -134,6 +134,18 @@ test.describe('guarded workspace Files', () => {
     await page.setViewportSize({ width: 1800, height: 950 });
     await signIn(page);
     const explorer = page.getByRole('complementary', { name: 'Workspace browser' });
+    const navigation = page
+      .getByRole('navigation')
+      .filter({ has: page.getByRole('link', { name: 'Workspace', exact: true }) });
+    await expect(navigation.getByRole('link').nth(2)).toHaveAccessibleName('Processes');
+    await expect(navigation.getByRole('link').nth(3)).toHaveAccessibleName('Workspace');
+    await expect(navigation.getByRole('link').nth(4)).toHaveAccessibleName('Config');
+    await expect(page.getByRole('link', { name: 'Workspace', exact: true })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    await expect(page.getByRole('heading', { name: 'Files', exact: true })).toHaveCount(0);
+    await expect(explorer.getByRole('button', { name: 'Refresh', exact: true })).toBeVisible();
     const docs = explorer
       .getByRole('list', { name: 'Workspace files' })
       .getByRole('button', { name: 'Docs', exact: true });
@@ -142,6 +154,11 @@ test.describe('guarded workspace Files', () => {
     await page.keyboard.press('Enter');
     await expect(docs).toHaveAttribute('aria-expanded', 'true');
     await explorer.getByRole('button', { name: 'Guides', exact: true }).click();
+    await explorer.getByRole('button', { name: 'Refresh', exact: true }).hover();
+    await expect(explorer.locator('[data-test="entry-Guides"]')).toHaveCSS(
+      'background-color',
+      'rgba(0, 0, 0, 0)',
+    );
     await expect(explorer.getByRole('button', { name: 'welcome.txt', exact: true })).toBeVisible();
     await explorer.getByRole('button', { name: 'guide.txt', exact: true }).click();
     await expect(page.getByRole('textbox', { name: 'File contents' })).toHaveValue('Nested guide');
@@ -194,7 +211,7 @@ test.describe('guarded workspace Files', () => {
     await expect(
       page.getByText('Files requires direct permission to list and read files.'),
     ).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Files', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Workspace', exact: true })).toHaveCount(0);
     expect(fileCalls).toEqual([]);
   });
 });

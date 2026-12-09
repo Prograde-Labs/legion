@@ -146,15 +146,16 @@ function onLogout(): void {
       <RouterLink to="/processes" class="px-3 py-1.5 rounded-md text-sm hover:bg-surface">
         <span aria-hidden="true">🗂</span><span class="ml-1.5 max-md:hidden">Processes</span>
       </RouterLink>
-      <RouterLink to="/config" class="px-3 py-1.5 rounded-md text-sm hover:bg-surface">
-        <span aria-hidden="true">⚙️</span><span class="ml-1.5 max-md:hidden">Config</span>
-      </RouterLink>
       <RouterLink
         v-if="filesVisible"
         to="/files"
         class="px-3 py-1.5 rounded-md text-sm hover:bg-surface"
       >
-        <span aria-hidden="true">📄</span><span class="ml-1.5">Files</span>
+        <span aria-hidden="true" class="max-sm:hidden">📁</span
+        ><span class="sm:ml-1.5">Workspace</span>
+      </RouterLink>
+      <RouterLink to="/config" class="px-3 py-1.5 rounded-md text-sm hover:bg-surface">
+        <span aria-hidden="true">⚙️</span><span class="ml-1.5 max-md:hidden">Config</span>
       </RouterLink>
       <NavBadge
         :count="pendingCount"

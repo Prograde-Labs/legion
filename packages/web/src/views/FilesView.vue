@@ -197,25 +197,6 @@ function confirm() {
 
 <template>
   <div class="files-page">
-    <header class="page-heading">
-      <div class="heading-lockup">
-        <span class="page-mark"
-          ><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="icons.folder" /></svg
-        ></span>
-        <div class="heading-title">
-          <h1>Files</h1>
-          <p class="heading-context">Workspace</p>
-        </div>
-      </div>
-      <button
-        v-if="access === 'ready' && rootId"
-        class="file-button"
-        :disabled="busy"
-        @click="files.verify()"
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="icons.refresh" /></svg> Refresh
-      </button>
-    </header>
     <div class="files-body">
       <p v-if="notice" role="status" class="message success">
         <span class="status-dot" />{{ notice }}
@@ -268,7 +249,15 @@ function confirm() {
             <div class="explorer-head">
               <div class="pane-title">
                 <h2>Explorer</h2>
-                <span>Workspace tree</span>
+                <button
+                  v-if="access === 'ready' && rootId"
+                  class="file-button explorer-refresh"
+                  :disabled="busy"
+                  @click="files.verify()"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="icons.refresh" /></svg>
+                  Refresh
+                </button>
               </div>
               <nav class="breadcrumbs" aria-label="Folder path">
                 <ol>
@@ -360,7 +349,6 @@ function confirm() {
                     class="entry-row"
                     :class="{
                       selected: row.entry.path && row.entry.path === editor?.path,
-                      'selected-folder': row.entry.path === directory,
                     }"
                   >
                     <component
@@ -652,40 +640,12 @@ function confirm() {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.page-heading,
-.files-body {
-  width: 100%;
-}
-.page-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.7rem;
-  padding: 0.45rem clamp(0.65rem, 1.4vw, 1.1rem);
-  border-bottom: 1px solid var(--hairline);
-}
-.heading-lockup,
 .editor-identity {
   display: flex;
   align-items: center;
   gap: 0.85rem;
   min-width: 0;
 }
-.heading-title {
-  display: flex;
-  align-items: baseline;
-  gap: 0.6rem;
-}
-.page-heading h1 {
-  font-size: 1.13rem;
-  font-weight: 700;
-  letter-spacing: -0.045em;
-}
-.heading-context {
-  color: var(--quiet);
-  font-size: 0.74rem;
-}
-.page-mark,
 .doc-icon,
 .dialog-icon {
   display: grid;
@@ -694,15 +654,6 @@ function confirm() {
   color: var(--color-accent);
   background: var(--color-accent-soft);
   border: 1px solid var(--color-border-strong);
-}
-.page-mark {
-  width: 2.05rem;
-  height: 2.05rem;
-  border-radius: 0.58rem;
-}
-.page-mark svg {
-  width: 1.15rem;
-  height: 1.15rem;
 }
 .files-body {
   display: flex;
@@ -747,9 +698,9 @@ function confirm() {
   font-weight: 650;
   letter-spacing: -0.025em;
 }
-.pane-title span {
-  font-size: 0.67rem;
-  color: var(--quiet);
+.explorer-refresh {
+  min-height: 1.8rem;
+  padding: 0.25rem 0.5rem;
 }
 .breadcrumbs {
   min-width: 0;
@@ -913,9 +864,6 @@ button:focus-visible,
 .tree-caret svg {
   width: 0.72rem;
   height: 0.72rem;
-}
-.entry-row.selected-folder {
-  background: var(--color-accent-soft);
 }
 .branch-state {
   display: flex;
