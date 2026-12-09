@@ -1,0 +1,11 @@
+
+- [ ] T-files-polish-stale-status — Assert conflict footer messaging
+  - source: docs/work/2026-12-07-web-file-manager.md
+  - task: 21
+  - commit: c62c79c
+  - reviewer: files-polish-code
+  - round: 2
+  - scope: in-scope
+  - failure: The existing conflict test would still pass if the footer omitted the reload-required status from a dirty stale draft.
+  - recommendation: Assert that the footer reports both states after the conflict.
+  - spec_review: pending
