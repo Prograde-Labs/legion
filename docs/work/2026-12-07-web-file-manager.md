@@ -72,8 +72,9 @@ Each phase is one implementation review unit: tasks are test-first and remain `[
 ### Phase 1: Guarded native browsing and saves
 
 - [~] 1. Define and test opt-in enrollment, the shared FIFO, and the guarded workspace path boundary; preserve legacy defaults. Keep listing visibility distinct from permission to dereference an entry.
+      commits: [7345b99]
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/workspace-path.ts, packages/core/src/tools/file-tools.test.ts
-- [ ] 2. Add opt-in guarded directory listing to `file_list`, preserving native listing contents and defaults.
+- [~] 2. Add opt-in guarded directory listing to `file_list`, preserving native listing contents and defaults.
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts
 - [ ] 3. Add bounded, lossless exact-text reads with a revision token as an opt-in `file_read` mode.
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts
@@ -171,3 +172,5 @@ Each phase is one implementation review unit: tasks are test-first and remain `[
 - Recorded user approval to build end to end. In light of the direction to proceed without further design checkpoints, closed the pre-implementation design-review loop after round 14; its fixes remain in scope. TDD and independent spec/code phase reviews remain in force.
 
 - Task 1: guarded enrollment, legacy mutation refusal, FIFO, and path boundary. Core type build and 43 file-tool tests pass. Phase review pending.
+
+- Task 2: guarded directory listing with opaque root ID, byte-safe names and non-actionable entries. Core type build and 44 file-tool tests pass; phase review pending.

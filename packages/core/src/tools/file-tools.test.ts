@@ -460,6 +460,30 @@ describe.runIf(process.platform === 'linux')('guarded workspace boundary', () =>
     expect(await readFile((await next).target, 'utf8')).toBe('sentinel');
   });
 
+  it('lists hidden and unsupported entries without granting access to them', async () => {
+    await mkdir(join(dir, '.legion-files-stage'), { mode: 0o700 });
+    await writeFile(join(dir, '.hidden'), 'text');
+    await symlink('missing', join(dir, 'link'));
+    await writeFile(Buffer.concat([Buffer.from(dir + '/'), Buffer.from([255])]), 'text');
+    const { fileListTool } = await import('./file-tools.js');
+    const listed = await fileListTool.execute({ path: '.', mode: 'guarded' }, ctx(dir));
+    expect(listed.data).toMatchObject({
+      rootId: expect.any(String),
+      entries: expect.arrayContaining([
+        { name: '.hidden', type: 'file', path: '.hidden' },
+        { name: 'link', type: 'other' },
+        { name: '.legion-files-stage', type: 'directory' },
+        { name: '\ufffd', type: 'file' },
+      ]),
+    });
+    expect(
+      await fileListTool.execute({ path: '.', mode: 'guarded', rootId: 'obsolete' }, ctx(dir)),
+    ).toMatchObject({ status: 'error', data: { code: 'workspace_changed' } });
+    expect(
+      await fileListTool.execute({ path: '.legion-files-stage', mode: 'guarded' }, ctx(dir)),
+    ).toMatchObject({ status: 'error' });
+  });
+
   it('rejects malformed nonempty configuration when loading file tools', async () => {
     vi.stubEnv(enrollmentEnv, '["relative"]');
     await expect(import('./file-tools.js')).rejects.toThrow(enrollmentEnv);

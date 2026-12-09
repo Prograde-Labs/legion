@@ -1,9 +1,15 @@
 import type { Stats } from 'node:fs';
-import { mkdir, readFile, stat, writeFile, readdir } from 'node:fs/promises';
+import { lstat, mkdir, readFile, stat, writeFile, readdir } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
 import type { JSONSchema, ToolResult } from '@legion-collective/types';
 import type { Tool, ToolContext } from './Tool.js';
-import { isGuardedConfigured } from './workspace-path.js';
+import {
+  GuardedFileError,
+  guardedOperation,
+  guardedPath,
+  isGuardedConfigured,
+  stageName,
+} from './workspace-path.js';
 
 const legacyMutationRefused: ToolResult = {
   status: 'error',
@@ -361,13 +367,85 @@ export const fileEditTool: Tool = {
   },
 };
 
+type Entry = { name: string; type: 'file' | 'directory' | 'other'; path?: string };
+const order: Record<Entry['type'], number> = { directory: 0, file: 1, other: 2 };
+const compareEntries = (a: Entry, b: Entry) =>
+  order[a.type] - order[b.type] || a.name.localeCompare(b.name);
+
+function guardedResultError(operation: string, err: unknown): ToolResult {
+  if (err instanceof GuardedFileError) {
+    return { status: 'error', data: { code: err.code }, error: err.message };
+  }
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  if (code === 'ENOENT' || code === 'ENOTDIR') {
+    return {
+      status: 'error',
+      data: { code: 'missing' },
+      error: 'The requested entry no longer exists.',
+    };
+  }
+  if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+    return { status: 'error', data: { code: 'permission' }, error: 'Permission denied.' };
+  }
+  console.error('guarded_files_failure', { operation, phase: 'precommit', code: 'UNKNOWN' });
+  return { status: 'error', data: { code: 'unexpected' }, error: 'The file operation failed.' };
+}
+
+async function guardedListing(
+  path: string,
+  rootId: unknown,
+  workspaceRoot: string,
+): Promise<ToolResult> {
+  try {
+    return await guardedOperation(workspaceRoot, rootId, async (root) => {
+      const { target } = await guardedPath(root, path, 'directory', true);
+      const dirents = await readdir(target, { withFileTypes: true, encoding: 'buffer' });
+      const entries: Entry[] = [];
+      for (const dirent of dirents) {
+        const name = dirent.name.toString('utf8');
+        const type = dirent.isDirectory() ? 'directory' : dirent.isFile() ? 'file' : 'other';
+        const entry: Entry = { name, type };
+        if (
+          type !== 'other' &&
+          !(path === '.' && name === stageName) &&
+          Buffer.from(name).equals(dirent.name)
+        ) {
+          const stat = await lstat(join(target, name), { bigint: true });
+          if (
+            stat.dev === root.stat.dev &&
+            (stat.isDirectory() || (stat.isFile() && stat.nlink === 1n))
+          ) {
+            entry.path = path === '.' ? name : `${path}/${name}`;
+          }
+        }
+        entries.push(entry);
+      }
+      return {
+        status: 'success',
+        data: { path, entries: entries.sort(compareEntries), rootId: root.id },
+        content: `Read directory, ${entries.length} entries`,
+      };
+    });
+  } catch (err) {
+    return guardedResultError('list', err);
+  }
+}
+
 export const fileListTool: Tool = {
   name: 'file_list',
   description:
     'List entries of a directory relative to the participant workspace root; absolute paths inside it are accepted.',
-  parameters: pathParam,
+  parameters: {
+    ...pathParam,
+    properties: {
+      path: { type: 'string' },
+      mode: { enum: ['guarded'] },
+      rootId: { type: 'string' },
+    },
+  },
   async execute(args, context): Promise<ToolResult> {
-    const { path } = args as { path: string };
+    const { path, mode, rootId } = args as { path: string; mode?: string; rootId?: string };
+    if (mode === 'guarded') return guardedListing(path, rootId, context.workspaceRoot);
     const target = resolveInWorkspace(context, path);
     if (!target) return { status: 'error', error: `Invalid path (outside workspace): ${path}` };
 
@@ -381,14 +459,12 @@ export const fileListTool: Tool = {
       return { status: 'error', error: err instanceof Error ? err.message : String(err) };
     }
 
-    type Entry = { name: string; type: 'file' | 'directory' | 'other' };
-    const order: Record<Entry['type'], number> = { directory: 0, file: 1, other: 2 };
     const entries = dirents
       .map((dirent): Entry => ({
         name: dirent.name,
         type: dirent.isDirectory() ? 'directory' : dirent.isFile() ? 'file' : 'other',
       }))
-      .sort((a, b) => order[a.type] - order[b.type] || a.name.localeCompare(b.name));
+      .sort(compareEntries);
 
     const listing = entries.map((entry) =>
       entry.type === 'directory' ? `${entry.name}/` : entry.name,
