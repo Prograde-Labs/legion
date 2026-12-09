@@ -130,7 +130,7 @@ export function useWorkspaceFiles() {
   }
 
   async function list(path: string, bootstrap = false) {
-    if (!can('file_list') || !can('file_read')) return false;
+    if (!bootstrap && (!can('file_list') || !can('file_read'))) return false;
     const version = Symbol();
     listingVersions.set(path, version);
     pendingListings.value.set(path, version);
@@ -150,7 +150,7 @@ export function useWorkspaceFiles() {
       context === epoch &&
       verification === accessRequest &&
       listingVersions.get(path) === version &&
-      access.value === 'ready';
+      access.value === (bootstrap ? 'pending' : 'ready');
     try {
       const result = await execute<Listing>('file_list', {
         mode: 'guarded',
@@ -165,7 +165,10 @@ export function useWorkspaceFiles() {
         const hadDraft = dirty.value;
         clearWorkspace();
         if (hadDraft) notice.value = 'The workspace changed. The previous draft was discarded.';
-        if (path !== '.') return list('.', true);
+        if (path !== '.') {
+          await verify();
+          return false;
+        }
       }
       rootId.value = result.rootId;
       listings.value.set(path, result.entries);
@@ -226,11 +229,12 @@ export function useWorkspaceFiles() {
         denyWorkspace();
         return;
       }
-      access.value = 'ready';
       error.value = '';
       const before = rootId.value;
-      if (!(await list('.', true))) return;
-      if (request !== accessRequest || access.value !== 'ready') return;
+      const opened = await list('.', true);
+      if (request !== accessRequest || access.value !== 'pending') return;
+      access.value = 'ready';
+      if (!opened) return;
       if ((!before || before === rootId.value) && held) {
         const effect = held;
         held = undefined;

@@ -477,11 +477,14 @@ it('resets an unknown browser-only mutation without retrying it', async () => {
 
 it('purges a cached workspace when the root listing becomes scoped out', async () => {
   let denied = false;
+  let deny!: (reason: Error) => void;
   mocks.execute.mockReset().mockImplementation(async (name) => {
     if (name === 'list_tools') return { callerPolicy: fileGrants };
     if (name === 'file_list') {
       if (denied)
-        throw Object.assign(new Error('Scope no longer permits the root'), { code: 'policy' });
+        return new Promise((_resolve, reject) => {
+          deny = reject;
+        });
       return result(textEntry('note'));
     }
     if (name === 'file_read')
@@ -493,7 +496,12 @@ it('purges a cached workspace when the root listing becomes scoped out', async (
   await files.open('note');
   files.draft.value = 'unsaved';
   denied = true;
-  await files.verify();
+  const pending = files.verify();
+  await flushPromises();
+  expect(files.access.value).toBe('pending');
+  expect(files.canSave.value).toBe(false);
+  deny(Object.assign(new Error('Scope no longer permits the root'), { code: 'policy' }));
+  await pending;
   expect(files.access.value).toBe('denied');
   expect(files.rootId.value).toBeUndefined();
   expect(files.entriesAt('.')).toEqual([]);
