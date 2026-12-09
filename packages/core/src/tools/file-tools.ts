@@ -3,6 +3,12 @@ import { mkdir, readFile, stat, writeFile, readdir } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
 import type { JSONSchema, ToolResult } from '@legion-collective/types';
 import type { Tool, ToolContext } from './Tool.js';
+import { isGuardedConfigured } from './workspace-path.js';
+
+const legacyMutationRefused: ToolResult = {
+  status: 'error',
+  error: 'Legacy file mutations are not available for this workspace.',
+};
 
 const MAX_READ_LINES = 2000;
 const MAX_READ_BYTES = 50 * 1024;
@@ -218,6 +224,7 @@ export const fileWriteTool: Tool = {
     required: ['path', 'content'],
   },
   async execute(args, context): Promise<ToolResult> {
+    if (isGuardedConfigured(context.workspaceRoot)) return legacyMutationRefused;
     const { path, content } = args as { path: string; content: string };
     const target = resolveInWorkspace(context, path);
     if (!target) return { status: 'error', error: `Invalid path (outside workspace): ${path}` };
@@ -269,6 +276,7 @@ export const fileEditTool: Tool = {
     required: ['path', 'oldString', 'newString'],
   },
   async execute(args, context): Promise<ToolResult> {
+    if (isGuardedConfigured(context.workspaceRoot)) return legacyMutationRefused;
     const {
       path,
       oldString,

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileReadTool, fileWriteTool, fileEditTool, fileListTool } from './file-tools.js';
@@ -406,5 +406,62 @@ describe('file tools', () => {
       expect(second.data).toEqual({ path: 'notes/a.txt', created: false });
       expect(second.content).toBe('Wrote file successfully: notes/a.txt');
     });
+  });
+});
+
+const enrollmentEnv = 'LEGION_GUARDED_FILE_ROOTS';
+
+describe.runIf(process.platform === 'linux')('guarded workspace boundary', () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'legion-guarded-'));
+    vi.stubEnv(enrollmentEnv, JSON.stringify([dir]));
+    vi.resetModules();
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('never falls back to legacy mutation for a root with missing staging', async () => {
+    const { fileWriteTool, fileEditTool } = await import('./file-tools.js');
+    await writeFile(join(dir, 'note'), 'original');
+    expect(
+      (await fileWriteTool.execute({ path: 'note', content: 'changed' }, ctx(dir))).status,
+    ).toBe('error');
+    expect(
+      (
+        await fileEditTool.execute(
+          { path: 'note', oldString: 'original', newString: 'changed' },
+          ctx(dir),
+        )
+      ).status,
+    ).toBe('error');
+    expect(await readFile(join(dir, 'note'), 'utf8')).toBe('original');
+  });
+
+  it('resolves only at the queue head and releases ownership after a refusal', async () => {
+    await mkdir(join(dir, '.legion-files-stage'), { mode: 0o700 });
+    await mkdir(join(dir, 'parent'));
+    await writeFile(join(dir, 'parent/file'), 'sentinel');
+    const { guardedOperation, guardedPath } = await import('./workspace-path.js');
+    const first = guardedOperation(dir, undefined, async () => {
+      await rename(join(dir, 'parent'), join(dir, 'moved'));
+      await symlink('moved', join(dir, 'parent'));
+    });
+    const refused = guardedOperation(dir, undefined, (root) =>
+      guardedPath(root, 'parent/file', 'file'),
+    );
+    const next = guardedOperation(dir, undefined, (root) =>
+      guardedPath(root, 'moved/file', 'file'),
+    );
+    await first;
+    await expect(refused).rejects.toMatchObject({ code: 'invalid_path' });
+    expect(await readFile((await next).target, 'utf8')).toBe('sentinel');
+  });
+
+  it('rejects malformed nonempty configuration when loading file tools', async () => {
+    vi.stubEnv(enrollmentEnv, '["relative"]');
+    await expect(import('./file-tools.js')).rejects.toThrow(enrollmentEnv);
   });
 });
