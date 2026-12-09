@@ -1,8 +1,18 @@
 import type { BigIntStats, Stats } from 'node:fs';
 import { constants } from 'node:fs';
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { FileHandle } from 'node:fs/promises';
-import { lstat, mkdir, open, readFile, stat, writeFile, readdir } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  open,
+  readFile,
+  stat,
+  writeFile,
+  readdir,
+  rename,
+  unlink,
+} from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
 import type { JSONSchema, ToolResult } from '@legion-collective/types';
 import type { Tool, ToolContext } from './Tool.js';
@@ -13,6 +23,7 @@ import {
   guardedPath,
   isGuardedConfigured,
   stageName,
+  verifyStage,
 } from './workspace-path.js';
 
 const legacyMutationRefused: ToolResult = {
@@ -149,6 +160,50 @@ function signObservation(
     } satisfies Observation),
   ).toString('base64url');
   return `${payload}.${mac(payload).toString('base64url')}`;
+}
+
+function observation(
+  root: GuardedRoot,
+  caller: string,
+  path: string,
+  purpose: Observation['purpose'],
+  token: unknown,
+): Observation | undefined {
+  if (typeof token !== 'string' || token.length > 32768) return;
+  const [payload, signature, extra] = token.split('.');
+  if (!payload || !signature || extra !== undefined) return;
+  const given = Buffer.from(signature, 'base64url');
+  const expected = mac(payload);
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) return;
+  const value = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as Observation;
+  if (
+    value.root === root.id &&
+    value.caller === caller &&
+    value.path === path &&
+    value.purpose === purpose
+  )
+    return value;
+  return undefined;
+}
+function isCurrent(root: GuardedRoot, value: Observation): boolean {
+  const { seq, changes } = journal(root);
+  return (
+    value.seq <= seq &&
+    value.seq >= (changes.length ? changes[0].seq - 1 : seq) &&
+    !changes.some(
+      (change) =>
+        change.seq > value.seq &&
+        change.paths.some((path) => path === value.path || value.path.startsWith(`${path}/`)),
+    )
+  );
+}
+function recordChange(root: GuardedRoot, ...paths: string[]) {
+  const value = journal(root);
+  value.changes.push({ seq: ++value.seq, paths });
+  if (value.changes.length > 4096) value.changes.shift();
+}
+function revisionConflict() {
+  return new GuardedFileError('conflict', 'The entry changed. Reload before continuing.');
 }
 
 function unsupportedText(): GuardedFileError {
@@ -357,6 +412,149 @@ export const fileReadTool: Tool = {
   },
 };
 
+const stageDisabled = new WeakSet<GuardedRoot>();
+async function finishStagedBytes(handle: FileHandle, bytes: Buffer) {
+  for (let offset = 0; offset < bytes.length;) {
+    const { bytesWritten } = await handle.write(bytes, offset, bytes.length - offset, offset);
+    if (!bytesWritten) throw new Error('Stage write made no progress');
+    offset += bytesWritten;
+  }
+}
+
+async function stageMutation<T>(
+  root: GuardedRoot,
+  path: string,
+  target: string,
+  bytes: Buffer,
+  original: BigIntStats | undefined,
+  result: (stat: BigIntStats) => T,
+): Promise<T> {
+  if (stageDisabled.has(root))
+    throw new GuardedFileError(
+      'staging_unavailable',
+      'Ask the administrator to verify workspace staging.',
+    );
+  const stageDir = await verifyStage(root);
+  const temporary = join(stageDir, randomBytes(24).toString('hex'));
+  const staged = await open(temporary, 'wx', 0o600);
+  let published = false;
+  try {
+    await finishStagedBytes(staged, bytes);
+    if (original) {
+      try {
+        if ((original.mode & 0o7000n) !== 0n) throw new Error('Special mode');
+        const stagingStat = await staged.stat({ bigint: true });
+        if (stagingStat.uid !== original.uid || stagingStat.gid !== original.gid)
+          await staged.chown(Number(original.uid), Number(original.gid));
+        await staged.chmod(Number(original.mode & 0o777n));
+        const final = await staged.stat({ bigint: true });
+        if (
+          final.uid !== original.uid ||
+          final.gid !== original.gid ||
+          (final.mode & 0o7777n) !== (original.mode & 0o777n)
+        )
+          throw new Error('Different metadata');
+      } catch {
+        throw new GuardedFileError(
+          'metadata_not_preservable',
+          'The original was not replaced. Copy your draft or save it to a new file if permitted.',
+        );
+      }
+    } else {
+      await staged.chmod(0o600);
+    }
+    await rename(temporary, target);
+    published = true;
+    recordChange(root, path);
+    const response = result(await staged.stat({ bigint: true }));
+    await staged.close();
+    return response;
+  } catch (err) {
+    await staged.close().catch(() => undefined);
+    if (published) {
+      console.error('guarded_files_failure', {
+        operation: 'write',
+        phase: 'postcommit',
+        code: 'UNKNOWN',
+      });
+      throw new GuardedFileError(
+        'outcome_unknown',
+        'The write may have completed. Do not retry without checking Files.',
+      );
+    }
+    try {
+      await unlink(temporary);
+    } catch {
+      stageDisabled.add(root);
+      console.error('guarded_files_failure', {
+        operation: 'write',
+        phase: 'cleanup',
+        code: 'UNKNOWN',
+      });
+    }
+    throw err;
+  }
+}
+
+interface WriteRequest {
+  path: string;
+  content: string;
+  mode?: string;
+  rootId?: string;
+  revision?: string;
+}
+async function conditionalWrite(
+  { path, content, rootId, revision }: WriteRequest,
+  context: ToolContext,
+): Promise<ToolResult> {
+  const caller = context.participant.id;
+  try {
+    return await guardedOperation(context.workspaceRoot, rootId, async (root) => {
+      const token = observation(root, caller, path, 'revision', revision);
+      if (!token || !isCurrent(root, token)) throw revisionConflict();
+      if (typeof content !== 'string' || Buffer.byteLength(content) > exactByteLimit)
+        throw unsupportedText();
+      const bytes = Buffer.from(content);
+      if (bytes.toString('utf8') !== content) throw unsupportedText();
+      textFormat(bytes);
+      const { target, stat } = await guardedPath(root, path, 'file').catch((err: unknown) => {
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        if (
+          code === 'ENOENT' ||
+          code === 'ENOTDIR' ||
+          code === 'unsupported' ||
+          code === 'invalid_path' ||
+          code === 'not_directory'
+        )
+          throw revisionConflict();
+        throw err;
+      });
+      const { handle, checked } = await checkedHandle(target, stat!, constants.O_RDWR);
+      try {
+        const old = await boundedBytes(handle).catch((err: unknown) => {
+          if (err instanceof GuardedFileError && err.code === 'unsupported')
+            throw revisionConflict();
+          throw err;
+        });
+        if (fingerprint(checked, old) !== token.fingerprint) throw revisionConflict();
+      } finally {
+        await handle.close();
+      }
+      return stageMutation<ToolResult>(root, path, target, bytes, checked, (saved) => ({
+        status: 'success',
+        data: {
+          path,
+          created: false,
+          revision: signObservation(root, caller, path, 'revision', fingerprint(saved, bytes)),
+        },
+        content: 'Saved text file.',
+      }));
+    });
+  } catch (err) {
+    return guardedResultError('write', err);
+  }
+}
+
 export const fileWriteTool: Tool = {
   name: 'file_write',
   description:
@@ -364,12 +562,20 @@ export const fileWriteTool: Tool = {
     'Prefer file_edit for partial changes.',
   parameters: {
     type: 'object',
-    properties: { path: { type: 'string' }, content: { type: 'string' } },
+    properties: {
+      path: { type: 'string' },
+      content: { type: 'string' },
+      mode: { type: 'string', enum: ['conditional'] },
+      rootId: { type: 'string' },
+      revision: { type: 'string' },
+    },
     required: ['path', 'content'],
   },
   async execute(args, context): Promise<ToolResult> {
+    const request = args as WriteRequest;
+    if (request.mode === 'conditional') return conditionalWrite(request, context);
     if (isGuardedConfigured(context.workspaceRoot)) return legacyMutationRefused;
-    const { path, content } = args as { path: string; content: string };
+    const { path, content } = request;
     const target = resolveInWorkspace(context, path);
     if (!target) return { status: 'error', error: `Invalid path (outside workspace): ${path}` };
 

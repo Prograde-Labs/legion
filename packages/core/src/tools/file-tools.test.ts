@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileReadTool, fileWriteTool, fileEditTool, fileListTool } from './file-tools.js';
@@ -516,6 +516,34 @@ describe.runIf(process.platform === 'linux')('guarded workspace boundary', () =>
       await writeFile(join(dir, 'note'), invalid);
       expect(await open()).toMatchObject({ status: 'error', data: { code: 'unsupported' } });
     }
+  });
+
+  it('publishes a complete conditional save and returns a fresh caller-bound revision', async () => {
+    await mkdir(join(dir, '.legion-files-stage'), { mode: 0o700 });
+    await writeFile(join(dir, 'note'), 'original', { mode: 0o750 });
+    const { fileReadTool, fileWriteTool } = await import('./file-tools.js');
+    const read = await fileReadTool.execute({ path: 'note', mode: 'exact' }, ctx(dir));
+    const write = (revision: unknown, content: string, caller = ctx(dir)) =>
+      fileWriteTool.execute({ path: 'note', mode: 'conditional', revision, content }, caller);
+    const original = (read.data as { revision: string }).revision;
+    const different = ctx(dir);
+    different.participant.id = 'different';
+    expect(await write(original, 'not authorized', different)).toMatchObject({
+      status: 'error',
+      data: { code: 'conflict' },
+    });
+    const saved = await write(original, 'new\r\n');
+    expect(saved).toMatchObject({ status: 'success', data: { revision: expect.any(String) } });
+    expect((await stat(join(dir, 'note'))).mode & 0o777).toBe(0o750);
+    expect(await write(original, 'stale')).toMatchObject({
+      status: 'error',
+      data: { code: 'conflict' },
+    });
+    expect(await readFile(join(dir, 'note'), 'utf8')).toBe('new\r\n');
+    expect((await write((saved.data as { revision: string }).revision, 'again')).status).toBe(
+      'success',
+    );
+    expect(await readFile(join(dir, 'note'), 'utf8')).toBe('again');
   });
 
   it('rejects malformed nonempty configuration when loading file tools', async () => {
