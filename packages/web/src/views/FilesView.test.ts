@@ -163,3 +163,37 @@ it('never exposes mutation controls if guarded bootstrap is unavailable', async 
   expect(wrapper.text()).not.toContain('.note');
   wrapper.unmount();
 });
+
+it('filters only the current listing and clears the filter when navigating folders', async () => {
+  const wrapper = await view();
+  const filter = wrapper.get('[aria-label="Filter folder"]');
+  const callCount = mocks.execute.mock.calls.length;
+  await filter.setValue('FoL');
+  expect(wrapper.find('[data-test="entry-.note"]').exists()).toBe(false);
+  expect(wrapper.find('[data-test="entry-link"]').exists()).toBe(false);
+  expect(mocks.execute.mock.calls.length).toBe(callCount);
+  await filter.setValue('never-matches');
+  expect(wrapper.text()).toContain('No matching entries');
+  await filter.setValue('FoL');
+  await wrapper.get('[data-test="entry-folder"] button').trigger('click');
+  await flushPromises();
+  expect((filter.element as HTMLInputElement).value).toBe('');
+  await wrapper.get('[aria-label="Folder path"] button').trigger('click');
+  await flushPromises();
+  expect(wrapper.find('[data-test="entry-.note"]').exists()).toBe(true);
+  expect(wrapper.find('[data-test="entry-link"]').exists()).toBe(true);
+  wrapper.unmount();
+});
+
+it('marks the open row and presents revision and draft status separately', async () => {
+  const wrapper = await view({ file_list: 'auto', file_read: 'auto', file_write: 'auto' });
+  const row = wrapper.get('[data-test="entry-.note"] button');
+  await row.trigger('click');
+  await flushPromises();
+  expect(row.attributes('aria-current')).toBe('true');
+  expect(wrapper.text()).toContain('CRLF');
+  expect(wrapper.text()).toContain('Saved');
+  await wrapper.get('textarea').setValue('changed');
+  expect(wrapper.text()).toContain('Unsaved changes');
+  wrapper.unmount();
+});
