@@ -31,6 +31,11 @@ const routes = [
     component: () => import('../views/ConfigView.vue'),
     meta: { requiresAuth: true },
   },
+  {
+    path: '/files',
+    component: () => import('../views/FilesView.vue'),
+    meta: { requiresAuth: true },
+  },
   // Unknown paths fall back to the chat surface; the guard still forces login
   // first when the visitor is unauthenticated.
   { path: '/:pathMatch(.*)*', redirect: '/chat' },

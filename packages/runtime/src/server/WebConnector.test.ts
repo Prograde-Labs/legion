@@ -1,6 +1,6 @@
 import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SECURITY_HEADERS, WebConnector } from './WebConnector.js';
@@ -819,3 +819,134 @@ describe('WebConnector: deliver()', () => {
     await connector.stop();
   });
 });
+
+it.runIf(process.platform === 'linux')(
+  'enforces scoped file access on the real authenticated execute path',
+  async () => {
+    const launch = mkdtempSync(join(tmpdir(), 'legion-file-launch-'));
+    const workspaceRoot = join(launch, 'isolated-files');
+    const otherRoot = join(launch, 'other-files');
+    const configDir = join(launch, '.legion');
+    mkdirSync(join(workspaceRoot, '.legion-files-stage'), { recursive: true, mode: 0o700 });
+    mkdirSync(otherRoot);
+    writeFileSync(join(otherRoot, 'outside'), 'other');
+    mkdirSync(configDir);
+    writeFileSync(join(workspaceRoot, 'allowed'), 'first');
+    writeFileSync(join(workspaceRoot, 'denied'), 'second');
+    writeFileSync(
+      join(configDir, 'config.json'),
+      JSON.stringify({ version: '2', server: { port: 0, host: '127.0.0.1' } }),
+    );
+    vi.stubEnv('HOME', launch);
+    vi.stubEnv('LEGION_BOOTSTRAP_PASSWORD', 'fixture-password');
+    vi.stubEnv('LEGION_GUARDED_FILE_ROOTS', JSON.stringify([workspaceRoot]));
+    vi.resetModules();
+    let running: { stop: () => Promise<void> } | undefined;
+    try {
+      const { LegionProcess } = await import('../LegionProcess.js');
+      const legion = await LegionProcess.start(launch);
+      running = legion;
+      const connector = legion.connectors.get('web') as WebConnector;
+      const login = await inject(connector, {
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: { name: 'Operator', password: 'fixture-password' },
+      });
+      expect(login.statusCode).toBe(200);
+      const { token } = JSON.parse(login.body) as { token: string };
+      const call = async (tool: string, args: unknown, auth = token) => {
+        const response = await inject(connector, {
+          method: 'POST',
+          url: '/api/execute?stream=false',
+          headers: { authorization: `Bearer ${auth}` },
+          payload: { tool, args },
+        });
+        return JSON.parse(response.body).result;
+      };
+      expect(await call('file_rename', { path: 'allowed', destination: 'denied' })).toMatchObject({
+        status: 'error',
+        error: 'hidden',
+      });
+      const root = join(configDir, 'collective', 'participants');
+      // Reload with installed scoped grants; retain the bootstrap fixture above to check default denial.
+      await running.stop();
+      running = undefined;
+      const config = {
+        id: 'operator',
+        name: 'Operator',
+        type: 'user',
+        identities: [{ connector: 'web', externalId: 'operator' }],
+        status: 'active',
+        operator: true,
+        protected: true,
+        workspaceRoot,
+        tools: {
+          file_list: 'auto',
+          file_rename: {
+            policy: 'auto',
+            scope: {
+              path: { enum: ['allowed'], required: true },
+              destination: { enum: ['new'], required: true },
+            },
+          },
+        },
+      };
+      writeFileSync(join(root, 'operator.json'), JSON.stringify(config));
+      const next = await LegionProcess.start(launch);
+      running = next;
+      const web = next.connectors.get('web') as WebConnector;
+      const signedIn = await inject(web, {
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: { name: 'Operator', password: 'fixture-password' },
+      });
+      expect(signedIn.statusCode).toBe(200);
+      const nextToken = JSON.parse(signedIn.body).token;
+      const exe = async (tool: string, args: unknown) =>
+        JSON.parse(
+          (
+            await inject(web, {
+              method: 'POST',
+              url: '/api/execute?stream=false',
+              headers: { authorization: `Bearer ${nextToken}` },
+              payload: { tool, args },
+            })
+          ).body,
+        ).result;
+      expect(await exe('file_read', { path: 'allowed', mode: 'exact' })).toMatchObject({
+        status: 'error',
+        error: 'hidden',
+      });
+      const listed = await exe('file_list', {
+        path: '.',
+        mode: 'guarded',
+        workspaceRoot: otherRoot,
+      });
+      expect(listed).toMatchObject({
+        status: 'success',
+        data: { entries: expect.arrayContaining([expect.objectContaining({ name: 'allowed' })]) },
+      });
+      expect(
+        (listed.data as { entries: { name: string }[] }).entries.map((entry) => entry.name),
+      ).not.toContain('outside');
+      expect(await exe('file_rename', { path: 'denied', destination: 'new' })).toMatchObject({
+        status: 'error',
+        error: expect.stringContaining('file_rename.path'),
+      });
+      expect(await exe('file_rename', { path: 'allowed', destination: 'denied' })).toMatchObject({
+        status: 'error',
+        error: expect.stringContaining('file_rename.destination'),
+      });
+      expect(readFileSync(join(workspaceRoot, 'allowed'), 'utf8')).toBe('first');
+      expect(readFileSync(join(workspaceRoot, 'denied'), 'utf8')).toBe('second');
+      expect(await exe('file_rename', { path: 'allowed', destination: 'new' })).toMatchObject({
+        status: 'success',
+      });
+      expect(readFileSync(join(workspaceRoot, 'new'), 'utf8')).toBe('first');
+    } finally {
+      await running?.stop();
+      vi.unstubAllEnvs();
+      rmSync(launch, { recursive: true, force: true });
+    }
+  },
+);

@@ -1,0 +1,48 @@
+- [ ] T-files-polish-stale-status — Assert conflict footer messaging
+  - source: docs/work/done/2026-12-07-web-file-manager.md
+  - task: 21
+  - commit: c62c79c
+  - reviewer: files-polish-code
+  - round: 2
+  - scope: in-scope
+  - failure: The existing conflict test would still pass if the footer omitted the reload-required status from a dirty stale draft.
+  - recommendation: Assert that the footer reports both states after the conflict.
+  - spec_review: pending
+
+- [ ] T-workspace-chrome-controls — Add interaction assertions to the Workspace chrome test
+  - source: docs/work/done/2026-12-07-web-file-manager.md
+  - task: 24
+  - commit: 951f6e7
+  - reviewer: workspace-chrome-code
+  - round: 1
+  - scope: adjacent
+  - failure: The chrome-specific Chromium assertions check the presence of Refresh and absence of folder tint, not the Refresh action or open-file tint.
+  - recommendation: Assert that the relocated Refresh fetches a listing and that the open-file row stays selected.
+  - spec_review: pending
+
+- [ ] T-workspace-413-test — Exercise definite HTTP rejection in the editor
+  - source: docs/work/done/2026-12-07-web-file-manager.md
+  - task: 19
+  - commit: eeabf32
+  - reviewer: files-final
+  - round: final
+  - scope: in-scope
+  - failure: The real transport test covers exact-limit success but does not assert that a transport-level 413 preserves the draft without latching an unknown outcome.
+  - recommendation: Add a focused transport-rejection regression.
+  - spec_review: pending
+
+- [ ] T-files-focus-verification-ux — Avoid hiding the workspace on every focus verification
+  - source: docs/work/2026-12-09-web-file-manager-cleanup.md
+  - task: 4
+  - scope: adjacent
+  - failure: A focus refresh sets access to `pending`, so the explorer and editor disappear briefly, and an in-flight open is cancelled silently.
+  - recommendation: Keep the ready view visible during a background grant refresh, or debounce focus verification and do not invalidate an open for a background check.
+  - spec_review: pending
+
+- [ ] T-files-filter-scope — Confirm filter clearing and descendant visibility
+  - source: docs/work/2026-12-09-web-file-manager-cleanup.md
+  - task: 10
+  - scope: adjacent
+  - failure: The filter persists when the selected folder changes, and a folder-name match shows all of its children. Phase 6 wording says clear on folder changes and filter only displayed names.
+  - recommendation: Decide whether tree filtering should clear on folder change and whether a matching folder should reveal all descendants; add the corresponding assertion.
+  - spec_review: pending

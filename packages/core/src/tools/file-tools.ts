@@ -3,6 +3,24 @@ import { mkdir, readFile, stat, writeFile, readdir } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
 import type { JSONSchema, ToolResult } from '@legion-collective/types';
 import type { Tool, ToolContext } from './Tool.js';
+import { isGuardedConfigured } from './workspace-path.js';
+import {
+  type Entry,
+  type WriteRequest,
+  compareEntries,
+  conditionalWrite,
+  createWrite,
+  exactRead,
+  guardedDelete,
+  guardedListing,
+  guardedMkdir,
+  guardedRename,
+} from './guarded-file-tools.js';
+
+const legacyMutationRefused: ToolResult = {
+  status: 'error',
+  error: 'Legacy file mutations are not available for this workspace.',
+};
 
 const MAX_READ_LINES = 2000;
 const MAX_READ_BYTES = 50 * 1024;
@@ -93,10 +111,13 @@ export const fileReadTool: Tool = {
   name: 'file_read',
   description:
     'Read a UTF-8 text file relative to the participant workspace root; absolute paths inside it are accepted. ' +
-    'Returns numbered lines and supports paging with offset and limit.',
+    'Returns numbered lines and supports paging with offset and limit. ' +
+    "Use mode 'exact' in an enrolled guarded workspace for a bounded, lossless UTF-8 read that returns a revision token.",
   parameters: {
     type: 'object',
     properties: {
+      mode: { type: 'string', enum: ['exact'] },
+      rootId: { type: 'string' },
       path: {
         type: 'string',
         description:
@@ -117,6 +138,8 @@ export const fileReadTool: Tool = {
     required: ['path'],
   },
   async execute(args, context): Promise<ToolResult> {
+    const request = args as { path: string; mode?: string; rootId?: string };
+    if (request.mode === 'exact') return exactRead(request.path, request.rootId, context);
     const {
       path,
       offset = 1,
@@ -211,14 +234,25 @@ export const fileWriteTool: Tool = {
   name: 'file_write',
   description:
     'Write a UTF-8 text file relative to the participant workspace root, creating parents; absolute paths inside it are accepted. ' +
-    'Prefer file_edit for partial changes.',
+    'Use guarded create mode to create a new file without replacing an existing entry, or conditional mode to save against an observed revision. ' +
+    'Prefer file_edit for partial changes outside guarded roots.',
   parameters: {
     type: 'object',
-    properties: { path: { type: 'string' }, content: { type: 'string' } },
+    properties: {
+      path: { type: 'string' },
+      content: { type: 'string' },
+      mode: { type: 'string', enum: ['conditional', 'create'] },
+      rootId: { type: 'string' },
+      revision: { type: 'string' },
+    },
     required: ['path', 'content'],
   },
   async execute(args, context): Promise<ToolResult> {
-    const { path, content } = args as { path: string; content: string };
+    const request = args as WriteRequest;
+    if (request.mode === 'conditional') return conditionalWrite(request, context);
+    if (request.mode === 'create') return createWrite(request, context);
+    if (isGuardedConfigured(context.workspaceRoot)) return legacyMutationRefused;
+    const { path, content } = request;
     const target = resolveInWorkspace(context, path);
     if (!target) return { status: 'error', error: `Invalid path (outside workspace): ${path}` };
 
@@ -269,6 +303,7 @@ export const fileEditTool: Tool = {
     required: ['path', 'oldString', 'newString'],
   },
   async execute(args, context): Promise<ToolResult> {
+    if (isGuardedConfigured(context.workspaceRoot)) return legacyMutationRefused;
     const {
       path,
       oldString,
@@ -356,10 +391,35 @@ export const fileEditTool: Tool = {
 export const fileListTool: Tool = {
   name: 'file_list',
   description:
-    'List entries of a directory relative to the participant workspace root; absolute paths inside it are accepted.',
-  parameters: pathParam,
+    'List entries of a directory relative to the participant workspace root; absolute paths inside it are accepted. ' +
+    "Use mode 'guarded' in an enrolled workspace to receive an opaque rootId and per-entry delete tokens.",
+  parameters: {
+    ...pathParam,
+    properties: {
+      path: { type: 'string' },
+      mode: { type: 'string', enum: ['guarded'] },
+      rootId: { type: 'string' },
+      watchedPath: { type: 'string' },
+      baseline: { type: 'string' },
+    },
+  },
   async execute(args, context): Promise<ToolResult> {
-    const { path } = args as { path: string };
+    const { path, mode, rootId, watchedPath, baseline } = args as {
+      path: string;
+      mode?: string;
+      rootId?: string;
+      watchedPath?: string;
+      baseline?: string;
+    };
+    if (mode === 'guarded')
+      return guardedListing(
+        path,
+        rootId,
+        context.workspaceRoot,
+        context.participant.id,
+        watchedPath,
+        baseline,
+      );
     const target = resolveInWorkspace(context, path);
     if (!target) return { status: 'error', error: `Invalid path (outside workspace): ${path}` };
 
@@ -373,14 +433,12 @@ export const fileListTool: Tool = {
       return { status: 'error', error: err instanceof Error ? err.message : String(err) };
     }
 
-    type Entry = { name: string; type: 'file' | 'directory' | 'other' };
-    const order: Record<Entry['type'], number> = { directory: 0, file: 1, other: 2 };
     const entries = dirents
       .map((dirent): Entry => ({
         name: dirent.name,
         type: dirent.isDirectory() ? 'directory' : dirent.isFile() ? 'file' : 'other',
       }))
-      .sort((a, b) => order[a.type] - order[b.type] || a.name.localeCompare(b.name));
+      .sort(compareEntries);
 
     const listing = entries.map((entry) =>
       entry.type === 'directory' ? `${entry.name}/` : entry.name,
@@ -391,4 +449,70 @@ export const fileListTool: Tool = {
   },
 };
 
-export const fileTools: Tool[] = [fileReadTool, fileWriteTool, fileEditTool, fileListTool];
+interface MutationRequest {
+  path: string;
+  rootId?: string;
+}
+const mutationPathParam: JSONSchema = {
+  ...pathParam,
+  properties: { path: { type: 'string' }, rootId: { type: 'string' } },
+};
+
+export const fileMkdirTool: Tool = {
+  name: 'file_mkdir',
+  description:
+    'Create one directory in an enrolled guarded workspace. Its parent must already exist.',
+  parameters: mutationPathParam,
+  async execute(args, context): Promise<ToolResult> {
+    const { path, rootId } = args as MutationRequest;
+    return guardedMkdir(path, rootId, context);
+  },
+};
+
+export const fileRenameTool: Tool = {
+  name: 'file_rename',
+  description:
+    'Move one file or directory within an enrolled workspace without overwriting the destination. A directory move relocates its subtree.',
+  parameters: {
+    ...mutationPathParam,
+    properties: {
+      path: { type: 'string' },
+      destination: { type: 'string' },
+      rootId: { type: 'string' },
+    },
+    required: ['path', 'destination'],
+  },
+  async execute(args, context): Promise<ToolResult> {
+    const { path, destination, rootId } = args as MutationRequest & { destination: string };
+    return guardedRename(path, destination, rootId, context);
+  },
+};
+
+export const fileDeleteTool: Tool = {
+  name: 'file_delete',
+  description:
+    'Delete a regular file or an empty directory in an enrolled workspace. Requires the deleteToken from a guarded listing by the same caller.',
+  parameters: {
+    ...mutationPathParam,
+    properties: {
+      path: { type: 'string' },
+      rootId: { type: 'string' },
+      deleteToken: { type: 'string' },
+    },
+    required: ['path', 'deleteToken'],
+  },
+  async execute(args, context): Promise<ToolResult> {
+    const { path, rootId, deleteToken } = args as MutationRequest & { deleteToken: string };
+    return guardedDelete(path, rootId, deleteToken, context);
+  },
+};
+
+export const fileTools: Tool[] = [
+  fileReadTool,
+  fileWriteTool,
+  fileEditTool,
+  fileListTool,
+  fileMkdirTool,
+  fileRenameTool,
+  fileDeleteTool,
+];
