@@ -457,6 +457,25 @@ describe.runIf(process.platform === 'linux')('guarded workspace boundary', () =>
         (await fileWriteTool.execute({ path: 'note', content: 'unconfigured' }, ctx(other))).status,
       ).toBe('success');
       expect(await readFile(join(other, 'note'), 'utf8')).toBe('unconfigured');
+      expect(
+        (
+          await fileEditTool.execute(
+            { path: 'note', oldString: 'unconfigured', newString: 'edited' },
+            ctx(other),
+          )
+        ).status,
+      ).toBe('success');
+      expect(await readFile(join(other, 'note'), 'utf8')).toBe('edited');
+      await symlink(dir, join(other, 'alias'));
+      expect(
+        (
+          await fileWriteTool.execute(
+            { path: 'note', content: 'aliased' },
+            ctx(join(other, 'alias')),
+          )
+        ).status,
+      ).toBe('error');
+      expect(await readFile(join(dir, 'note'), 'utf8')).toBe('original');
     } finally {
       await rm(other, { recursive: true, force: true });
     }
@@ -737,6 +756,29 @@ describe.runIf(process.platform === 'linux')('guarded workspace boundary', () =>
       diagnostic.mockRestore();
       vi.doUnmock('node:fs/promises');
     }
+  });
+
+  it('counts the BOM in the save limit and preserves CRLF bytes and ordinary metadata', async () => {
+    await mkdir(join(dir, '.legion-files-stage'), { mode: 0o700 });
+    const target = join(dir, 'note');
+    await writeFile(target, 'original');
+    await chmod(target, 0o751);
+    const before = await stat(target);
+    const { fileReadTool, fileWriteTool } = await import('./file-tools.js');
+    const read = await fileReadTool.execute({ mode: 'exact', path: 'note' }, ctx(dir));
+    const revision = (read.data as { revision: string }).revision;
+    const save = (content: string) =>
+      fileWriteTool.execute({ mode: 'conditional', path: 'note', revision, content }, ctx(dir));
+    const exact = '\ufeff' + 'a'.repeat(1024 * 1024 - 5) + '\r\n';
+    expect(await save(exact + 'b')).toMatchObject({
+      status: 'error',
+      data: { code: 'unsupported' },
+    });
+    expect(await readFile(target, 'utf8')).toBe('original');
+    expect((await save(exact)).status).toBe('success');
+    expect(await readFile(target)).toEqual(Buffer.from(exact));
+    const after = await stat(target);
+    expect([after.uid, after.gid, after.mode]).toEqual([before.uid, before.gid, before.mode]);
   });
 
   it('rejects malformed nonempty configuration when loading file tools', async () => {
