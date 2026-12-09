@@ -843,4 +843,39 @@ export const fileListTool: Tool = {
   },
 };
 
-export const fileTools: Tool[] = [fileReadTool, fileWriteTool, fileEditTool, fileListTool];
+interface MutationRequest {
+  path: string;
+  rootId?: string;
+}
+const mutationPathParam: JSONSchema = {
+  ...pathParam,
+  properties: { path: { type: 'string' }, rootId: { type: 'string' } },
+};
+
+export const fileMkdirTool: Tool = {
+  name: 'file_mkdir',
+  description:
+    'Create one directory in an enrolled guarded workspace. Its parent must already exist.',
+  parameters: mutationPathParam,
+  async execute(args, context): Promise<ToolResult> {
+    const { path, rootId } = args as MutationRequest;
+    try {
+      return await guardedOperation(context.workspaceRoot, rootId, async (root) => {
+        const { target } = await guardedPath(root, path, 'new');
+        await mkdir(target, { mode: 0o700 });
+        recordChange(root, path);
+        return { status: 'success', data: { path }, content: 'Created directory.' };
+      });
+    } catch (err) {
+      return guardedResultError('mkdir', err);
+    }
+  },
+};
+
+export const fileTools: Tool[] = [
+  fileReadTool,
+  fileWriteTool,
+  fileEditTool,
+  fileListTool,
+  fileMkdirTool,
+];

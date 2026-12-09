@@ -88,8 +88,9 @@ review_rounds: 3
 ### Phase 2: Native file and folder mutations
 
 - [~] 5. Add an opt-in create-only mode to `file_write` that never replaces an existing entry; use LF/no BOM for new editor files.
+      commits: [1bf7413]
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts
-- [ ] 6. Add the native `file_mkdir` tool for single-directory creation.
+- [~] 6. Add the native `file_mkdir` tool for single-directory creation.
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts
 - [ ] 7. Add the native `file_rename` tool for in-place rename or cross-directory move without replacing a destination.
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts

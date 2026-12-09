@@ -792,6 +792,21 @@ describe.runIf(process.platform === 'linux')('guarded workspace boundary', () =>
     expect((await stat(join(dir, 'note'))).nlink).toBe(1);
   });
 
+  it('makes only one directory and does not create missing parents', async () => {
+    await mkdir(join(dir, '.legion-files-stage'), { mode: 0o700 });
+    const { fileTools } = await import('./file-tools.js');
+    const make = (path: string) =>
+      fileTools.find((tool) => tool.name === 'file_mkdir')?.execute({ path }, ctx(dir));
+    expect(await make('missing/child')).toMatchObject({
+      status: 'error',
+      data: { code: 'missing' },
+    });
+    expect(await stat(join(dir, 'missing')).catch(() => null)).toBeNull();
+    expect(await make('new')).toMatchObject({ status: 'success' });
+    expect((await stat(join(dir, 'new'))).isDirectory()).toBe(true);
+    expect(await make('new')).toMatchObject({ status: 'error', data: { code: 'collision' } });
+  });
+
   it('rejects malformed nonempty configuration when loading file tools', async () => {
     vi.stubEnv(enrollmentEnv, '["relative"]');
     await expect(import('./file-tools.js')).rejects.toThrow(enrollmentEnv);
