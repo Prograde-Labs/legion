@@ -70,20 +70,20 @@ rigor:
 Each phase is one implementation review unit: tasks are test-first and remain `[~]` until the phase passes independent spec+code review. The checklist would normally isolate triggered tasks; the requested phase boundary overrides that default without lowering test, design, or reviewer rigor. New filenames are proposed.
 
 ### Phase 1: Guarded native browsing and saves
-review_rounds: 2
+review_rounds: 3
 
-- [~] 1. Define and test opt-in enrollment, the shared FIFO, and the guarded workspace path boundary; preserve legacy defaults. Keep listing visibility distinct from permission to dereference an entry.
+- [x] 1. Define and test opt-in enrollment, the shared FIFO, and the guarded workspace path boundary; preserve legacy defaults. Keep listing visibility distinct from permission to dereference an entry.
       commits: [7345b99]
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/workspace-path.ts, packages/core/src/tools/file-tools.test.ts
-- [~] 2. Add opt-in guarded directory listing to `file_list`, preserving native listing contents and defaults.
+- [x] 2. Add opt-in guarded directory listing to `file_list`, preserving native listing contents and defaults.
       commits: [f7f4053]
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts
-- [~] 3. Add bounded, lossless exact-text reads with a revision token as an opt-in `file_read` mode.
+- [x] 3. Add bounded, lossless exact-text reads with a revision token as an opt-in `file_read` mode.
       commits: [32867f1]
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts
       text contract: Design 3; test empty, trailing newline, long/multibyte, BOM, malformed/mixed, and cap edge.
-- [~] 4. Add an opt-in conditional save to `file_write`; test stale revisions, metadata preservation, full staged writes including short-write recovery/refusal, sanitized unexpected failures and pre/post-commit outcomes.
-      commits: [dca0c11]
+- [x] 4. Add an opt-in conditional save to `file_write`; test stale revisions, metadata preservation, full staged writes including short-write recovery/refusal, sanitized unexpected failures and pre/post-commit outcomes.
+      commits: [dca0c11, e4a0de0, 16d929f, eb81daa]
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts
 ### Phase 2: Native file and folder mutations
 
@@ -186,3 +186,5 @@ review_rounds: 2
 - Phase 1 review round 1: **findings**, code `conv-1796791302695-5cacb`, spec `conv-1796791329234-eaf20`. Address equivalent-spelling legacy refusal and concrete coverage gaps (root replacement, signature, staged fault/cleanup, metadata/UTF-8). Concurrent external modification and ACL-based access are outside the approved isolated writer deployment; preserve those operational prerequisites and test only the supported queue boundary. Documentation ships in Phase 5.
 
 - Phase 1 review round 2: code **pass-with-nits** (static canonical-alias coverage); spec **findings** (staging cleanup fault and additional compatibility/boundary evidence). Added injected cleanup failure and caller-facing redaction assertions. Phase remains pending.
+
+- Phase 1 verdict applied: spec pass (`conv-1796791329234-eaf20`), code pass-with-nits (`conv-1796791302695-5cacb`); the static canonical alias test nit was also covered by eb81daa. 51 targeted tests pass. Next: Phase 2 create-only, mkdir, move, guarded delete and connector checks.
