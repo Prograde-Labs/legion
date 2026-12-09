@@ -236,7 +236,11 @@ export function useWorkspaceFiles() {
       let watchedChecked = false;
       for (const path of refreshable) {
         if (request !== accessRequest || access.value !== 'ready') return;
-        if (!expanded.value.has(path)) continue;
+        if (
+          !expanded.value.has(path) ||
+          [...folderErrors.value.keys()].some((folder) => under(path, folder) && path !== folder)
+        )
+          continue;
         if (
           !entriesAt(parentPath(path)).some(
             (entry) => entry.path === path && entry.type === 'directory',
@@ -251,7 +255,15 @@ export function useWorkspaceFiles() {
         if (path === directory.value) currentOk = ok;
       }
       if (request !== accessRequest || access.value !== 'ready') return;
-      if (watchedParent && watchedParent !== '.' && !watchedChecked) await list(watchedParent);
+      if (directory.value !== '.' && !expanded.value.has(directory.value))
+        currentOk = await list(directory.value);
+      if (
+        watchedParent &&
+        watchedParent !== '.' &&
+        !watchedChecked &&
+        (watchedParent !== directory.value || expanded.value.has(watchedParent))
+      )
+        await list(watchedParent);
       if (request === accessRequest && recovering.value && (currentOk || directory.value === '.'))
         recovering.value = false;
     } catch {
@@ -296,7 +308,7 @@ export function useWorkspaceFiles() {
     if (under(directory.value, path)) directory.value = parentPath(path);
   }
   function selectFolder(path: string) {
-    if (!busy.value && (path === '.' || expanded.value.has(path))) directory.value = path;
+    if (!busy.value) directory.value = path;
   }
   async function toggleFolder(path: string) {
     if (!rootId.value || busy.value || !can('file_list')) return;
@@ -318,7 +330,7 @@ export function useWorkspaceFiles() {
   async function retryFolder(path: string) {
     if (!busy.value && expanded.value.has(path)) {
       error.value = '';
-      await list(path);
+      await verify();
     }
   }
   async function refetch(paths: string[]) {
@@ -425,14 +437,13 @@ export function useWorkspaceFiles() {
     );
   }
 
-  const childPath = (name: string) =>
-    directory.value === '.' ? name : `${directory.value}/${name}`;
-  function create(name: string, folder: boolean) {
+  function create(name: string, folder: boolean, target: string) {
+    if (target !== directory.value) return;
     if (!name || name.includes('/') || name === '.' || name === '..') {
       error.value = 'Enter a single file or folder name.';
       return;
     }
-    const path = childPath(name);
+    const path = target === '.' ? name : `${target}/${name}`;
     return mutate(
       folder ? 'file_mkdir' : 'file_write',
       { path, rootId: rootId.value, ...(!folder ? { mode: 'create', content: '' } : {}) },
@@ -450,7 +461,13 @@ export function useWorkspaceFiles() {
         if (typeof result?.moved !== 'boolean') throw new Error('Missing move status');
         if (!result.moved) return;
         const parents = [parentPath(path), parentPath(destination)];
-        const loaded = parents.filter((key) => listings.value.has(key));
+        const loaded = parents.filter(
+          (key) =>
+            listings.value.has(key) || expanded.value.has(key) || pendingListings.value.has(key),
+        );
+        const relocated = [...expanded.value].filter((key) => under(key, path));
+        const relocate = (key: string) => destination + key.slice(path.length);
+        const selected = directory.value;
         for (const key of parents) invalidate(key, false);
         invalidate(path, true);
         invalidate(destination, true);
@@ -459,8 +476,25 @@ export function useWorkspaceFiles() {
           markStale();
         }
         collapse(path);
+        const destinations = relocated.map(relocate);
+        if (
+          destinations.length &&
+          (parentPath(destination) === '.' || expanded.value.has(parentPath(destination)))
+        ) {
+          for (const key of destinations) expanded.value.add(key);
+        }
+        if (under(selected, path)) directory.value = relocate(selected);
         notice.value = 'Entry moved.';
-        await refetch([...loaded, directory.value]);
+        const paths = [
+          ...loaded,
+          ...destinations.filter((key) => expanded.value.has(key)),
+          directory.value,
+        ];
+        await refetch(
+          paths.sort(
+            (a, b) => (a === '.' ? 0 : a.split('/').length) - (b === '.' ? 0 : b.split('/').length),
+          ),
+        );
       },
     );
   }

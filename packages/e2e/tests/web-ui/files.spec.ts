@@ -160,6 +160,11 @@ test.describe('guarded workspace Files', () => {
     await docs.click();
     await expect(explorer.getByRole('button', { name: 'guide.txt', exact: true })).toHaveCount(0);
     await expect(page.getByRole('textbox', { name: 'File contents' })).toHaveValue('Nested guide');
+    await page.setViewportSize({ width: 1100, height: 265 });
+    const scrollArea = page.locator('.files-page');
+    expect(await scrollArea.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+    await page.getByRole('textbox', { name: 'File contents' }).scrollIntoViewIfNeeded();
+    await expect(page.getByRole('textbox', { name: 'File contents' })).toBeInViewport();
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await panes.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     expect(

@@ -104,7 +104,11 @@ watch(
 const textArea = ref<HTMLTextAreaElement>();
 const find = ref('');
 const findResult = ref('');
-const action = ref<{ kind: 'file' | 'folder' | 'move' | 'delete'; entry?: FileEntry }>();
+const action = ref<{
+  kind: 'file' | 'folder' | 'move' | 'delete';
+  entry?: FileEntry;
+  target: string;
+}>();
 const input = ref('');
 const dialog = ref<HTMLDialogElement>();
 watch(
@@ -165,12 +169,15 @@ function findNext() {
 }
 function prompt(kind: 'file' | 'folder' | 'move' | 'delete', entry?: FileEntry) {
   input.value = kind === 'move' ? (entry?.path ?? '') : '';
-  action.value = { kind, ...(entry ? { entry: { ...entry } } : {}) };
+  action.value = { kind, target: directory.value, ...(entry ? { entry: { ...entry } } : {}) };
 }
 function dismissDialog() {
   dialog.value?.close();
   action.value = undefined;
 }
+watch(directory, () => {
+  if (action.value?.kind === 'folder' || action.value?.kind === 'file') dismissDialog();
+});
 function confirm() {
   const request = action.value;
   if (!request || busy.value || access.value !== 'ready') return;
@@ -184,7 +191,7 @@ function confirm() {
   else if (request.kind === 'move' && request.entry?.path)
     void files.move(request.entry.path, input.value);
   else if (request.kind === 'file' || request.kind === 'folder')
-    void files.create(input.value, request.kind === 'folder');
+    void files.create(input.value, request.kind === 'folder', request.target);
 }
 </script>
 
@@ -591,7 +598,7 @@ function confirm() {
         <p v-if="action.kind === 'file' || action.kind === 'folder'" class="create-location">
           Create in
           <code
-            ><bdi>{{ directory === '.' ? 'Workspace' : directory }}</bdi></code
+            ><bdi>{{ action.target === '.' ? 'Workspace' : action.target }}</bdi></code
           >
         </p>
         <label v-if="action.kind !== 'delete'"
@@ -706,7 +713,7 @@ function confirm() {
 }
 .files-frame {
   flex: 1;
-  min-height: 0;
+  min-height: 19rem;
   display: grid;
   grid-template-columns: clamp(16rem, 22vw, 23rem) minmax(0, 1fr);
   overflow: hidden;

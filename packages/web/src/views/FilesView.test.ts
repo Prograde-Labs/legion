@@ -3,6 +3,7 @@ import { ref } from 'vue';
 import { flushPromises, mount } from '@vue/test-utils';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import FilesView from './FilesView.vue';
+import { useWorkspaceFiles } from '../composables/useWorkspaceFiles.js';
 
 const mocks = vi.hoisted(() => ({ execute: vi.fn() }));
 vi.mock('../composables/useLegionApi.js', () => ({
@@ -293,4 +294,87 @@ it('does not apply late branch data over a newer refresh', async () => {
   expect(wrapper.find('[data-test="entry-stale.txt"]').exists()).toBe(false);
   expect(wrapper.find('[data-test="entry-inside.txt"]').exists()).toBe(true);
   wrapper.unmount();
+});
+
+const fileGrants = {
+  file_list: 'auto',
+  file_read: 'auto',
+  file_write: 'auto',
+  file_rename: 'auto',
+};
+const folderEntry = (path: string) => ({ name: path.split('/').at(-1), type: 'directory', path });
+const textEntry = (path: string) => ({ name: path.split('/').at(-1), type: 'file', path });
+const result = (...entries: unknown[]) => ({ rootId: 'root', entries });
+
+it('refetches a move destination with only a pending listing', async () => {
+  let inB = false;
+  let completeFirst!: (value: unknown) => void;
+  let bLoads = 0;
+  mocks.execute.mockReset().mockImplementation((name, args) => {
+    if (name === 'list_tools') return Promise.resolve({ callerPolicy: fileGrants });
+    if (name === 'file_rename') {
+      inB = true;
+      return Promise.resolve({ moved: true });
+    }
+    if (args.path === '.')
+      return Promise.resolve(
+        result(folderEntry('A'), folderEntry('B'), ...(!inB ? [textEntry('note')] : [])),
+      );
+    if (args.path === 'B')
+      return ++bLoads === 1
+        ? new Promise((resolve) => {
+            completeFirst = resolve;
+          })
+        : Promise.resolve(result(textEntry('B/note')));
+    return Promise.resolve(result());
+  });
+  const files = useWorkspaceFiles();
+  await files.verify();
+  const first = files.toggleFolder('B');
+  await files.toggleFolder('A');
+  await files.move('note', 'B/note');
+  expect(files.entriesAt('B')).toEqual([textEntry('B/note')]);
+  completeFirst(result());
+  await first;
+  expect(files.entriesAt('B')).toEqual([textEntry('B/note')]);
+});
+
+it('keeps branch selection on temporary failure and relocates it on rename', async () => {
+  let base = 'Docs';
+  let fail = false;
+  mocks.execute.mockReset().mockImplementation(async (name, args) => {
+    if (name === 'list_tools') return { callerPolicy: fileGrants };
+    if (name === 'file_rename') {
+      base = 'Archive';
+      return { moved: true };
+    }
+    if (name === 'file_write') return {};
+    if (args.path === '.') return result(folderEntry(base));
+    if (args.path === base) {
+      if (fail) throw new Error('Temporary failure');
+      return result(folderEntry(base + '/Guides'));
+    }
+    return result();
+  });
+  const files = useWorkspaceFiles();
+  await files.verify();
+  await files.toggleFolder('Docs');
+  await files.toggleFolder('Docs/Guides');
+  fail = true;
+  await files.verify();
+  expect(files.directory.value).toBe('Docs/Guides');
+  expect(files.expanded.value.has('Docs/Guides')).toBe(true);
+  fail = false;
+  await files.retryFolder('Docs');
+  expect(files.entriesAt('Docs')).toEqual([folderEntry('Docs/Guides')]);
+  await files.move('Docs', 'Archive');
+  expect(files.directory.value).toBe('Archive/Guides');
+  expect(files.expanded.value.has('Archive/Guides')).toBe(true);
+  await files.create('wrong.txt', false, 'Docs/Guides');
+  expect(mocks.execute.mock.calls.some(([name]) => name === 'file_write')).toBe(false);
+  await files.create('right.txt', false, 'Archive/Guides');
+  expect(mocks.execute).toHaveBeenCalledWith(
+    'file_write',
+    expect.objectContaining({ path: 'Archive/Guides/right.txt' }),
+  );
 });
