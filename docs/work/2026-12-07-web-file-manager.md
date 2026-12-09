@@ -100,34 +100,35 @@ review_rounds: 3
       commits: [a3952a9, 98017b5]
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts
 - [~] 9. Test the tools through the authenticated connector, including default denial, independent grants, and caller root isolation.
+      commits: [5925ef6]
       files: packages/runtime/src/server/WebConnector.test.ts
 ### Phase 3: Files browser and text editor
 
-- [ ] 10. Build an unlinked Files view with lazy `file_list` browsing and explicit unavailable/empty/error states.
+- [~] 10. Build an unlinked Files view with lazy `file_list` browsing and explicit unavailable/empty/error states.
       files: packages/web/src/views/FilesView.vue, packages/web/src/views/FilesView.test.ts, packages/web/src/composables/useWorkspaceFiles.ts
-- [ ] 11. Add the single-file editor with exact open, explicit guarded save, retained draft on failure, and discard protection.
+- [~] 11. Add the single-file editor with exact open, explicit guarded save, retained draft on failure, and discard protection.
       files: packages/web/src/views/FilesView.vue, packages/web/src/views/FilesView.test.ts, packages/web/src/composables/useWorkspaceFiles.ts
-- [ ] 12. Add basic in-file Find.
+- [~] 12. Add basic in-file Find.
       files: packages/web/src/views/FilesView.vue, packages/web/src/views/FilesView.test.ts
 ### Phase 4: File management controls
 
-- [ ] 13. Add new text-file controls backed by create-only writes.
+- [~] 13. Add new text-file controls backed by create-only writes.
       files: packages/web/src/views/FilesView.vue, packages/web/src/views/FilesView.test.ts, packages/web/src/composables/useWorkspaceFiles.ts
-- [ ] 14. Add new folder controls backed by `file_mkdir`; prove browser-only unknown-outcome reset without an editor revision or replay.
+- [~] 14. Add new folder controls backed by `file_mkdir`; prove browser-only unknown-outcome reset without an editor revision or replay.
       files: packages/web/src/views/FilesView.vue, packages/web/src/views/FilesView.test.ts, packages/web/src/composables/useWorkspaceFiles.ts
-- [ ] 15. Add rename controls backed by `file_rename`; keep the open buffer consistent when renaming its file or parent.
+- [~] 15. Add rename controls backed by `file_rename`; keep the open buffer consistent when renaming its file or parent.
       files: packages/web/src/views/FilesView.vue, packages/web/src/views/FilesView.test.ts, packages/web/src/composables/useWorkspaceFiles.ts
-- [ ] 16. Add confirmed delete controls backed by `file_delete`; protect dirty buffers affected by deletion.
+- [~] 16. Add confirmed delete controls backed by `file_delete`; protect dirty buffers affected by deletion.
       files: packages/web/src/views/FilesView.vue, packages/web/src/views/FilesView.test.ts, packages/web/src/composables/useWorkspaceFiles.ts
 ### Phase 5: Access, verification, and documentation
 
-- [ ] 17. Expose the Files page only to callers with browse/open grants; cover denied direct navigation and distinguish transient grant verification failure from definitive revocation, including a held save result.
+- [~] 17. Expose the Files page only to callers with browse/open grants; cover denied direct navigation and distinguish transient grant verification failure from definitive revocation, including a held save result.
       files: packages/web/src/router/index.ts, packages/web/src/shell/AppShell.vue, packages/web/src/router/files-access.test.ts
-- [ ] 18. Grant the checked-in repository operator all existing and new native file tools; leave bootstrap defaults unchanged.
+- [~] 18. Grant the checked-in repository operator all existing and new native file tools; leave bootstrap defaults unchanged.
       files: .legion/collective/participants/operator.json
-- [ ] 19. Cover editor, read-only, and denied roles in Playwright (including browse/edit/save and delete confirmation).
+- [~] 19. Cover editor, read-only, and denied roles in Playwright (including browse/edit/save and delete confirmation).
       files: packages/e2e/tests/web-ui/files.spec.ts
-- [ ] 20. Document the single-writer setup and operator verification checklist, tool grants, mutation semantics, file visibility, and text limits.
+- [~] 20. Document the single-writer setup and operator verification checklist, tool grants, mutation semantics, file visibility, and text limits.
       files: README.md
 
 ## Log
@@ -194,3 +195,6 @@ review_rounds: 3
 - Phase 1 verdict applied: spec pass (`conv-1796791329234-eaf20`), code pass-with-nits (`conv-1796791302695-5cacb`); the static canonical alias test nit was also covered by eb81daa. 51 targeted tests pass. Next: Phase 2 create-only, mkdir, move, guarded delete and connector checks.
 
 - Phase 2 native implementation: create, mkdir, move, observed delete, and real buffered execute policy test for independent grants, both denied move endpoints, and authenticated workspace resolution. Core build, 55 native tests and targeted authenticated connector test pass; Phase 2 review pending.
+
+- Initial end-to-end demo implemented in `ddab6c9`, `9f634dc`, and `4578f63`; worktree remains on `feature/web-file-manager`. Core/runtime full default Vitest 1682 passed / 22 skipped, web unit 478 passed, targeted Chromium e2e 3 passed, web production build and root typecheck passed. This is a preview, not a ship verdict. Phase 2 code review `conv-1796791617647-45573` requested caller-bound delete and staged-create regression coverage; added wrong-caller and FIFO create assertions, but still need phase verdict application and full phase 3–5 independent review. Review and tighten remaining edge coverage before marking done.
+- Local demo: process `proc-2e6ec9ea-2441-41e7-a34c-652374610e13`, `http://127.0.0.1:4318/#/files`, Operator password stored in mode-0600 `/tmp/legion-files-demo.DjF4vK/login-password`; runtime state and guarded disposable sample data are separated. No existing workspace enrolled. Smoke authentication and guarded list succeeded.
