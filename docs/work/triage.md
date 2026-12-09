@@ -9,3 +9,14 @@
   - failure: The existing conflict test would still pass if the footer omitted the reload-required status from a dirty stale draft.
   - recommendation: Assert that the footer reports both states after the conflict.
   - spec_review: pending
+
+- [ ] T-workspace-chrome-controls — Add interaction assertions to the Workspace chrome test
+  - source: docs/work/2026-12-07-web-file-manager.md
+  - task: 24
+  - commit: 951f6e7
+  - reviewer: workspace-chrome-code
+  - round: 1
+  - scope: adjacent
+  - failure: The chrome-specific Chromium assertions check the presence of Refresh and absence of folder tint, not the Refresh action or open-file tint.
+  - recommendation: Assert that the relocated Refresh fetches a listing and that the open-file row stays selected.
+  - spec_review: pending

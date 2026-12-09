@@ -146,7 +146,7 @@ review_rounds: 3
 
 ### Phase 8: Workspace chrome cleanup
 
-- [~] 24. Remove the redundant page header and persistent folder fill; keep Refresh in the Explorer and retain the active-file highlight and create-target breadcrumbs. Rename the permission-gated navigation label to Workspace and place it between Processes and Config; keep the existing route.
+- [x] 24. Remove the redundant page header and persistent folder fill; keep Refresh in the Explorer and retain the active-file highlight and create-target breadcrumbs. Rename the permission-gated navigation label to Workspace and place it between Processes and Config; keep the existing route.
       files: packages/web/src/views/FilesView.vue, packages/web/src/shell/AppShell.vue, packages/e2e/tests/web-ui/files.spec.ts
 
 ## Log
@@ -223,3 +223,4 @@ review_rounds: 3
 - Phase 7 review round 1: findings (`conv-1796792956911-a9316`, `conv-1796792995351-f531e`): ensure create target cannot change during refresh, replace invalidated pending destination listings, keep branch selection through transient list failure and committed renames, and keep controls scrollable in short windows.
 - Phase 7 fix `a81524b` landed with tests for pending destination lists, retry/rename selection, and short desktop scrolling; independent re-review pending.
 - Phase 8 implemented: removed redundant full-width heading and folder fill; Refresh stays in the Explorer and the Workspace link now sits between Processes and Config. Build, 484 web tests, four Chromium cases passed.
+- Phase 8 verdict applied: code and spec pass-with-nits (`conv-1796793562273-f57a4`, `conv-1796793568131-d0601`). Minor test note triaged; kept Explorer's row compact by using its trailing slot for Refresh instead of the redundant “Workspace tree” caption. Preview restarted as `proc-1d804107-a973-43a5-9078-1534a1aa2ee7`.
