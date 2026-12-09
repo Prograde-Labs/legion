@@ -1,15 +1,20 @@
 import { it, expect, vi } from 'vitest';
+import { ref } from 'vue';
 import { flushPromises, mount } from '@vue/test-utils';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import FilesView from './FilesView.vue';
 
-const mocks = vi.hoisted(() => ({ execute: vi.fn(), token: vi.fn(() => 'test-session') }));
+const mocks = vi.hoisted(() => ({ execute: vi.fn() }));
 vi.mock('../composables/useLegionApi.js', () => ({
   useLegionApi: () => ({ execute: mocks.execute }),
 }));
-vi.mock('../composables/useAuth.js', () => ({ useAuth: () => ({ getToken: mocks.token }) }));
+const authToken = ref('test-session');
+vi.mock('../composables/useAuth.js', () => ({
+  useAuth: () => ({ getToken: () => authToken.value }),
+}));
 
 async function view(grants: Record<string, string> = { file_list: 'auto', file_read: 'auto' }) {
+  authToken.value = 'test-session';
   mocks.execute.mockReset();
   mocks.execute.mockImplementation(async (name, args) => {
     if (name === 'list_tools') return { callerPolicy: grants };
@@ -22,6 +27,7 @@ async function view(grants: Record<string, string> = { file_list: 'auto', file_r
                 { name: 'folder', type: 'directory', path: 'folder' },
                 { name: '.note', type: 'file', path: '.note', deleteToken: 'observed' },
                 { name: 'link', type: 'other' },
+                { name: 'ΟΣ.txt', type: 'file', path: 'ΟΣ.txt' },
               ]
             : [],
       };
@@ -168,6 +174,12 @@ it('filters only the current listing and clears the filter when navigating folde
   const wrapper = await view();
   const filter = wrapper.get('[aria-label="Filter folder"]');
   const callCount = mocks.execute.mock.calls.length;
+  const names = () => wrapper.findAll('.entry-name bdi').map((node) => node.text());
+  expect(names()).toEqual(['folder', '.note', 'link', 'ΟΣ.txt']);
+  await filter.setValue('.');
+  expect(names()).toEqual(['.note', 'ΟΣ.txt']);
+  await filter.setValue('Σ');
+  expect(names()).toEqual(['ΟΣ.txt']);
   await filter.setValue('FoL');
   expect(wrapper.find('[data-test="entry-.note"]').exists()).toBe(false);
   expect(wrapper.find('[data-test="entry-link"]').exists()).toBe(false);
@@ -182,6 +194,11 @@ it('filters only the current listing and clears the filter when navigating folde
   await flushPromises();
   expect(wrapper.find('[data-test="entry-.note"]').exists()).toBe(true);
   expect(wrapper.find('[data-test="entry-link"]').exists()).toBe(true);
+  await filter.setValue('folder');
+  authToken.value = 'another-session';
+  await flushPromises();
+  expect((wrapper.get('[aria-label="Filter folder"]').element as HTMLInputElement).value).toBe('');
+  expect(names()).toEqual(['folder', '.note', 'link', 'ΟΣ.txt']);
   wrapper.unmount();
 });
 

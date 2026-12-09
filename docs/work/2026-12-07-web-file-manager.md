@@ -134,7 +134,8 @@ review_rounds: 3
 ### Phase 6: Files visual refinement
 
 - [~] 21. Refine the workspace into a responsive explorer and editor: theme-aware surfaces and typography, selected-file and editor status, folder breadcrumbs, and a local current-folder filter. Keep all entries visible by default in server order; filter only displayed names with a case-insensitive literal substring and clear on folder/session changes. No changes to server calls, write semantics, or grants. Verify keyboard-accessible controls and desktop/narrow layouts in Chromium.
-      files: packages/web/src/views/FilesView.vue, packages/web/src/views/FilesView.test.ts
+      files: packages/web/src/views/FilesView.vue, packages/web/src/views/FilesView.test.ts, packages/e2e/tests/web-ui/files.spec.ts
+      commits: [7385c44]
 
 ## Log
 - 2026-12-07: Created `feature/web-file-manager` in the sibling worktree `../legion-web-file-manager` from committed `main` at `2f26ce8`. The existing active work files are unrelated and left untouched. No implementation, staging, or commit.
@@ -204,3 +205,4 @@ review_rounds: 3
 - Initial end-to-end demo implemented in `ddab6c9`, `9f634dc`, and `4578f63`; worktree remains on `feature/web-file-manager`. Core/runtime full default Vitest 1682 passed / 22 skipped, web unit 478 passed, targeted Chromium e2e 3 passed, web production build and root typecheck passed. This is a preview, not a ship verdict. Phase 2 code review `conv-1796791617647-45573` requested caller-bound delete and staged-create regression coverage; added wrong-caller and FIFO create assertions, but still need phase verdict application and full phase 3–5 independent review. Review and tighten remaining edge coverage before marking done.
 - Local demo: process `proc-2e6ec9ea-2441-41e7-a34c-652374610e13`, `http://127.0.0.1:4318/#/files`, Operator password stored in mode-0600 `/tmp/legion-files-demo.DjF4vK/login-password`; runtime state and guarded disposable sample data are separated. No existing workspace enrolled. Smoke authentication and guarded list succeeded.
 - Phase 6 visual pass: redesigned the Files explorer, editor, and modal; added local filtering and breadcrumbs without changing server calls. Eight focused unit tests, build, three Chromium end-to-end cases, desktop/mobile layout and keyboard modal smoke checks passed. Preview restarted on port 4318 (`proc-a1551c1f-d134-4878-8d55-3f88bf547ac1`).
+- Phase 6 round 1: findings, code `conv-1796792385632-a07aa` (major: restore focus on dialog dismissal; minors: ellipsis, revision status, filter tests), spec `conv-1796792404908-f2185` (minor: dialog focus and Unicode literal matching; nit: filter coverage). Fixed all, including Chromium assertions for both keyboard dismissal paths and retained focus. Eight focused tests, build, three Chromium tests pass.

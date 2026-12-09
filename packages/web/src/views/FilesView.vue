@@ -44,10 +44,10 @@ const icons = {
 };
 const filter = ref('');
 const filteredEntries = computed(() => {
-  const query = filter.value.toLowerCase();
-  return query
-    ? entries.value.filter((entry) => entry.name.toLowerCase().includes(query))
-    : entries.value;
+  if (!filter.value) return entries.value;
+  const literal = filter.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const matches = new RegExp(literal, 'iu');
+  return entries.value.filter((entry) => matches.test(entry.name));
 });
 const crumbs = computed(() => {
   const parts = directory.value === '.' ? [] : directory.value.split('/');
@@ -134,10 +134,14 @@ function prompt(kind: 'file' | 'folder' | 'move' | 'delete', entry?: FileEntry) 
   input.value = kind === 'move' ? (entry?.path ?? '') : '';
   action.value = { kind, ...(entry ? { entry: { ...entry } } : {}) };
 }
+function dismissDialog() {
+  dialog.value?.close();
+  action.value = undefined;
+}
 function confirm() {
   const request = action.value;
   if (!request || busy.value || access.value !== 'ready') return;
-  action.value = undefined;
+  dismissDialog();
   if (request.kind === 'delete' && request.entry?.path && request.entry.deleteToken)
     void files.remove(
       request.entry.path,
@@ -481,7 +485,9 @@ function confirm() {
                 <span class="buffer-state" :class="{ changed: dirty || !editor.revision }"
                   ><span class="status-dot" />{{
                     dirty
-                      ? 'Unsaved changes'
+                      ? editor.revision
+                        ? 'Unsaved changes'
+                        : 'Unsaved changes · reload required'
                       : !editor.revision
                         ? 'Reload required'
                         : canSave
@@ -505,7 +511,7 @@ function confirm() {
       ref="dialog"
       class="file-dialog"
       aria-labelledby="file-dialog-title"
-      @cancel.prevent="action = undefined"
+      @cancel.prevent="dismissDialog"
     >
       <form @submit.prevent="confirm">
         <span class="dialog-icon" :class="{ danger: action.kind === 'delete' }"
@@ -532,7 +538,7 @@ function confirm() {
             type="button"
             class="file-button"
             :autofocus="action.kind === 'delete'"
-            @click="action = undefined"
+            @click="dismissDialog"
           >
             Cancel
           </button>
@@ -927,6 +933,9 @@ span.entry-name {
   width: 2.32rem;
   height: 2.32rem;
   border-radius: 0.65rem;
+}
+.editor-title {
+  min-width: 0;
 }
 .editor-title p {
   font-size: 0.64rem;

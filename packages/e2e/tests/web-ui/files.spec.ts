@@ -108,10 +108,17 @@ test.describe('guarded workspace Files', () => {
     expect(await readFile(join(workspace, 'welcome.txt'), 'utf8')).toBe(
       '\ufeffEdited\r\nSample text\r\n',
     );
-    await page.getByRole('button', { name: 'Delete welcome.txt' }).click();
+    const deleteEntry = page.getByRole('button', { name: 'Delete welcome.txt' });
     const dialog = page.getByRole('dialog');
-    await expect(dialog).toContainText('"welcome.txt"');
-    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    for (const dismiss of ['Escape', 'Enter']) {
+      await deleteEntry.focus();
+      await page.keyboard.press('Enter');
+      await expect(dialog).toContainText('"welcome.txt"');
+      await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+      await page.keyboard.press(dismiss);
+      await expect(dialog).toBeHidden();
+      await expect(deleteEntry).toBeFocused();
+    }
     await expect(page.getByRole('button', { name: 'welcome.txt', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Delete welcome.txt' }).click();
     await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
