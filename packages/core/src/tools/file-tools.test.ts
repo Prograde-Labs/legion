@@ -511,7 +511,7 @@ describe.runIf(process.platform === 'linux')('guarded workspace boundary', () =>
     expect(listed.data).toMatchObject({
       rootId: expect.any(String),
       entries: expect.arrayContaining([
-        { name: '.hidden', type: 'file', path: '.hidden' },
+        { name: '.hidden', type: 'file', path: '.hidden', deleteToken: expect.any(String) },
         { name: 'link', type: 'other' },
         { name: '.legion-files-stage', type: 'directory' },
         { name: '\ufffd', type: 'file' },
