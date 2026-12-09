@@ -20,10 +20,12 @@ export async function registerExecuteRoute(
 ): Promise<void> {
   const { collective, ctx, jwtSecret, streamRegistry, sendToStream } = deps;
 
+  // Guarded writes accept 1 MiB of UTF-8; JSON can expand a byte to six bytes.
+  // This cap is local to execute and does not change the guarded file byte limit.
   app.post<{
     Body: { tool?: string; args?: unknown; conversationId?: string };
     Querystring: { stream?: string };
-  }>('/api/execute', async (req, reply) => {
+  }>('/api/execute', { bodyLimit: 6 * 1024 * 1024 + 32 * 1024 }, async (req, reply) => {
     // ── Auth ─────────────────────────────────────────────────────────────────
     const token = extractBearerToken(req.headers.authorization);
     if (!token) return reply.status(401).send({ error: 'Unauthenticated' });

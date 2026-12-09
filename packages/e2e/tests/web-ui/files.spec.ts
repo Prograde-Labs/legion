@@ -189,6 +189,19 @@ test.describe('guarded workspace Files', () => {
     ).toBe(1);
   });
 
+  test('edits a file at the UTF-8 limit through the real HTTP transport', async ({ page }) => {
+    await signIn(page);
+    await page.getByRole('button', { name: 'welcome.txt', exact: true }).click();
+    const text = page.getByRole('textbox', { name: 'File contents' });
+    await expect(text).toHaveValue('Welcome\nSample text\n');
+    // The original BOM contributes three bytes; quotes force the JSON envelope past 1 MiB.
+    const draft = '"'.repeat(1024 * 1024 - 3);
+    await text.fill(draft);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByText('File saved.')).toBeVisible();
+    expect(await readFile(join(workspace, 'welcome.txt'), 'utf8')).toBe('\ufeff' + draft);
+  });
+
   test('browses and finds text with read-only grants', async ({ page }) => {
     await signIn(page);
     await page.getByRole('button', { name: 'welcome.txt', exact: true }).click();

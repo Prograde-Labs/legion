@@ -407,3 +407,70 @@ it('reveals a moved selection under a collapsed destination and prunes it if it 
   expect(files.directory.value).toBe('Archive');
   expect(files.expanded.value.has('Archive/Docs/Guides')).toBe(false);
 });
+
+it('holds a save through transient grant failure and never restores after definitive revocation', async () => {
+  let state: 'ready' | 'failed' | 'denied' = 'ready';
+  let finish!: (value: unknown) => void;
+  mocks.execute.mockReset().mockImplementation(async (name) => {
+    if (name === 'list_tools') {
+      if (state === 'failed') throw new Error('Temporary failure');
+      return { callerPolicy: state === 'ready' ? fileGrants : {} };
+    }
+    if (name === 'file_list') return { ...result(textEntry('note')), baselineCurrent: true };
+    if (name === 'file_read')
+      return { rootId: 'root', revision: 'r1', text: 'original', bom: false, eol: 'lf' };
+    if (name === 'file_write')
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    throw new Error('Unexpected tool');
+  });
+  const files = useWorkspaceFiles();
+  await files.verify();
+  await files.open('note');
+  files.draft.value = 'first draft';
+  const save = files.save();
+  state = 'failed';
+  await files.verify();
+  finish({ revision: 'r2' });
+  await save;
+  expect(files.access.value).toBe('failed');
+  expect(files.draft.value).toBe('first draft');
+  expect(files.editor.value?.revision).toBe('r1');
+  expect(files.busy.value).toBe(true);
+  state = 'ready';
+  await files.verify();
+  expect(files.editor.value?.revision).toBe('r2');
+  expect(files.busy.value).toBe(false);
+  files.draft.value = 'second draft';
+  const revokedSave = files.save();
+  state = 'denied';
+  await files.verify();
+  finish({ revision: 'r3' });
+  await revokedSave;
+  expect(files.editor.value).toBeUndefined();
+  expect(files.draft.value).toBe('');
+});
+
+it('resets an unknown browser-only mutation without retrying it', async () => {
+  mocks.execute.mockReset().mockImplementation(async (name) => {
+    if (name === 'list_tools') return { callerPolicy: { ...fileGrants, file_mkdir: 'auto' } };
+    if (name === 'file_list') return result();
+    if (name === 'file_mkdir') throw new Error('Lost response');
+    throw new Error('Unexpected tool');
+  });
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  try {
+    const files = useWorkspaceFiles();
+    await files.verify();
+    await files.create('maybe-created', true, '.');
+    expect(files.unknown.value).toBe(true);
+    expect(files.editor.value).toBeUndefined();
+    await files.resetUnknown();
+    expect(files.unknown.value).toBe(false);
+    expect(files.canMutate('file_mkdir')).toBe(true);
+    expect(mocks.execute.mock.calls.filter(([name]) => name === 'file_mkdir')).toHaveLength(1);
+  } finally {
+    confirm.mockRestore();
+  }
+});

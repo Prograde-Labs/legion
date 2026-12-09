@@ -26,6 +26,11 @@ export function useLegionApi() {
       void router.push('/login');
       throw new Error('Unauthorized');
     }
+    if (res.status === 413) {
+      throw Object.assign(new Error('The request was too large. No file change was made.'), {
+        code: 'request_too_large',
+      });
+    }
     if (!res.ok) throw new Error(await res.text());
     const data = (await res.json()) as { result: { status: string; data?: T; error?: string } };
     if (data.result.status !== 'success') {

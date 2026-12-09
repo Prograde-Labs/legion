@@ -227,7 +227,7 @@ Runs against a live Legion server with a mock LLM provider in an isolated temp w
 
 ### Guarded web Files workspace (Linux)
 
-**Files** uses the signed-in participant’s effective workspace, not the server’s launch directory. Direct `file_list` and `file_read` grants are required even for read-only access. Grant `file_write`, `file_mkdir`, `file_rename`, and `file_delete` independently as needed; interactive approval grants do not enable web controls. The checked-in repository operator has these grants, but bootstrap grants are unchanged. Authorization and argument scopes are enforced by the server on every call. A scoped rename must authorize both exact relative `path` and `destination`; granting a directory move relocates its subtree, but does not grant separate access to its descendants.
+**Files** uses the signed-in participant’s effective workspace, not the server’s launch directory. Direct `list_tools`, `file_list`, and `file_read` grants are required even for read-only access. Grant `file_write`, `file_mkdir`, `file_rename`, and `file_delete` independently as needed; interactive approval grants do not enable web controls. The checked-in repository operator has these grants, but bootstrap grants are unchanged. Authorization and argument scopes are enforced by the server on every call. A scoped rename must authorize both exact relative `path` and `destination`; granting a directory move relocates its subtree, but does not grant separate access to its descendants.
 
 Guarded access is **off by default**. It is supported only when a nonprivileged Legion instance is the sole writer, through the guarded queue, on a dedicated local Linux filesystem mounted at each enrolled root. Do not enroll an active shared checkout. Before enabling:
 
