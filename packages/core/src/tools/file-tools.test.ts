@@ -1,4 +1,14 @@
-import { mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileReadTool, fileWriteTool, fileEditTool, fileListTool } from './file-tools.js';
@@ -437,7 +447,19 @@ describe.runIf(process.platform === 'linux')('guarded workspace boundary', () =>
         )
       ).status,
     ).toBe('error');
+    expect(
+      (await fileWriteTool.execute({ path: 'note', content: 'changed' }, ctx(`${dir}/.`))).status,
+    ).toBe('error');
     expect(await readFile(join(dir, 'note'), 'utf8')).toBe('original');
+    const other = await mkdtemp(join(tmpdir(), 'legion-unconfigured-'));
+    try {
+      expect(
+        (await fileWriteTool.execute({ path: 'note', content: 'unconfigured' }, ctx(other))).status,
+      ).toBe('success');
+      expect(await readFile(join(other, 'note'), 'utf8')).toBe('unconfigured');
+    } finally {
+      await rm(other, { recursive: true, force: true });
+    }
   });
 
   it('resolves only at the queue head and releases ownership after a refusal', async () => {
@@ -532,6 +554,12 @@ describe.runIf(process.platform === 'linux')('guarded workspace boundary', () =>
       status: 'error',
       data: { code: 'conflict' },
     });
+    const tampered = original.split('.')[0] + '.' + Buffer.alloc(32).toString('base64url');
+    expect(await write(tampered, 'tampered')).toMatchObject({
+      status: 'error',
+      data: { code: 'conflict' },
+    });
+    expect(await readFile(join(dir, 'note'), 'utf8')).toBe('original');
     const saved = await write(original, 'new\r\n');
     expect(saved).toMatchObject({ status: 'success', data: { revision: expect.any(String) } });
     expect((await stat(join(dir, 'note'))).mode & 0o777).toBe(0o750);
@@ -544,6 +572,126 @@ describe.runIf(process.platform === 'linux')('guarded workspace boundary', () =>
       'success',
     );
     expect(await readFile(join(dir, 'note'), 'utf8')).toBe('again');
+  });
+
+  it('rejects an enrolled root replacement before using its entries', async () => {
+    await mkdir(join(dir, '.legion-files-stage'), { mode: 0o700 });
+    const { fileListTool } = await import('./file-tools.js');
+    const moved = `${dir}-old`;
+    await rename(dir, moved);
+    try {
+      await mkdir(dir);
+      await writeFile(join(dir, 'replacement'), 'must not list');
+      expect(await fileListTool.execute({ path: '.', mode: 'guarded' }, ctx(dir))).toMatchObject({
+        status: 'error',
+        data: { code: 'workspace_unavailable' },
+      });
+    } finally {
+      await rm(moved, { recursive: true, force: true });
+    }
+  });
+
+  it('loops over actual staged byte counts and refuses a partial stage when writing fails', async () => {
+    await mkdir(join(dir, '.legion-files-stage'), { mode: 0o700 });
+    await writeFile(join(dir, 'note'), 'original');
+    const fs = await import('node:fs/promises');
+    let fail = true;
+    vi.doMock('node:fs/promises', () => ({
+      ...fs,
+      open: async (...args: Parameters<typeof fs.open>) => {
+        const handle = await fs.open(...args);
+        if (args[1] === 'wx') {
+          const write = handle.write.bind(handle);
+          vi.spyOn(handle, 'write').mockImplementation((async (
+            buffer: Buffer,
+            offset: number,
+            length: number,
+            position: number,
+          ) => {
+            if (offset > 0 && fail) throw new Error('secret draft and absolute path');
+            return write(buffer, offset, Math.min(length, 2), position);
+          }) as typeof handle.write);
+        }
+        return handle;
+      },
+    }));
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const { fileReadTool, fileWriteTool } = await import('./file-tools.js');
+      const open = await fileReadTool.execute({ path: 'note', mode: 'exact' }, ctx(dir));
+      const revision = (open.data as { revision: string }).revision;
+      const save = () =>
+        fileWriteTool.execute(
+          { path: 'note', mode: 'conditional', revision, content: 'complete' },
+          ctx(dir),
+        );
+      expect(await save()).toMatchObject({ status: 'error', data: { code: 'unexpected' } });
+      expect(await readFile(join(dir, 'note'), 'utf8')).toBe('original');
+      expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('secret draft');
+      expect(await fs.readdir(join(dir, '.legion-files-stage'))).toEqual([]);
+      fail = false;
+      expect((await save()).status).toBe('success');
+      expect(await readFile(join(dir, 'note'), 'utf8')).toBe('complete');
+    } finally {
+      diagnostic.mockRestore();
+      vi.doUnmock('node:fs/promises');
+    }
+  });
+
+  it('rejects special metadata and distinguishes a committed save with a lost result', async () => {
+    await mkdir(join(dir, '.legion-files-stage'), { mode: 0o700 });
+    const path = join(dir, 'note');
+    await writeFile(path, 'original');
+    await chmod(path, 0o1700);
+    const fs = await import('node:fs/promises');
+    let published = false;
+    vi.doMock('node:fs/promises', () => ({
+      ...fs,
+      rename: async (source: string, target: string) => {
+        await fs.rename(source, target);
+        published = true;
+      },
+      open: async (...args: Parameters<typeof fs.open>) => {
+        const handle = await fs.open(...args);
+        if (args[1] === 'wx') {
+          const getStat = handle.stat.bind(handle);
+          vi.spyOn(handle, 'stat').mockImplementation(((...input: Parameters<typeof getStat>) => {
+            if (published) return Promise.reject(new Error('secret absolute path'));
+            return getStat(...input);
+          }) as typeof getStat);
+        }
+        return handle;
+      },
+    }));
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const { fileReadTool, fileWriteTool } = await import('./file-tools.js');
+      const open = () => fileReadTool.execute({ path: 'note', mode: 'exact' }, ctx(dir));
+      const revisionOf = async () => ((await open()).data as { revision: string }).revision;
+      const save = (revision: string) =>
+        fileWriteTool.execute(
+          { path: 'note', mode: 'conditional', revision, content: 'updated' },
+          ctx(dir),
+        );
+      expect(await save(await revisionOf())).toMatchObject({
+        status: 'error',
+        data: { code: 'metadata_not_preservable' },
+      });
+      expect(await readFile(path, 'utf8')).toBe('original');
+      await chmod(path, 0o700);
+      const revision = await revisionOf();
+      expect(await save(revision)).toMatchObject({
+        status: 'error',
+        data: { code: 'outcome_unknown' },
+      });
+      expect(await readFile(path, 'utf8')).toBe('updated');
+      expect(await save(revision)).toMatchObject({ status: 'error', data: { code: 'conflict' } });
+      expect((await open()).status).toBe('success');
+      expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('secret absolute path');
+    } finally {
+      diagnostic.mockRestore();
+      vi.doUnmock('node:fs/promises');
+    }
   });
 
   it('rejects malformed nonempty configuration when loading file tools', async () => {

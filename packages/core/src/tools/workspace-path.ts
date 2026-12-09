@@ -2,7 +2,7 @@ import type { BigIntStats } from 'node:fs';
 import { lstatSync, realpathSync } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 
 export const stageName = '.legion-files-stage';
 const configName = 'LEGION_GUARDED_FILE_ROOTS';
@@ -55,16 +55,26 @@ export interface GuardedRoot {
 
 const configured = configuredRoots(process.env[configName]);
 const enrolled = new Map<string, GuardedRoot>();
-export const isGuardedConfigured = (root: string): boolean => configured.includes(root);
+function canonicalPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+const configuredCanonical = configured.map(canonicalPath);
+export function isGuardedConfigured(root: string): boolean {
+  if (configured.length === 0) return false;
+  const normalized = resolve(root);
+  return (
+    configured.includes(root) ||
+    configured.some((path) => resolve(path) === normalized) ||
+    configuredCanonical.includes(canonicalPath(root))
+  );
+}
 
 if (process.platform === 'linux') {
-  const canonical = configured.map((path) => {
-    try {
-      return realpathSync(path);
-    } catch {
-      return path;
-    }
-  });
+  const canonical = configuredCanonical;
   for (const [index, path] of configured.entries()) {
     if (
       canonical[index] !== path ||
