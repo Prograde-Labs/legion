@@ -30,3 +30,19 @@
   - failure: The real transport test covers exact-limit success but does not assert that a transport-level 413 preserves the draft without latching an unknown outcome.
   - recommendation: Add a focused transport-rejection regression.
   - spec_review: pending
+
+- [ ] T-files-focus-verification-ux — Avoid hiding the workspace on every focus verification
+  - source: docs/work/2026-12-09-web-file-manager-cleanup.md
+  - task: 4
+  - scope: adjacent
+  - failure: A focus refresh sets access to `pending`, so the explorer and editor disappear briefly, and an in-flight open is cancelled silently.
+  - recommendation: Keep the ready view visible during a background grant refresh, or debounce focus verification and do not invalidate an open for a background check.
+  - spec_review: pending
+
+- [ ] T-files-filter-scope — Confirm filter clearing and descendant visibility
+  - source: docs/work/2026-12-09-web-file-manager-cleanup.md
+  - task: 10
+  - scope: adjacent
+  - failure: The filter persists when the selected folder changes, and a folder-name match shows all of its children. Phase 6 wording says clear on folder changes and filter only displayed names.
+  - recommendation: Decide whether tree filtering should clear on folder change and whether a matching folder should reveal all descendants; add the corresponding assertion.
+  - spec_review: pending

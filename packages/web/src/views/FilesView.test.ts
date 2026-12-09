@@ -1,8 +1,10 @@
-import { it, expect, vi } from 'vitest';
+import { beforeEach, it, expect, vi } from 'vitest';
 import { ref } from 'vue';
 import { flushPromises, mount } from '@vue/test-utils';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import FilesView from './FilesView.vue';
+import { displayFilePath } from '../composables/workspace-file-paths.js';
+import { useToolAccess } from '../composables/useToolAccess.js';
 import { useWorkspaceFiles } from '../composables/useWorkspaceFiles.js';
 
 const mocks = vi.hoisted(() => ({ execute: vi.fn() }));
@@ -13,6 +15,7 @@ const authToken = ref('test-session');
 vi.mock('../composables/useAuth.js', () => ({
   useAuth: () => ({ getToken: () => authToken.value }),
 }));
+beforeEach(() => useToolAccess().__resetForTests());
 
 async function view(grants: Record<string, string> = { file_list: 'auto', file_read: 'auto' }) {
   authToken.value = 'test-session';
@@ -507,4 +510,202 @@ it('purges a cached workspace when the root listing becomes scoped out', async (
   expect(files.entriesAt('.')).toEqual([]);
   expect(files.editor.value).toBeUndefined();
   expect(files.draft.value).toBe('');
+});
+
+it('relocates an open file and invalidates its revision after a move', async () => {
+  mocks.execute.mockReset().mockImplementation(async (name, args) => {
+    if (name === 'list_tools') return { callerPolicy: fileGrants };
+    if (name === 'file_list') {
+      if (args.path === '.') return result(folderEntry('folder'));
+      if (args.path === 'folder') return result(textEntry('folder/note'));
+      return result();
+    }
+    if (name === 'file_read')
+      return { rootId: 'root', revision: 'r1', text: 'original', bom: false, eol: 'lf' };
+    if (name === 'file_rename') return { moved: true };
+    throw new Error('Unexpected tool');
+  });
+  const files = useWorkspaceFiles();
+  await files.verify();
+  await files.toggleFolder('folder');
+  await files.open('folder/note');
+  files.draft.value = 'draft';
+  await files.move('folder/note', 'folder/renamed');
+  expect(files.editor.value?.path).toBe('folder/renamed');
+  expect(files.editor.value?.revision).toBeUndefined();
+  expect(files.draft.value).toBe('draft');
+  expect(files.canSave.value).toBe(false);
+});
+
+it('relocates an open file when its parent moves and keeps the draft', async () => {
+  mocks.execute.mockReset().mockImplementation(async (name, args) => {
+    if (name === 'list_tools') return { callerPolicy: fileGrants };
+    if (name === 'file_list') {
+      if (args.path === '.') return result(folderEntry('folder'));
+      if (args.path === 'folder') return result(textEntry('folder/note'));
+      return result();
+    }
+    if (name === 'file_read')
+      return { rootId: 'root', revision: 'r1', text: 'original', bom: false, eol: 'lf' };
+    if (name === 'file_rename') return { moved: true };
+    throw new Error('Unexpected tool');
+  });
+  const files = useWorkspaceFiles();
+  await files.verify();
+  await files.toggleFolder('folder');
+  await files.open('folder/note');
+  files.draft.value = 'draft';
+  await files.move('folder', 'moved');
+  expect(files.editor.value?.path).toBe('moved/note');
+  expect(files.editor.value?.revision).toBeUndefined();
+  expect(files.draft.value).toBe('draft');
+  expect(files.canSave.value).toBe(false);
+});
+
+it('marks a dirty draft stale when the watched baseline is missing', async () => {
+  mocks.execute.mockReset().mockImplementation(async (name) => {
+    if (name === 'list_tools') return { callerPolicy: fileGrants };
+    if (name === 'file_list') return result(textEntry('note'));
+    if (name === 'file_read')
+      return { rootId: 'root', revision: 'r1', text: 'original', bom: false, eol: 'lf' };
+    throw new Error('Unexpected tool');
+  });
+  const files = useWorkspaceFiles();
+  await files.verify();
+  await files.open('note');
+  files.draft.value = 'draft';
+  await files.verify();
+  expect(files.editor.value?.revision).toBeUndefined();
+  expect(files.draft.value).toBe('draft');
+  expect(files.canSave.value).toBe(false);
+});
+
+it('keeps the editor and cache on a same-path move no-op', async () => {
+  mocks.execute.mockReset().mockImplementation(async (name) => {
+    if (name === 'list_tools') return { callerPolicy: fileGrants };
+    if (name === 'file_list') return result(textEntry('note'));
+    if (name === 'file_read')
+      return { rootId: 'root', revision: 'r1', text: 'original', bom: false, eol: 'lf' };
+    if (name === 'file_rename') return { moved: false };
+    throw new Error('Unexpected tool');
+  });
+  const files = useWorkspaceFiles();
+  await files.verify();
+  await files.open('note');
+  files.draft.value = 'draft';
+  const before = mocks.execute.mock.calls.filter(([name]) => name === 'file_list').length;
+  await files.move('note', 'note');
+  expect(files.editor.value?.path).toBe('note');
+  expect(files.editor.value?.revision).toBe('r1');
+  expect(files.draft.value).toBe('draft');
+  expect(mocks.execute.mock.calls.filter(([name]) => name === 'file_list').length).toBe(before);
+});
+
+it('clears the buffer only after a successful delete', async () => {
+  mocks.execute.mockReset().mockImplementation(async (name) => {
+    if (name === 'list_tools') return { callerPolicy: { ...fileGrants, file_delete: 'auto' } };
+    if (name === 'file_list') return result(textEntry('note'));
+    if (name === 'file_read')
+      return { rootId: 'root', revision: 'r1', text: 'original', bom: false, eol: 'lf' };
+    if (name === 'file_delete') return { path: 'note' };
+    throw new Error('Unexpected tool');
+  });
+  const files = useWorkspaceFiles();
+  await files.verify();
+  await files.open('note');
+  await files.remove('note', 'token', false);
+  expect(files.editor.value).toBeUndefined();
+  expect(files.draft.value).toBe('');
+});
+
+it('retains a dirty buffer and awaits the parent refresh after a delete conflict', async () => {
+  let listCalls = 0;
+  let resolveRefresh!: (value: unknown) => void;
+  mocks.execute.mockReset().mockImplementation(async (name) => {
+    if (name === 'list_tools') return { callerPolicy: { ...fileGrants, file_delete: 'auto' } };
+    if (name === 'file_list') {
+      listCalls += 1;
+      if (listCalls === 1)
+        return result({ name: 'note', type: 'file', path: 'note', deleteToken: 'stale' });
+      return new Promise((resolve) => {
+        resolveRefresh = resolve;
+      });
+    }
+    if (name === 'file_read')
+      return { rootId: 'root', revision: 'r1', text: 'original', bom: false, eol: 'lf' };
+    if (name === 'file_delete')
+      throw Object.assign(new Error('The entry changed'), { code: 'conflict' });
+    throw new Error('Unexpected tool');
+  });
+  vi.stubGlobal('confirm', () => true);
+  try {
+    const files = useWorkspaceFiles();
+    await files.verify();
+    await files.open('note');
+    files.draft.value = 'draft';
+    const pending = files.remove('note', 'stale', false)!;
+    await flushPromises();
+    expect(resolveRefresh).toBeDefined();
+    let settled = false;
+    void pending.then(() => {
+      settled = true;
+    });
+    await flushPromises();
+    expect(settled).toBe(false);
+    resolveRefresh(result({ name: 'note', type: 'file', path: 'note', deleteToken: 'fresh' }));
+    await pending;
+    expect(files.editor.value?.path).toBe('note');
+    expect(files.draft.value).toBe('draft');
+    expect(files.error.value).toContain('changed');
+    expect(files.entriesAt('.')[0]?.deleteToken).toBe('fresh');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('navigates to the parent after deleting the current directory', async () => {
+  mocks.execute.mockReset().mockImplementation(async (name, args) => {
+    if (name === 'list_tools') return { callerPolicy: { ...fileGrants, file_delete: 'auto' } };
+    if (name === 'file_list') {
+      if (args.path === '.')
+        return {
+          rootId: 'root',
+          entries: [{ name: 'folder', type: 'directory', path: 'folder', deleteToken: 't' }],
+        };
+      return { rootId: 'root', entries: [] };
+    }
+    if (name === 'file_delete') return { path: 'folder' };
+    throw new Error('Unexpected tool');
+  });
+  const files = useWorkspaceFiles();
+  await files.verify();
+  await files.toggleFolder('folder');
+  expect(files.directory.value).toBe('folder');
+  await files.remove('folder', 't', true);
+  expect(files.directory.value).toBe('.');
+});
+
+it('finds text in an unsaved draft', async () => {
+  const wrapper = await view({ file_list: 'auto', file_read: 'auto', file_write: 'auto' });
+  await wrapper.get('[data-test="entry-.note"] button').trigger('click');
+  await flushPromises();
+  await wrapper.get('textarea').setValue('one\nchanged\n');
+  await wrapper.get('[data-test="find"]').setValue('changed');
+  await wrapper
+    .get('[data-test="find-next"]')
+    .element.closest('form')!
+    .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  expect(wrapper.get('textarea').element.selectionStart).toBe(4);
+  expect(wrapper.get('textarea').element.selectionEnd).toBe(11);
+  wrapper.unmount();
+});
+
+it('renders injective ASCII escapes for unusual delete labels', () => {
+  expect(displayFilePath('a b')).toBe('"a\\u{20}b"');
+  expect(displayFilePath('a\\u{20}b')).toBe('"a\\\\u{20}b"');
+  expect(displayFilePath('line\nbreak')).toBe('"line\\u{a}break"');
+  expect(displayFilePath('a\u202eb')).toBe('"a\\u{202e}b"');
+  expect(displayFilePath('quote"')).toBe('"quote\\""');
+  expect(displayFilePath('é')).toBe('"\\u{e9}"');
+  expect(new Set(['a b', 'a\\u{20}b', 'line\nbreak', 'a\u202eb']).size).toBe(4);
 });

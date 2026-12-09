@@ -19,19 +19,22 @@ const toolAccess = useToolAccess();
 const filesVisible = computed(
   () => toolAccess.can('file_list') === 'auto' && toolAccess.can('file_read') === 'auto',
 );
-const refreshFilesNav = () => {
+const refreshFilesNav = (force = false) => {
+  // FilesView verifies access on focus; avoid a duplicate list_tools call there.
+  if (!force && router.currentRoute.value.path === '/files') return;
   if (getToken()) void toolAccess.refresh().catch(() => {});
 };
+const refreshOnFocus = () => refreshFilesNav();
 watch(
   getToken,
   () => {
     toolAccess.reset();
-    refreshFilesNav();
+    refreshFilesNav(true);
   },
   { immediate: true },
 );
-onMounted(() => window.addEventListener('focus', refreshFilesNav));
-onUnmounted(() => window.removeEventListener('focus', refreshFilesNav));
+onMounted(() => window.addEventListener('focus', refreshOnFocus));
+onUnmounted(() => window.removeEventListener('focus', refreshOnFocus));
 const { environment, load: loadEnvironment } = useEnvironment();
 const approvals = useApprovals();
 const { pendingCount, oldest } = approvals;

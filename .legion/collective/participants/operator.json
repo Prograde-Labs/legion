@@ -6,6 +6,7 @@
     "file_list": "auto",
     "file_read": "auto",
     "file_write": "auto",
+    "file_edit": "auto",
     "file_mkdir": "auto",
     "file_rename": "auto",
     "file_delete": "auto",

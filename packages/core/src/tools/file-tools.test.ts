@@ -1,5 +1,6 @@
 import {
   chmod,
+  link,
   mkdir,
   mkdtemp,
   readFile,
@@ -918,6 +919,77 @@ describe.runIf(process.platform === 'linux')('guarded workspace boundary', () =>
       ).status,
     ).toBe('success');
     expect((await list('folder')).data).toMatchObject({ baselineCurrent: false });
+  });
+
+  it('refuses hard-linked files for guarded reads and mutations', async () => {
+    await mkdir(join(dir, '.legion-files-stage'), { mode: 0o700 });
+    const { fileReadTool, fileWriteTool, fileListTool } = await import('./file-tools.js');
+    await writeFile(join(dir, 'note'), 'original');
+    const revision = (
+      (await fileReadTool.execute({ mode: 'exact', path: 'note' }, ctx(dir))).data as {
+        revision: string;
+      }
+    ).revision;
+    await link(join(dir, 'note'), join(dir, 'hard'));
+    expect(await fileReadTool.execute({ mode: 'exact', path: 'note' }, ctx(dir))).toMatchObject({
+      status: 'error',
+      data: { code: 'unsupported' },
+    });
+    expect(
+      await fileWriteTool.execute(
+        { mode: 'conditional', path: 'note', revision, content: 'changed' },
+        ctx(dir),
+      ),
+    ).toMatchObject({ status: 'error', data: { code: 'conflict' } });
+    const entries = (
+      (await fileListTool.execute({ mode: 'guarded', path: '.' }, ctx(dir))).data as {
+        entries: { name: string; type: string; path?: string }[];
+      }
+    ).entries;
+    expect(entries.find((entry) => entry.name === 'note')).toMatchObject({ type: 'file' });
+    expect(entries.find((entry) => entry.name === 'note')?.path).toBeUndefined();
+    expect(entries.find((entry) => entry.name === 'hard')?.path).toBeUndefined();
+    expect(await readFile(join(dir, 'note'), 'utf8')).toBe('original');
+  });
+
+  it('deletes an empty directory', async () => {
+    await mkdir(join(dir, '.legion-files-stage'), { mode: 0o700 });
+    await mkdir(join(dir, 'empty'));
+    const { fileListTool, fileTools } = await import('./file-tools.js');
+    const entries = (
+      (await fileListTool.execute({ mode: 'guarded', path: '.' }, ctx(dir))).data as {
+        entries: { name: string; deleteToken?: string }[];
+      }
+    ).entries;
+    const token = entries.find((entry) => entry.name === 'empty')?.deleteToken;
+    expect(
+      await fileTools
+        .find((tool) => tool.name === 'file_delete')!
+        .execute({ path: 'empty', deleteToken: token }, ctx(dir)),
+    ).toMatchObject({ status: 'success' });
+    await expect(stat(join(dir, 'empty'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('moves a directory subtree and rejects moving a folder into itself', async () => {
+    await mkdir(join(dir, '.legion-files-stage'), { mode: 0o700 });
+    await mkdir(join(dir, 'dir', 'sub'), { recursive: true });
+    await writeFile(join(dir, 'dir', 'sub', 'note'), 'kept');
+    const { fileTools } = await import('./file-tools.js');
+    const rename = fileTools.find((tool) => tool.name === 'file_rename')!;
+    expect(await rename.execute({ path: 'dir', destination: 'dir/sub' }, ctx(dir))).toMatchObject({
+      status: 'error',
+      data: { code: 'invalid_destination' },
+    });
+    expect(
+      await rename.execute({ path: 'dir', destination: 'dir/../other' }, ctx(dir)),
+    ).toMatchObject({ status: 'error', data: { code: 'invalid_path' } });
+    expect(await readFile(join(dir, 'dir', 'sub', 'note'), 'utf8')).toBe('kept');
+    expect(await rename.execute({ path: 'dir', destination: 'moved' }, ctx(dir))).toMatchObject({
+      status: 'success',
+      data: { moved: true },
+    });
+    expect(await readFile(join(dir, 'moved', 'sub', 'note'), 'utf8')).toBe('kept');
+    await expect(stat(join(dir, 'dir'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('rejects malformed nonempty configuration when loading file tools', async () => {

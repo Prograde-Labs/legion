@@ -43,6 +43,7 @@ export function useToolAccess() {
     return access.value[tool] ?? 'hidden';
   }
   function __resetForTests(): void {
+    generation += 1;
     access.value = {};
     loaded.value = false;
   }

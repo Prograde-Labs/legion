@@ -1,5 +1,7 @@
 import { computed, ref } from 'vue';
+import { parentPath, under } from './workspace-file-paths.js';
 import { useLegionApi } from './useLegionApi.js';
+import { useToolAccess } from './useToolAccess.js';
 
 export type FileEntry = {
   name: string;
@@ -15,27 +17,9 @@ type BufferState = Omit<Exact, 'revision' | 'rootId'> & {
   saved: string;
 };
 type Moved = { moved: boolean };
-export function parentPath(path: string): string {
-  return path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '.';
-}
-function under(path: string, ancestor: string) {
-  return path === ancestor || path.startsWith(`${ancestor}/`);
-}
-export function displayFilePath(path: string) {
-  return (
-    '"' +
-    Array.from(path, (c) =>
-      c === '"' || c === '\\'
-        ? '\\' + c
-        : /^[!-~]$/.test(c)
-          ? c
-          : `\\u{${c.codePointAt(0)!.toString(16)}}`,
-    ).join('') +
-    '"'
-  );
-}
 export function useWorkspaceFiles() {
   const { execute } = useLegionApi();
+  const toolAccess = useToolAccess();
   const grants = ref<Record<string, string>>({});
   const access = ref<'pending' | 'failed' | 'denied' | 'ready'>('pending');
   const rootId = ref<string>();
@@ -215,16 +199,10 @@ export function useWorkspaceFiles() {
     invalidateOpen();
     access.value = 'pending';
     try {
-      const { callerPolicy } = await execute<{
-        callerPolicy: Record<string, string | { policy: string }>;
-      }>('list_tools', {});
+      // Refresh the shared access store so the shell navigation stays in sync.
+      await toolAccess.refresh();
       if (request !== accessRequest) return;
-      grants.value = Object.fromEntries(
-        Object.entries(callerPolicy ?? {}).map(([name, policy]) => [
-          name,
-          typeof policy === 'string' ? policy : policy.policy,
-        ]),
-      );
+      grants.value = { ...toolAccess.access.value };
       if (grants.value.file_list !== 'auto' || grants.value.file_read !== 'auto') {
         denyWorkspace();
         return;
@@ -360,7 +338,7 @@ export function useWorkspaceFiles() {
     tool: string,
     args: unknown,
     apply: (result: T) => Promise<void>,
-    onFailure?: (code?: string) => void,
+    onFailure?: (code?: string) => Promise<void> | void,
   ) {
     if (!canMutate(tool) || busy.value) return;
     invalidateOpen();
@@ -382,7 +360,7 @@ export function useWorkspaceFiles() {
       effect = async () => {
         const code = errorCode(err);
         if (!code || code === 'outcome_unknown') unknown.value = true;
-        onFailure?.(code);
+        await onFailure?.(code);
         report(err, 'The change may have completed. Check Files before retrying.');
         if (code === 'policy' || code === 'workspace_changed' || code === 'workspace_unavailable')
           void verify();
@@ -509,12 +487,19 @@ export function useWorkspaceFiles() {
   }
   function remove(path: string, deleteToken: string, folder: boolean) {
     if (editor.value && under(editor.value.path, path) && !discardAllowed()) return;
-    return mutate('file_delete', { path, deleteToken, rootId: rootId.value }, async () => {
-      if (editor.value && under(editor.value.path, path)) clearEditor();
-      if (under(directory.value, path)) directory.value = parentPath(path);
-      notice.value = 'Entry deleted.';
-      await refreshChange(path, folder);
-    });
+    return mutate(
+      'file_delete',
+      { path, deleteToken, rootId: rootId.value },
+      async () => {
+        if (editor.value && under(editor.value.path, path)) clearEditor();
+        if (under(directory.value, path)) directory.value = parentPath(path);
+        notice.value = 'Entry deleted.';
+        await refreshChange(path, folder);
+      },
+      async (code) => {
+        if (code === 'conflict') await refreshChange(path);
+      },
+    );
   }
   async function resetUnknown() {
     if (

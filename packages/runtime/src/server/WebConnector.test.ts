@@ -829,6 +829,7 @@ it.runIf(process.platform === 'linux')(
     const configDir = join(launch, '.legion');
     mkdirSync(join(workspaceRoot, '.legion-files-stage'), { recursive: true, mode: 0o700 });
     mkdirSync(otherRoot);
+    writeFileSync(join(otherRoot, 'outside'), 'other');
     mkdirSync(configDir);
     writeFileSync(join(workspaceRoot, 'allowed'), 'first');
     writeFileSync(join(workspaceRoot, 'denied'), 'second');
@@ -916,12 +917,18 @@ it.runIf(process.platform === 'linux')(
         status: 'error',
         error: 'hidden',
       });
-      expect(
-        await exe('file_list', { path: '.', mode: 'guarded', workspaceRoot: otherRoot }),
-      ).toMatchObject({
+      const listed = await exe('file_list', {
+        path: '.',
+        mode: 'guarded',
+        workspaceRoot: otherRoot,
+      });
+      expect(listed).toMatchObject({
         status: 'success',
         data: { entries: expect.arrayContaining([expect.objectContaining({ name: 'allowed' })]) },
       });
+      expect(
+        (listed.data as { entries: { name: string }[] }).entries.map((entry) => entry.name),
+      ).not.toContain('outside');
       expect(await exe('file_rename', { path: 'denied', destination: 'new' })).toMatchObject({
         status: 'error',
         error: expect.stringContaining('file_rename.path'),
