@@ -459,7 +459,7 @@ it('resets an unknown browser-only mutation without retrying it', async () => {
     if (name === 'file_mkdir') throw new Error('Lost response');
     throw new Error('Unexpected tool');
   });
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  vi.stubGlobal('confirm', () => true);
   try {
     const files = useWorkspaceFiles();
     await files.verify();
@@ -471,6 +471,6 @@ it('resets an unknown browser-only mutation without retrying it', async () => {
     expect(files.canMutate('file_mkdir')).toBe(true);
     expect(mocks.execute.mock.calls.filter(([name]) => name === 'file_mkdir')).toHaveLength(1);
   } finally {
-    confirm.mockRestore();
+    vi.unstubAllGlobals();
   }
 });
