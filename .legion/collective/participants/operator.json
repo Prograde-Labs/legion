@@ -3,6 +3,12 @@
   "name": "Operator",
   "type": "user",
   "tools": {
+    "file_list": "auto",
+    "file_read": "auto",
+    "file_write": "auto",
+    "file_mkdir": "auto",
+    "file_rename": "auto",
+    "file_delete": "auto",
     "communicate": "auto",
     "create_agent": "auto",
     "modify_agent": "auto",

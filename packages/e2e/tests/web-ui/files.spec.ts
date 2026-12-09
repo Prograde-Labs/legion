@@ -1,0 +1,147 @@
+import { test, expect, type Page } from '@playwright/test';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+let fixture: string;
+let workspace: string;
+let server: ChildProcess | undefined;
+const baseURL = 'http://127.0.0.1:4319';
+const password = 'files-fixture-password';
+const entry = fileURLToPath(new URL('../../../runtime/bin/legion.js', import.meta.url));
+
+async function start() {
+  server = spawn(process.execPath, [entry], {
+    env: {
+      ...process.env,
+      HOME: fixture,
+      PORT: '4319',
+      LEGION_WORKSPACE: fixture,
+      LEGION_BOOTSTRAP_PASSWORD: password,
+      LEGION_GUARDED_FILE_ROOTS: JSON.stringify([workspace]),
+    },
+    stdio: 'ignore',
+  });
+  await expect
+    .poll(
+      async () => {
+        if (server?.exitCode != null) return false;
+        try {
+          return (await fetch(`${baseURL}/api/health`)).ok;
+        } catch {
+          return false;
+        }
+      },
+      { timeout: 12000 },
+    )
+    .toBe(true);
+}
+async function stop() {
+  if (server && server.exitCode === null && server.signalCode === null) {
+    const exited = once(server, 'exit');
+    server.kill();
+    await exited;
+  }
+  server = undefined;
+}
+async function signIn(page: Page) {
+  const response = await page.request.post(`${baseURL}/api/auth/login`, {
+    data: { name: 'Operator', password },
+  });
+  expect(response.ok()).toBe(true);
+  const { token, participantId } = await response.json();
+  await page.addInitScript(
+    ({ token, participantId }) => {
+      localStorage.setItem('legion-token', token);
+      localStorage.setItem('legion-participant-id', participantId);
+    },
+    { token, participantId },
+  );
+  await page.goto(`${baseURL}/#/files`);
+}
+
+test.describe('guarded workspace Files', () => {
+  test.skip(process.platform !== 'linux', 'Files enrollment requires Linux');
+  test.beforeEach(async ({}, info) => {
+    fixture = await mkdtemp(join(tmpdir(), 'legion-files-e2e-'));
+    workspace = join(fixture, 'files');
+    await mkdir(join(workspace, '.legion-files-stage'), { recursive: true, mode: 0o700 });
+    await mkdir(join(fixture, '.legion'));
+    await writeFile(
+      join(fixture, '.legion/config.json'),
+      JSON.stringify({ version: '2', server: { host: '127.0.0.1' } }),
+    );
+    await writeFile(join(workspace, 'welcome.txt'), '\ufeffWelcome\r\nSample text\r\n');
+    await start();
+    if (info.title === 'does not open a denied workspace route') return;
+    await stop();
+    const participant = join(fixture, '.legion/collective/participants/operator.json');
+    const current = JSON.parse(await readFile(participant, 'utf8'));
+    current.workspaceRoot = workspace;
+    const names = [
+      'file_list',
+      'file_read',
+      ...(info.title.startsWith('edits')
+        ? ['file_write', 'file_mkdir', 'file_rename', 'file_delete']
+        : []),
+    ];
+    for (const name of names) current.tools[name] = 'auto';
+    await writeFile(participant, JSON.stringify(current));
+    await start();
+  });
+  test.afterEach(async () => {
+    await stop();
+    if (fixture) await rm(fixture, { recursive: true, force: true });
+  });
+
+  test('edits a real file and confirms deletion', async ({ page }) => {
+    await signIn(page);
+    await page.getByRole('button', { name: 'welcome.txt', exact: true }).click();
+    const text = page.getByRole('textbox', { name: 'File contents' });
+    await expect(text).toHaveValue('Welcome\nSample text\n');
+    await text.fill('Edited\nSample text\n');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByText('File saved.')).toBeVisible();
+    expect(await readFile(join(workspace, 'welcome.txt'), 'utf8')).toBe(
+      '\ufeffEdited\r\nSample text\r\n',
+    );
+    await page.getByRole('button', { name: 'Delete welcome.txt' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('"welcome.txt"');
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.getByRole('button', { name: 'welcome.txt', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Delete welcome.txt' }).click();
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(page.getByText('Entry deleted.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'welcome.txt', exact: true })).toHaveCount(0);
+  });
+
+  test('browses and finds text with read-only grants', async ({ page }) => {
+    await signIn(page);
+    await page.getByRole('button', { name: 'welcome.txt', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Find in file' }).fill('Sample');
+    await page.getByRole('button', { name: 'Find next' }).click();
+    await expect(page.getByText('Match at character 9')).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: /^(Save|New file|New folder|Move|Delete)/ }),
+    ).toHaveCount(0);
+  });
+
+  test('does not open a denied workspace route', async ({ page }) => {
+    const fileCalls: string[] = [];
+    page.on('request', (req) => {
+      if (!req.url().includes('/api/execute') || req.method() !== 'POST') return;
+      const tool = req.postDataJSON()?.tool;
+      if (typeof tool === 'string' && tool.startsWith('file_')) fileCalls.push(tool);
+    });
+    await signIn(page);
+    await expect(
+      page.getByText('Files requires direct permission to list and read files.'),
+    ).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Files', exact: true })).toHaveCount(0);
+    expect(fileCalls).toEqual([]);
+  });
+});
