@@ -97,8 +97,9 @@ review_rounds: 3
       commits: [bf8a281]
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts
 - [~] 8. Add the native `file_delete` tool for entry-generation-checked deletion of regular files and empty directories only.
+      commits: [a3952a9, 98017b5]
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts
-- [ ] 9. Test the tools through the authenticated connector, including default denial, independent grants, and caller root isolation.
+- [~] 9. Test the tools through the authenticated connector, including default denial, independent grants, and caller root isolation.
       files: packages/runtime/src/server/WebConnector.test.ts
 ### Phase 3: Files browser and text editor
 
@@ -191,3 +192,5 @@ review_rounds: 3
 - Phase 1 review round 2: code **pass-with-nits** (static canonical-alias coverage); spec **findings** (staging cleanup fault and additional compatibility/boundary evidence). Added injected cleanup failure and caller-facing redaction assertions. Phase remains pending.
 
 - Phase 1 verdict applied: spec pass (`conv-1796791329234-eaf20`), code pass-with-nits (`conv-1796791302695-5cacb`); the static canonical alias test nit was also covered by eb81daa. 51 targeted tests pass. Next: Phase 2 create-only, mkdir, move, guarded delete and connector checks.
+
+- Phase 2 native implementation: create, mkdir, move, observed delete, and real buffered execute policy test for independent grants, both denied move endpoints, and authenticated workspace resolution. Core build, 55 native tests and targeted authenticated connector test pass; Phase 2 review pending.
