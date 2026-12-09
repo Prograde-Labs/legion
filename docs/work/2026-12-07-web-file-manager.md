@@ -137,6 +137,13 @@ review_rounds: 3
       files: packages/web/src/views/FilesView.vue, packages/web/src/views/FilesView.test.ts, packages/e2e/tests/web-ui/files.spec.ts
       commits: [7385c44, c62c79c]
 
+### Phase 7: Full-width workspace and lazy file tree
+
+- [~] 22. Use the available width and height under the shell: compact toolbar, full-bleed split panes, independent scrolling, and a stacked narrow layout. Keep theme and controls.
+      files: packages/web/src/views/FilesView.vue
+- [~] 23. Replace single-folder navigation with multiple inline disclosure branches. Fetch only expanded folders, keep siblings visible, keep folder selection explicit for create, and filter the visible tree without fetching. On refresh, reconcile expanded branches against reachable live listings; clear tree state on root/session change, and prevent a stale list from replacing a newer result. Preserve editor and mutation semantics. Test nested expansion, filters, refresh, and selected create target.
+      files: packages/web/src/views/FilesView.vue, packages/web/src/views/FilesView.test.ts, packages/web/src/composables/useWorkspaceFiles.ts, packages/e2e/tests/web-ui/files.spec.ts
+
 ## Log
 - 2026-12-07: Created `feature/web-file-manager` in the sibling worktree `../legion-web-file-manager` from committed `main` at `2f26ce8`. The existing active work files are unrelated and left untouched. No implementation, staging, or commit.
 - 2026-12-07: Recorded delegated repository findings and first-pass scope choices. Draft remains open for user input.
@@ -207,3 +214,4 @@ review_rounds: 3
 - Phase 6 visual pass: redesigned the Files explorer, editor, and modal; added local filtering and breadcrumbs without changing server calls. Eight focused unit tests, build, three Chromium end-to-end cases, desktop/mobile layout and keyboard modal smoke checks passed. Preview restarted on port 4318 (`proc-a1551c1f-d134-4878-8d55-3f88bf547ac1`).
 - Phase 6 round 1: findings, code `conv-1796792385632-a07aa` (major: restore focus on dialog dismissal; minors: ellipsis, revision status, filter tests), spec `conv-1796792404908-f2185` (minor: dialog focus and Unicode literal matching; nit: filter coverage). Fixed all, including Chromium assertions for both keyboard dismissal paths and retained focus. Eight focused tests, build, three Chromium tests pass.
 - Phase 6 round 2 verdict applied: independent code pass-with-nits, spec pass; test-only nit recorded in triage. Full web suite: 480 passed. Redesigned demo running on port 4318 (`proc-2ea4ad60-af91-487c-9503-dbde417f2412`); Chromium screenshots are under `/tmp/legion-files-preview/`.
+- Phase 7 implemented: full-bleed explorer/editor and lazy inline disclosure tree. UI tests exercise competing listing generations, reachable refresh, collapsed branches, session scope, and literal filtering. Chromium covers 1800×950 and 390×844, nested editor access, and selected-directory creation. No server/API changes.

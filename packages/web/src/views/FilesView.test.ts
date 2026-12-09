@@ -29,7 +29,12 @@ async function view(grants: Record<string, string> = { file_list: 'auto', file_r
                 { name: 'link', type: 'other' },
                 { name: 'ΟΣ.txt', type: 'file', path: 'ΟΣ.txt' },
               ]
-            : [],
+            : args.path === 'folder'
+              ? [
+                  { name: 'nested', type: 'directory', path: 'folder/nested' },
+                  { name: 'inside.txt', type: 'file', path: 'folder/inside.txt' },
+                ]
+              : [],
       };
     if (name === 'file_read')
       return { rootId: 'root', revision: 'r1', text: 'one\ntwo\n', bom: true, eol: 'crlf' };
@@ -46,14 +51,29 @@ async function view(grants: Record<string, string> = { file_list: 'auto', file_r
   return wrapper;
 }
 
-it('lists visible entries, drills into an empty folder, and does not follow nonactionable rows', async () => {
+it('lazily expands nested folders while keeping siblings visible and links inert', async () => {
   const wrapper = await view();
   expect(wrapper.text()).toContain('.note');
   expect(wrapper.text()).toContain('link');
   expect(wrapper.find('[data-test="entry-link"] button').exists()).toBe(false);
   await wrapper.get('[data-test="entry-folder"] button').trigger('click');
   await flushPromises();
-  expect(wrapper.text()).toContain('No files yet');
+  expect(wrapper.get('[data-test="entry-folder"] button').attributes('aria-expanded')).toBe('true');
+  expect(wrapper.find('[data-test="entry-.note"]').exists()).toBe(true);
+  expect(wrapper.find('[data-test="entry-inside.txt"]').exists()).toBe(true);
+  expect(
+    mocks.execute.mock.calls.some(
+      ([name, args]) => name === 'file_list' && args.path === 'folder/nested',
+    ),
+  ).toBe(false);
+  await wrapper.get('[data-test="entry-nested"] button').trigger('click');
+  await flushPromises();
+  expect(wrapper.text()).toContain('Empty folder');
+  await wrapper.get('[data-test="entry-folder"] button').trigger('click');
+  expect(wrapper.find('[data-test="entry-nested"]').exists()).toBe(false);
+  expect(wrapper.get('[data-test="entry-folder"] button').attributes('aria-expanded')).toBe(
+    'false',
+  );
   expect(mocks.execute).toHaveBeenCalledWith('file_list', {
     mode: 'guarded',
     path: 'folder',
@@ -170,9 +190,9 @@ it('never exposes mutation controls if guarded bootstrap is unavailable', async 
   wrapper.unmount();
 });
 
-it('filters only the current listing and clears the filter when navigating folders', async () => {
+it('filters only expanded branches and clears the filter on session change', async () => {
   const wrapper = await view();
-  const filter = wrapper.get('[aria-label="Filter folder"]');
+  const filter = wrapper.get('[aria-label="Filter tree"]');
   const callCount = mocks.execute.mock.calls.length;
   const names = () => wrapper.findAll('.entry-name bdi').map((node) => node.text());
   expect(names()).toEqual(['folder', '.note', 'link', 'ΟΣ.txt']);
@@ -186,18 +206,16 @@ it('filters only the current listing and clears the filter when navigating folde
   expect(mocks.execute.mock.calls.length).toBe(callCount);
   await filter.setValue('never-matches');
   expect(wrapper.text()).toContain('No matching entries');
-  await filter.setValue('FoL');
+  await filter.setValue('');
   await wrapper.get('[data-test="entry-folder"] button').trigger('click');
   await flushPromises();
-  expect((filter.element as HTMLInputElement).value).toBe('');
-  await wrapper.get('[aria-label="Folder path"] button').trigger('click');
-  await flushPromises();
-  expect(wrapper.find('[data-test="entry-.note"]').exists()).toBe(true);
-  expect(wrapper.find('[data-test="entry-link"]').exists()).toBe(true);
-  await filter.setValue('folder');
+  const expandedCallCount = mocks.execute.mock.calls.length;
+  await filter.setValue('inside');
+  expect(names()).toEqual(['folder', 'inside.txt']);
+  expect(mocks.execute.mock.calls.length).toBe(expandedCallCount);
   authToken.value = 'another-session';
   await flushPromises();
-  expect((wrapper.get('[aria-label="Filter folder"]').element as HTMLInputElement).value).toBe('');
+  expect((wrapper.get('[aria-label="Filter tree"]').element as HTMLInputElement).value).toBe('');
   expect(names()).toEqual(['folder', '.note', 'link', 'ΟΣ.txt']);
   wrapper.unmount();
 });
@@ -212,5 +230,67 @@ it('marks the open row and presents revision and draft status separately', async
   expect(wrapper.text()).toContain('Saved');
   await wrapper.get('textarea').setValue('changed');
   expect(wrapper.text()).toContain('Unsaved changes');
+  wrapper.unmount();
+});
+
+it('refreshes reachable expanded branches and forgets a removed subtree', async () => {
+  const wrapper = await view();
+  const folder = wrapper.get('[data-test="entry-folder"] button');
+  await folder.trigger('click');
+  await flushPromises();
+  await wrapper.get('[data-test="entry-nested"] button').trigger('click');
+  await flushPromises();
+  const refresh = wrapper.findAll('button').find((button) => button.text() === 'Refresh')!;
+  let before = mocks.execute.mock.calls.length;
+  await refresh.trigger('click');
+  await flushPromises();
+  const pathsSince = () =>
+    mocks.execute.mock.calls
+      .slice(before)
+      .filter(([name]) => name === 'file_list')
+      .map(([, args]) => args.path);
+  expect(pathsSince()).toEqual(['.', 'folder', 'folder/nested']);
+  expect(folder.attributes('aria-expanded')).toBe('true');
+  const previous = mocks.execute.getMockImplementation()!;
+  mocks.execute.mockImplementation((name, args) =>
+    name === 'file_list' && args.path === '.'
+      ? Promise.resolve({ rootId: 'root', entries: [] })
+      : previous(name, args),
+  );
+  before = mocks.execute.mock.calls.length;
+  await refresh.trigger('click');
+  await flushPromises();
+  expect(pathsSince()).toEqual(['.']);
+  expect(wrapper.find('[data-test="entry-folder"]').exists()).toBe(false);
+  expect(wrapper.get('[aria-label="Folder path"]').text()).toBe('Workspace');
+  wrapper.unmount();
+});
+
+it('does not apply late branch data over a newer refresh', async () => {
+  const wrapper = await view();
+  const previous = mocks.execute.getMockImplementation()!;
+  let late!: (value: unknown) => void;
+  mocks.execute.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        late = resolve;
+      }),
+  );
+  await wrapper.get('[data-test="entry-folder"] button').trigger('click');
+  expect(wrapper.text()).toContain('Loading…');
+  mocks.execute.mockImplementation(previous);
+  await wrapper
+    .findAll('button')
+    .find((button) => button.text() === 'Refresh')!
+    .trigger('click');
+  await flushPromises();
+  expect(wrapper.find('[data-test="entry-inside.txt"]').exists()).toBe(true);
+  late({
+    rootId: 'root',
+    entries: [{ name: 'stale.txt', path: 'folder/stale.txt', type: 'file' }],
+  });
+  await flushPromises();
+  expect(wrapper.find('[data-test="entry-stale.txt"]').exists()).toBe(false);
+  expect(wrapper.find('[data-test="entry-inside.txt"]').exists()).toBe(true);
   wrapper.unmount();
 });

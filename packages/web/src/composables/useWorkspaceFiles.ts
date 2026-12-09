@@ -41,18 +41,21 @@ export function useWorkspaceFiles() {
   const rootId = ref<string>();
   const directory = ref('.');
   const listings = ref(new Map<string, FileEntry[]>());
+  const expanded = ref(new Set<string>());
+  const pendingListings = ref(new Map<string, symbol>());
+  const folderErrors = ref(new Map<string, string>());
+  const entriesAt = (path: string) => listings.value.get(path) ?? [];
+  const listing = computed(() => pendingListings.value.has('.'));
   const editor = ref<BufferState>();
   const draft = ref('');
   const error = ref('');
   const notice = ref('');
   const busy = ref(false);
   const opening = ref(false);
-  const listing = ref(false);
   const unknown = ref(false);
   const recovering = ref(false);
   const unavailable = ref(false);
   const dirty = computed(() => !!editor.value && editor.value.saved !== draft.value);
-  const entries = computed(() => listings.value.get(directory.value) ?? []);
   const can = (name: string) => access.value === 'ready' && grants.value[name] === 'auto';
   const canMutate = (name: string) =>
     !!rootId.value && !recovering.value && !unknown.value && can(name);
@@ -81,9 +84,11 @@ export function useWorkspaceFiles() {
     rootId.value = undefined;
     directory.value = '.';
     listings.value.clear();
+    expanded.value.clear();
+    pendingListings.value.clear();
+    folderErrors.value.clear();
     clearEditor();
     busy.value = false;
-    listing.value = false;
     unknown.value = false;
     recovering.value = false;
     unavailable.value = false;
@@ -115,6 +120,8 @@ export function useWorkspaceFiles() {
       if (key === path || (subtree && under(key, path))) {
         listings.value.delete(key);
         listingVersions.delete(key);
+        pendingListings.value.delete(key);
+        folderErrors.value.delete(key);
       }
     }
   }
@@ -124,10 +131,12 @@ export function useWorkspaceFiles() {
 
   async function list(path: string, bootstrap = false) {
     if (!can('file_list') || !can('file_read')) return false;
-    invalidateOpen();
     const version = Symbol();
     listingVersions.set(path, version);
+    pendingListings.value.set(path, version);
+    folderErrors.value.delete(path);
     const context = epoch;
+    const verification = accessRequest;
     const watched =
       editor.value?.revision && parentPath(editor.value.path) === path
         ? { path: editor.value.path, revision: editor.value.revision, generation: editorVersion }
@@ -138,8 +147,10 @@ export function useWorkspaceFiles() {
       editor.value?.path === watched.path &&
       editor.value.revision === watched.revision;
     const current = () =>
-      context === epoch && listingVersions.get(path) === version && access.value === 'ready';
-    if (directory.value === path) listing.value = true;
+      context === epoch &&
+      verification === accessRequest &&
+      listingVersions.get(path) === version &&
+      access.value === 'ready';
     try {
       const result = await execute<Listing>('file_list', {
         mode: 'guarded',
@@ -165,7 +176,6 @@ export function useWorkspaceFiles() {
           !result.entries.some((entry) => entry.path === watched!.path))
       )
         markStale();
-      if (path === directory.value) listing.value = false;
       return true;
     } catch (err) {
       if (!current()) return false;
@@ -173,15 +183,21 @@ export function useWorkspaceFiles() {
       if (sameWatch() && (code === 'missing' || code === 'not_directory')) markStale();
       if (bootstrap && code === 'workspace_unavailable') unavailable.value = true;
       else if (!rootId.value) unavailable.value = true;
+      if (path !== '.') {
+        listings.value.delete(path);
+        folderErrors.value.set(path, err instanceof Error ? err.message : 'Could not load folder.');
+      }
       report(err, 'Could not load folder.');
       return false;
     } finally {
-      if (current() && directory.value === path) listing.value = false;
+      if (pendingListings.value.get(path) === version) pendingListings.value.delete(path);
+      if (listingVersions.get(path) === version) listingVersions.delete(path);
     }
   }
 
   async function verify() {
     const request = ++accessRequest;
+    invalidateOpen();
     access.value = 'pending';
     try {
       const { callerPolicy } = await execute<{
@@ -211,11 +227,33 @@ export function useWorkspaceFiles() {
         held = undefined;
         await effect();
       }
-      const currentOk = directory.value === '.' || (await list(directory.value));
+      if (request !== accessRequest || access.value !== 'ready') return;
       const watchedParent = editor.value && parentPath(editor.value.path);
-      if (watchedParent && watchedParent !== '.' && watchedParent !== directory.value)
-        await list(watchedParent);
-      if (recovering.value && currentOk) recovering.value = false;
+      const refreshable = [...expanded.value].sort(
+        (a, b) => a.split('/').length - b.split('/').length,
+      );
+      let currentOk = directory.value === '.';
+      let watchedChecked = false;
+      for (const path of refreshable) {
+        if (request !== accessRequest || access.value !== 'ready') return;
+        if (!expanded.value.has(path)) continue;
+        if (
+          !entriesAt(parentPath(path)).some(
+            (entry) => entry.path === path && entry.type === 'directory',
+          )
+        ) {
+          collapse(path);
+          invalidate(path, true);
+          continue;
+        }
+        const ok = await list(path);
+        if (path === watchedParent) watchedChecked = true;
+        if (path === directory.value) currentOk = ok;
+      }
+      if (request !== accessRequest || access.value !== 'ready') return;
+      if (watchedParent && watchedParent !== '.' && !watchedChecked) await list(watchedParent);
+      if (request === accessRequest && recovering.value && (currentOk || directory.value === '.'))
+        recovering.value = false;
     } catch {
       if (request !== accessRequest) return;
       access.value = 'failed';
@@ -227,7 +265,10 @@ export function useWorkspaceFiles() {
       !can('file_read') ||
       !rootId.value ||
       busy.value ||
-      (!force && !entries.value.some((entry) => entry.path === path && entry.type === 'file')) ||
+      (!force &&
+        !entriesAt(parentPath(path)).some(
+          (entry) => entry.path === path && entry.type === 'file',
+        )) ||
       !discardAllowed()
     )
       return;
@@ -250,20 +291,52 @@ export function useWorkspaceFiles() {
     }
   }
 
-  async function go(path: string) {
+  function collapse(path: string) {
+    for (const branch of expanded.value) if (under(branch, path)) expanded.value.delete(branch);
+    if (under(directory.value, path)) directory.value = parentPath(path);
+  }
+  function selectFolder(path: string) {
+    if (!busy.value && (path === '.' || expanded.value.has(path))) directory.value = path;
+  }
+  async function toggleFolder(path: string) {
     if (!rootId.value || busy.value || !can('file_list')) return;
+    if (expanded.value.has(path)) {
+      collapse(path);
+      return;
+    }
+    if (
+      !entriesAt(parentPath(path)).some(
+        (entry) => entry.path === path && entry.type === 'directory',
+      )
+    )
+      return;
+    expanded.value.add(path);
     directory.value = path;
     error.value = '';
     await list(path);
   }
+  async function retryFolder(path: string) {
+    if (!busy.value && expanded.value.has(path)) {
+      error.value = '';
+      await list(path);
+    }
+  }
   async function refetch(paths: string[]) {
-    for (const path of new Set(paths)) await list(path);
+    const context = epoch;
+    const request = accessRequest;
+    for (const path of new Set(paths)) {
+      if (context !== epoch || request !== accessRequest) return;
+      await list(path);
+    }
   }
   async function refreshChange(path: string, subtree = false) {
     const parent = parentPath(path);
     const loaded = listings.value.has(parent);
     invalidate(parent, false);
-    if (subtree) invalidate(path, true);
+    if (subtree) {
+      collapse(path);
+      invalidate(path, true);
+    }
     await refetch([...(loaded ? [parent] : []), directory.value]);
   }
   async function mutate<T>(
@@ -385,8 +458,7 @@ export function useWorkspaceFiles() {
           editor.value.path = destination + editor.value.path.slice(path.length);
           markStale();
         }
-        if (under(directory.value, path))
-          directory.value = destination + directory.value.slice(path.length);
+        collapse(path);
         notice.value = 'Entry moved.';
         await refetch([...loaded, directory.value]);
       },
@@ -426,13 +498,18 @@ export function useWorkspaceFiles() {
     recovering,
     unavailable,
     dirty,
-    entries,
+    entriesAt,
+    expanded,
+    pendingListings,
+    folderErrors,
     canMutate,
     canSave,
     closeSession,
     verify,
     open,
-    go,
+    toggleFolder,
+    selectFolder,
+    retryFolder,
     save,
     create,
     move,

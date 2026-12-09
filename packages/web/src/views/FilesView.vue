@@ -25,7 +25,10 @@ const {
   recovering,
   unavailable,
   dirty,
-  entries,
+  entriesAt,
+  expanded,
+  pendingListings,
+  folderErrors,
   canSave,
 } = files;
 const icons = {
@@ -43,11 +46,41 @@ const icons = {
   save: 'M5 4h12l3 3v13H4V5a1 1 0 0 1 1-1Zm3 0v6h8V4M8 20v-6h8v6',
 };
 const filter = ref('');
-const filteredEntries = computed(() => {
-  if (!filter.value) return entries.value;
-  const literal = filter.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const matches = new RegExp(literal, 'iu');
-  return entries.value.filter((entry) => matches.test(entry.name));
+type TreeRow =
+  | { kind: 'entry'; key: string; entry: FileEntry; depth: number }
+  | { kind: 'state'; key: string; path: string; label: string; retry: boolean; depth: number };
+const treeRows = computed(() => {
+  const escaped = filter.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const matches = escaped ? new RegExp(escaped, 'iu') : undefined;
+  const rows: TreeRow[] = [];
+  function addFolder(path: string, depth: number, showAll: boolean) {
+    const entries = entriesAt(path);
+    entries.forEach((entry, index) => {
+      const key = entry.path ? `entry:${entry.path}` : `other:${path}:${index}`;
+      const row: TreeRow = { kind: 'entry', key, entry, depth };
+      const ownMatch = showAll || !matches || matches.test(entry.name);
+      const start = rows.length;
+      rows.push(row);
+      if (entry.type === 'directory' && entry.path && expanded.value.has(entry.path)) {
+        addFolder(entry.path, depth + 1, ownMatch);
+        const pending = pendingListings.value.has(entry.path);
+        const failed = folderErrors.value.has(entry.path);
+        if (ownMatch && (pending || failed || !entriesAt(entry.path).length)) {
+          rows.push({
+            kind: 'state',
+            key: `state:${entry.path}`,
+            path: entry.path,
+            depth: depth + 1,
+            label: pending ? 'Loading…' : failed ? 'Could not load folder' : 'Empty folder',
+            retry: failed,
+          });
+        }
+      }
+      if (!ownMatch && rows.length === start + 1) rows.pop();
+    });
+  }
+  addFolder('.', 0, false);
+  return rows;
 });
 const crumbs = computed(() => {
   const parts = directory.value === '.' ? [] : directory.value.split('/');
@@ -58,7 +91,7 @@ const crumbs = computed(() => {
 });
 const editorName = computed(() => editor.value?.path.split('/').at(-1));
 const editorParent = computed(() => editor.value?.path.split('/').slice(0, -1).join('/'));
-watch([directory, rootId, auth.getToken], () => {
+watch([rootId, auth.getToken], () => {
   filter.value = '';
 });
 watch(
@@ -156,15 +189,15 @@ function confirm() {
 </script>
 
 <template>
-  <main class="files-page">
+  <div class="files-page">
     <header class="page-heading">
       <div class="heading-lockup">
         <span class="page-mark"
           ><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="icons.folder" /></svg
         ></span>
-        <div>
+        <div class="heading-title">
           <h1>Files</h1>
-          <p>Workspace explorer</p>
+          <p class="heading-context">Workspace</p>
         </div>
       </div>
       <button
@@ -228,7 +261,7 @@ function confirm() {
             <div class="explorer-head">
               <div class="pane-title">
                 <h2>Explorer</h2>
-                <span>Current folder</span>
+                <span>Workspace tree</span>
               </div>
               <nav class="breadcrumbs" aria-label="Folder path">
                 <ol>
@@ -250,7 +283,7 @@ function confirm() {
                       type="button"
                       :title="crumb.label"
                       :disabled="busy"
-                      @click="files.go(crumb.path)"
+                      @click="files.selectFolder(crumb.path)"
                     >
                       {{ crumb.label }}
                     </button>
@@ -262,8 +295,8 @@ function confirm() {
                 <input
                   v-model="filter"
                   type="search"
-                  placeholder="Filter this folder…"
-                  aria-label="Filter folder"
+                  placeholder="Filter visible tree…"
+                  aria-label="Filter tree"
                 />
               </label>
               <div
@@ -291,81 +324,107 @@ function confirm() {
                 </button>
               </div>
             </div>
-            <div class="list-head">
-              <span>Name</span
-              ><span
-                >{{ filteredEntries.length }}
-                {{ filteredEntries.length === 1 ? 'entry' : 'entries' }}</span
-              >
-            </div>
             <div class="file-list" :aria-busy="listing">
-              <p v-if="listing" role="status" class="list-state">Loading folder…</p>
-              <p v-else-if="filter && !filteredEntries.length" class="list-state" role="status">
+              <p v-if="listing" role="status" class="list-state">Loading workspace…</p>
+              <p v-else-if="filter && !treeRows.length" class="list-state" role="status">
                 No matching entries
               </p>
-              <p
-                v-else-if="
-                  !entries.some(
-                    (entry) => directory !== '.' || entry.name !== '.legion-files-stage',
-                  )
-                "
-                class="list-state"
-              >
-                No files yet
-              </p>
-              <ul>
+              <p v-else-if="!treeRows.length" class="list-state">No files yet</p>
+              <ul aria-label="Workspace files">
                 <li
-                  v-for="(entry, index) in filteredEntries"
-                  :key="`${entry.path ?? entry.name}:${index}`"
-                  :data-test="`entry-${entry.name}`"
-                  class="entry-row"
-                  :class="{ selected: entry.path && entry.path === editor?.path }"
+                  v-for="row in treeRows"
+                  :key="row.key"
+                  :style="{ '--depth': Math.min(row.depth, 11) }"
                 >
-                  <component
-                    :is="entry.path ? 'button' : 'span'"
-                    class="entry-name"
-                    :title="entry.name"
-                    :disabled="entry.path ? busy : undefined"
-                    :aria-current="entry.path && entry.path === editor?.path ? 'true' : undefined"
-                    @click="
-                      entry.path &&
-                      (entry.type === 'directory' ? files.go(entry.path) : files.open(entry.path))
-                    "
+                  <div v-if="row.kind === 'state'" class="branch-state">
+                    <span role="status">{{ row.label }}</span>
+                    <button
+                      v-if="row.retry"
+                      class="file-button"
+                      :disabled="busy"
+                      @click="files.retryFolder(row.path)"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                  <div
+                    v-else
+                    :data-test="`entry-${row.entry.name}`"
+                    class="entry-row"
+                    :class="{
+                      selected: row.entry.path && row.entry.path === editor?.path,
+                      'selected-folder': row.entry.path === directory,
+                    }"
                   >
-                    <span class="entry-icon" :class="entry.type"
-                      ><svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path
-                          :d="
-                            entry.type === 'directory'
-                              ? icons.folder
-                              : entry.type === 'file'
-                                ? icons.file
-                                : icons.link
-                          "
-                        /></svg
-                    ></span>
-                    <bdi>{{ entry.name }}</bdi>
-                  </component>
-                  <button
-                    v-if="entry.path && files.canMutate('file_rename')"
-                    class="row-action"
-                    :disabled="busy"
-                    :aria-label="`Move ${entry.name}`"
-                    title="Move or rename"
-                    @click="prompt('move', entry)"
-                  >
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="icons.move" /></svg>
-                  </button>
-                  <button
-                    v-if="entry.path && entry.deleteToken && files.canMutate('file_delete')"
-                    class="row-action remove"
-                    :disabled="busy"
-                    :aria-label="`Delete ${entry.name}`"
-                    title="Delete"
-                    @click="prompt('delete', entry)"
-                  >
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="icons.trash" /></svg>
-                  </button>
+                    <component
+                      :is="row.entry.path ? 'button' : 'span'"
+                      class="entry-name"
+                      :title="row.entry.name"
+                      :disabled="row.entry.path ? busy : undefined"
+                      :aria-current="
+                        row.entry.path === directory
+                          ? 'location'
+                          : row.entry.path && row.entry.path === editor?.path
+                            ? 'true'
+                            : undefined
+                      "
+                      :aria-expanded="
+                        row.entry.type === 'directory' && row.entry.path
+                          ? expanded.has(row.entry.path)
+                          : undefined
+                      "
+                      @click="
+                        row.entry.path &&
+                        (row.entry.type === 'directory'
+                          ? files.toggleFolder(row.entry.path)
+                          : files.open(row.entry.path))
+                      "
+                    >
+                      <span class="tree-caret" aria-hidden="true">
+                        <svg
+                          v-if="row.entry.type === 'directory' && row.entry.path"
+                          viewBox="0 0 24 24"
+                        >
+                          <path :d="expanded.has(row.entry.path) ? icons.down : icons.chevron" />
+                        </svg>
+                      </span>
+                      <span class="entry-icon" :class="row.entry.type"
+                        ><svg viewBox="0 0 24 24" aria-hidden="true">
+                          <path
+                            :d="
+                              row.entry.type === 'directory'
+                                ? icons.folder
+                                : row.entry.type === 'file'
+                                  ? icons.file
+                                  : icons.link
+                            "
+                          /></svg
+                      ></span>
+                      <bdi>{{ row.entry.name }}</bdi>
+                    </component>
+                    <button
+                      v-if="row.entry.path && files.canMutate('file_rename')"
+                      class="row-action"
+                      :disabled="busy"
+                      :aria-label="`Move ${row.entry.name}`"
+                      title="Move or rename"
+                      @click="prompt('move', row.entry)"
+                    >
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="icons.move" /></svg>
+                    </button>
+                    <button
+                      v-if="
+                        row.entry.path && row.entry.deleteToken && files.canMutate('file_delete')
+                      "
+                      class="row-action remove"
+                      :disabled="busy"
+                      :aria-label="`Delete ${row.entry.name}`"
+                      title="Delete"
+                      @click="prompt('delete', row.entry)"
+                    >
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="icons.trash" /></svg>
+                    </button>
+                  </div>
                 </li>
               </ul>
             </div>
@@ -529,7 +588,13 @@ function confirm() {
           Delete <code dir="ltr">{{ displayFilePath(action.entry.path) }}</code
           >? This cannot be undone.
         </p>
-        <label v-else
+        <p v-if="action.kind === 'file' || action.kind === 'folder'" class="create-location">
+          Create in
+          <code
+            ><bdi>{{ directory === '.' ? 'Workspace' : directory }}</bdi></code
+          >
+        </p>
+        <label v-if="action.kind !== 'delete'"
           >{{ action.kind === 'move' ? 'Destination (workspace-relative path)' : 'Name'
           }}<input v-model="input" required
         /></label>
@@ -552,7 +617,7 @@ function confirm() {
         </div>
       </form>
     </dialog>
-  </main>
+  </div>
 </template>
 
 <style scoped>
@@ -561,7 +626,7 @@ function confirm() {
   --hairline: var(--color-border);
   --well: color-mix(in srgb, var(--color-bg) 74%, var(--color-surface));
   display: flex;
-  flex: 1;
+  height: 100%;
   min-height: 0;
   min-width: 0;
   flex-direction: column;
@@ -569,8 +634,6 @@ function confirm() {
   color: var(--color-text);
   background:
     radial-gradient(ellipse at 15% 0%, var(--color-accent-soft), transparent 35rem), var(--color-bg);
-  padding: clamp(1rem, 2.7vw, 2.6rem);
-  padding-top: clamp(1.1rem, 2.3vw, 2rem);
 }
 .files-page svg {
   width: 1.15rem;
@@ -585,15 +648,14 @@ function confirm() {
 .page-heading,
 .files-body {
   width: 100%;
-  max-width: 100rem;
-  margin-inline: auto;
 }
 .page-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.7rem;
-  margin-bottom: 1.45rem;
+  padding: 0.45rem clamp(0.65rem, 1.4vw, 1.1rem);
+  border-bottom: 1px solid var(--hairline);
 }
 .heading-lockup,
 .editor-identity {
@@ -602,16 +664,19 @@ function confirm() {
   gap: 0.85rem;
   min-width: 0;
 }
-.page-heading h1 {
-  font-size: clamp(1.65rem, 3vw, 2rem);
-  font-weight: 700;
-  letter-spacing: -0.065em;
-  line-height: 1.07;
+.heading-title {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
 }
-.page-heading p {
+.page-heading h1 {
+  font-size: 1.13rem;
+  font-weight: 700;
+  letter-spacing: -0.045em;
+}
+.heading-context {
   color: var(--quiet);
-  font-size: 0.83rem;
-  margin-top: 0.22rem;
+  font-size: 0.74rem;
 }
 .page-mark,
 .doc-icon,
@@ -624,13 +689,13 @@ function confirm() {
   border: 1px solid var(--color-border-strong);
 }
 .page-mark {
-  width: 3.05rem;
-  height: 3.05rem;
-  border-radius: 0.95rem;
+  width: 2.05rem;
+  height: 2.05rem;
+  border-radius: 0.58rem;
 }
 .page-mark svg {
-  width: 1.55rem;
-  height: 1.55rem;
+  width: 1.15rem;
+  height: 1.15rem;
 }
 .files-body {
   display: flex;
@@ -641,14 +706,11 @@ function confirm() {
 }
 .files-frame {
   flex: 1;
-  min-height: 23rem;
+  min-height: 0;
   display: grid;
-  grid-template-columns: clamp(17rem, 27vw, 23rem) minmax(0, 1fr);
-  border: 1px solid var(--hairline);
-  border-radius: 1.05rem;
+  grid-template-columns: clamp(16rem, 22vw, 23rem) minmax(0, 1fr);
   overflow: hidden;
   background: var(--color-surface);
-  box-shadow: 0 10px 35px -21px #0008;
 }
 .explorer,
 .editor-pane {
@@ -663,11 +725,11 @@ function confirm() {
 }
 .explorer-head {
   display: grid;
-  gap: 0.75rem;
-  padding: 1.05rem;
+  gap: 0.55rem;
+  padding: 0.65rem 0.75rem;
+  border-bottom: 1px solid var(--hairline);
 }
-.pane-title,
-.list-head {
+.pane-title {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -678,8 +740,7 @@ function confirm() {
   font-weight: 650;
   letter-spacing: -0.025em;
 }
-.pane-title span,
-.list-head {
+.pane-title span {
   font-size: 0.67rem;
   color: var(--quiet);
 }
@@ -812,18 +873,10 @@ button:focus-visible,
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
-.list-head {
-  padding: 0.56rem 1.12rem;
-  border-block: 1px solid var(--hairline);
-  background: var(--well);
-  text-transform: uppercase;
-  letter-spacing: 0.105em;
-  font-weight: 650;
-}
 .file-list {
   overflow: auto;
   flex: 1;
-  padding: 0.45rem 0.55rem;
+  padding: 0.35rem 0.45rem;
 }
 .list-state {
   color: var(--quiet);
@@ -839,6 +892,43 @@ button:focus-visible,
   border-radius: 0.48rem;
   border: 1px solid transparent;
 }
+.entry-row,
+.branch-state {
+  margin-inline-start: calc(var(--depth) * 0.67rem);
+}
+.tree-caret {
+  display: grid;
+  place-items: center;
+  width: 0.72rem;
+  flex: none;
+  color: var(--quiet);
+}
+.tree-caret svg {
+  width: 0.72rem;
+  height: 0.72rem;
+}
+.entry-row.selected-folder {
+  background: var(--color-accent-soft);
+}
+.branch-state {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.36rem 0.45rem 0.36rem 1.3rem;
+  font-size: 0.73rem;
+  color: var(--quiet);
+}
+.create-location {
+  margin-bottom: 0.6rem;
+  overflow-wrap: anywhere;
+}
+.message,
+.route-state {
+  margin-inline: 0.65rem;
+}
+.files-body > :first-child:not(.files-frame) {
+  margin-top: 0.55rem;
+}
 .entry-row:hover {
   background: var(--color-surface);
 }
@@ -853,7 +943,7 @@ button:focus-visible,
   align-items: center;
   text-align: start;
   gap: 0.55rem;
-  min-height: 2.45rem;
+  min-height: 2rem;
   padding: 0.25rem 0.44rem;
   font-size: 0.81rem;
 }
@@ -875,8 +965,8 @@ span.entry-name {
   display: grid;
   flex: none;
   place-items: center;
-  width: 1.65rem;
-  height: 1.65rem;
+  width: 1.35rem;
+  height: 1.35rem;
   border-radius: 0.39rem;
   color: var(--quiet);
   background: var(--well);
@@ -926,7 +1016,7 @@ span.entry-name {
   flex-wrap: wrap;
   gap: 0.65rem;
   border-bottom: 1px solid var(--hairline);
-  padding: 0.87rem 1.1rem;
+  padding: 0.55rem 0.85rem;
 }
 .doc-icon,
 .dialog-icon {
@@ -950,7 +1040,7 @@ span.entry-name {
   font-weight: 650;
 }
 .editor-empty {
-  min-height: 16rem;
+  min-height: 0;
   display: grid;
   flex: 1;
   place-content: center;
@@ -983,7 +1073,7 @@ span.entry-name {
   align-items: center;
   flex-wrap: wrap;
   gap: 0.44rem;
-  padding: 0.55rem 1.1rem;
+  padding: 0.4rem 0.85rem;
   border-bottom: 1px solid var(--hairline);
   background: var(--color-surface-raised);
 }
@@ -997,7 +1087,7 @@ span.entry-name {
 }
 .editor-text {
   width: 100%;
-  min-height: 10rem;
+  min-height: 0;
   flex: 1;
   resize: none;
   padding: 1.2rem clamp(0.9rem, 2.2vw, 1.9rem);
@@ -1140,7 +1230,7 @@ span.entry-name {
     border-bottom: 1px solid var(--hairline);
   }
   .file-list {
-    max-height: 13rem;
+    max-height: min(16rem, 36dvh);
   }
   .editor-pane {
     min-height: 24rem;

@@ -74,6 +74,8 @@ test.describe('guarded workspace Files', () => {
       join(fixture, '.legion/config.json'),
       JSON.stringify({ version: '2', server: { host: '127.0.0.1' } }),
     );
+    await mkdir(join(workspace, 'Docs', 'Guides'), { recursive: true });
+    await writeFile(join(workspace, 'Docs', 'Guides', 'guide.txt'), 'Nested guide');
     await writeFile(join(workspace, 'welcome.txt'), '\ufeffWelcome\r\nSample text\r\n');
     await start();
     if (info.title === 'does not open a denied workspace route') return;
@@ -124,6 +126,45 @@ test.describe('guarded workspace Files', () => {
     await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
     await expect(page.getByText('Entry deleted.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'welcome.txt', exact: true })).toHaveCount(0);
+  });
+
+  test('edits nested files in a full-width tree and creates in the selected folder', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1800, height: 950 });
+    await signIn(page);
+    const explorer = page.getByRole('complementary', { name: 'Workspace browser' });
+    const docs = explorer
+      .getByRole('list', { name: 'Workspace files' })
+      .getByRole('button', { name: 'Docs', exact: true });
+    await expect(docs).toHaveAttribute('aria-expanded', 'false');
+    await docs.focus();
+    await page.keyboard.press('Enter');
+    await expect(docs).toHaveAttribute('aria-expanded', 'true');
+    await explorer.getByRole('button', { name: 'Guides', exact: true }).click();
+    await expect(explorer.getByRole('button', { name: 'welcome.txt', exact: true })).toBeVisible();
+    await explorer.getByRole('button', { name: 'guide.txt', exact: true }).click();
+    await expect(page.getByRole('textbox', { name: 'File contents' })).toHaveValue('Nested guide');
+    const panes = page.locator('.files-frame');
+    const bounds = await panes.boundingBox();
+    expect(bounds?.x).toBe(0);
+    expect(bounds?.width).toBe(1800);
+    expect((bounds?.y ?? 0) + (bounds?.height ?? 0)).toBe(950);
+    await explorer.getByRole('button', { name: 'New file' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('Docs/Guides');
+    await dialog.getByRole('textbox', { name: 'Name' }).fill('new.txt');
+    await dialog.getByRole('button', { name: 'Create', exact: true }).click();
+    await expect(explorer.getByRole('button', { name: 'new.txt', exact: true })).toBeVisible();
+    expect(await readFile(join(workspace, 'Docs', 'Guides', 'new.txt'), 'utf8')).toBe('');
+    await docs.click();
+    await expect(explorer.getByRole('button', { name: 'guide.txt', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('textbox', { name: 'File contents' })).toHaveValue('Nested guide');
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await panes.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect(
+      await panes.evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length),
+    ).toBe(1);
   });
 
   test('browses and finds text with read-only grants', async ({ page }) => {
