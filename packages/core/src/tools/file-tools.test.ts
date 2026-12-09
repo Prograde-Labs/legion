@@ -625,7 +625,10 @@ describe.runIf(process.platform === 'linux')('guarded workspace boundary', () =>
           { path: 'note', mode: 'conditional', revision, content: 'complete' },
           ctx(dir),
         );
-      expect(await save()).toMatchObject({ status: 'error', data: { code: 'unexpected' } });
+      const failed = await save();
+      expect(failed).toMatchObject({ status: 'error', data: { code: 'unexpected' } });
+      expect(JSON.stringify(failed)).not.toContain('secret draft');
+      expect(JSON.stringify(failed)).not.toContain(dir);
       expect(await readFile(join(dir, 'note'), 'utf8')).toBe('original');
       expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('secret draft');
       expect(await fs.readdir(join(dir, '.legion-files-stage'))).toEqual([]);
@@ -688,6 +691,48 @@ describe.runIf(process.platform === 'linux')('guarded workspace boundary', () =>
       expect(await save(revision)).toMatchObject({ status: 'error', data: { code: 'conflict' } });
       expect((await open()).status).toBe('success');
       expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('secret absolute path');
+    } finally {
+      diagnostic.mockRestore();
+      vi.doUnmock('node:fs/promises');
+    }
+  });
+
+  it('keeps the original and disables staging when cleanup itself fails', async () => {
+    await mkdir(join(dir, '.legion-files-stage'), { mode: 0o700 });
+    const target = join(dir, 'note');
+    await writeFile(target, 'original');
+    await chmod(target, 0o1700);
+    const fs = await import('node:fs/promises');
+    vi.doMock('node:fs/promises', () => ({
+      ...fs,
+      unlink: async () => {
+        throw new Error('private staging path');
+      },
+    }));
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const { fileReadTool, fileWriteTool, fileListTool } = await import('./file-tools.js');
+      const open = () => fileReadTool.execute({ mode: 'exact', path: 'note' }, ctx(dir));
+      const save = (revision: string) =>
+        fileWriteTool.execute(
+          { mode: 'conditional', path: 'note', revision, content: 'draft' },
+          ctx(dir),
+        );
+      expect(await save(((await open()).data as { revision: string }).revision)).toMatchObject({
+        status: 'error',
+        data: { code: 'metadata_not_preservable' },
+      });
+      expect(await readFile(target, 'utf8')).toBe('original');
+      await chmod(target, 0o700);
+      expect(await save(((await open()).data as { revision: string }).revision)).toMatchObject({
+        status: 'error',
+        data: { code: 'staging_unavailable' },
+      });
+      expect((await fileListTool.execute({ mode: 'guarded', path: '.' }, ctx(dir))).status).toBe(
+        'success',
+      );
+      expect(await fs.readdir(join(dir, '.legion-files-stage'))).toHaveLength(1);
+      expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('private staging path');
     } finally {
       diagnostic.mockRestore();
       vi.doUnmock('node:fs/promises');

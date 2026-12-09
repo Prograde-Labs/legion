@@ -70,7 +70,7 @@ rigor:
 Each phase is one implementation review unit: tasks are test-first and remain `[~]` until the phase passes independent spec+code review. The checklist would normally isolate triggered tasks; the requested phase boundary overrides that default without lowering test, design, or reviewer rigor. New filenames are proposed.
 
 ### Phase 1: Guarded native browsing and saves
-review_rounds: 1
+review_rounds: 2
 
 - [~] 1. Define and test opt-in enrollment, the shared FIFO, and the guarded workspace path boundary; preserve legacy defaults. Keep listing visibility distinct from permission to dereference an entry.
       commits: [7345b99]
@@ -184,3 +184,5 @@ review_rounds: 1
 - Task 4 implementation: staged conditional saves, stale token refusal, signed fresh revisions and metadata preservation. Core type build and 46 targeted tests pass; short-write and fault-injection coverage remains for phase review.
 
 - Phase 1 review round 1: **findings**, code `conv-1796791302695-5cacb`, spec `conv-1796791329234-eaf20`. Address equivalent-spelling legacy refusal and concrete coverage gaps (root replacement, signature, staged fault/cleanup, metadata/UTF-8). Concurrent external modification and ACL-based access are outside the approved isolated writer deployment; preserve those operational prerequisites and test only the supported queue boundary. Documentation ships in Phase 5.
+
+- Phase 1 review round 2: code **pass-with-nits** (static canonical-alias coverage); spec **findings** (staging cleanup fault and additional compatibility/boundary evidence). Added injected cleanup failure and caller-facing redaction assertions. Phase remains pending.
