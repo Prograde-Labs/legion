@@ -474,3 +474,29 @@ it('resets an unknown browser-only mutation without retrying it', async () => {
     vi.unstubAllGlobals();
   }
 });
+
+it('purges a cached workspace when the root listing becomes scoped out', async () => {
+  let denied = false;
+  mocks.execute.mockReset().mockImplementation(async (name) => {
+    if (name === 'list_tools') return { callerPolicy: fileGrants };
+    if (name === 'file_list') {
+      if (denied)
+        throw Object.assign(new Error('Scope no longer permits the root'), { code: 'policy' });
+      return result(textEntry('note'));
+    }
+    if (name === 'file_read')
+      return { rootId: 'root', revision: 'r1', text: 'original', bom: false, eol: 'lf' };
+    throw new Error('Unexpected tool');
+  });
+  const files = useWorkspaceFiles();
+  await files.verify();
+  await files.open('note');
+  files.draft.value = 'unsaved';
+  denied = true;
+  await files.verify();
+  expect(files.access.value).toBe('denied');
+  expect(files.rootId.value).toBeUndefined();
+  expect(files.entriesAt('.')).toEqual([]);
+  expect(files.editor.value).toBeUndefined();
+  expect(files.draft.value).toBe('');
+});

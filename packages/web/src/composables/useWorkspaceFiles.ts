@@ -180,9 +180,14 @@ export function useWorkspaceFiles() {
     } catch (err) {
       if (!current()) return false;
       const code = errorCode(err);
+      if (bootstrap && code === 'policy') {
+        denyWorkspace();
+        return false;
+      }
       if (sameWatch() && (code === 'missing' || code === 'not_directory')) markStale();
       if (bootstrap && code === 'workspace_unavailable') unavailable.value = true;
       else if (!rootId.value) unavailable.value = true;
+      else if (bootstrap) access.value = 'failed';
       if (path !== '.') {
         listings.value.delete(path);
         folderErrors.value.set(path, err instanceof Error ? err.message : 'Could not load folder.');
@@ -193,6 +198,13 @@ export function useWorkspaceFiles() {
       if (pendingListings.value.get(path) === version) pendingListings.value.delete(path);
       if (listingVersions.get(path) === version) listingVersions.delete(path);
     }
+  }
+
+  function denyWorkspace() {
+    const hadDraft = dirty.value;
+    clearWorkspace();
+    access.value = 'denied';
+    notice.value = hadDraft ? 'Files access was removed. Your draft was discarded.' : '';
   }
 
   async function verify() {
@@ -211,10 +223,7 @@ export function useWorkspaceFiles() {
         ]),
       );
       if (grants.value.file_list !== 'auto' || grants.value.file_read !== 'auto') {
-        const hadDraft = dirty.value;
-        clearWorkspace();
-        access.value = 'denied';
-        if (hadDraft) notice.value = 'Files access was removed. Your draft was discarded.';
+        denyWorkspace();
         return;
       }
       access.value = 'ready';
