@@ -1,10 +1,14 @@
-import type { Stats } from 'node:fs';
-import { lstat, mkdir, readFile, stat, writeFile, readdir } from 'node:fs/promises';
+import type { BigIntStats, Stats } from 'node:fs';
+import { constants } from 'node:fs';
+import { createHmac, randomBytes } from 'node:crypto';
+import type { FileHandle } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, stat, writeFile, readdir } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
 import type { JSONSchema, ToolResult } from '@legion-collective/types';
 import type { Tool, ToolContext } from './Tool.js';
 import {
   GuardedFileError,
+  type GuardedRoot,
   guardedOperation,
   guardedPath,
   isGuardedConfigured,
@@ -101,6 +105,136 @@ const pathParam: JSONSchema = {
   required: ['path'],
 };
 
+const exactByteLimit = 1024 * 1024;
+const signingKey = randomBytes(32);
+interface Observation {
+  purpose: 'revision' | 'delete';
+  root: string;
+  caller: string;
+  path: string;
+  seq: number;
+  fingerprint?: string;
+}
+interface Journal {
+  seq: number;
+  changes: { seq: number; paths: string[] }[];
+}
+const journals = new WeakMap<GuardedRoot, Journal>();
+function journal(root: GuardedRoot): Journal {
+  let value = journals.get(root);
+  if (!value) {
+    value = { seq: 0, changes: [] };
+    journals.set(root, value);
+  }
+  return value;
+}
+function mac(payload: string) {
+  return createHmac('sha256', signingKey).update(payload).digest();
+}
+function signObservation(
+  root: GuardedRoot,
+  caller: string,
+  path: string,
+  purpose: Observation['purpose'],
+  fingerprint?: string,
+): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      purpose,
+      root: root.id,
+      caller,
+      path,
+      seq: journal(root).seq,
+      fingerprint,
+    } satisfies Observation),
+  ).toString('base64url');
+  return `${payload}.${mac(payload).toString('base64url')}`;
+}
+
+function unsupportedText(): GuardedFileError {
+  return new GuardedFileError(
+    'unsupported',
+    'Open a UTF-8 text file no larger than 1 MiB with consistent LF or CRLF line endings.',
+  );
+}
+function textFormat(bytes: Buffer) {
+  const decoded = bytes.toString('utf8');
+  if (!Buffer.from(decoded).equals(bytes) || decoded.includes('\0')) throw unsupportedText();
+  const bom = decoded.startsWith('\ufeff');
+  const body = bom ? decoded.slice(1) : decoded;
+  const crlf = body.includes('\r\n');
+  const text = body.replaceAll('\r\n', '\n');
+  if (
+    body.startsWith('\ufeff') ||
+    text.includes('\r') ||
+    (crlf && body.replaceAll('\r\n', '').includes('\n'))
+  )
+    throw unsupportedText();
+  return { bom, eol: crlf ? 'crlf' : 'lf', text };
+}
+async function boundedBytes(handle: FileHandle): Promise<Buffer> {
+  const buffer = Buffer.alloc(exactByteLimit + 1);
+  let used = 0;
+  while (used < buffer.length) {
+    const { bytesRead } = await handle.read(buffer, used, buffer.length - used, used);
+    if (!bytesRead) return buffer.subarray(0, used);
+    used += bytesRead;
+  }
+  throw unsupportedText();
+}
+function fingerprint(stat: BigIntStats, bytes: Buffer): string {
+  return createHmac('sha256', signingKey)
+    .update([stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':'))
+    .update('\0')
+    .update(bytes)
+    .digest('base64url');
+}
+async function checkedHandle(target: string, stat: BigIntStats, flags: number) {
+  const handle = await open(target, flags | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const checked = await handle.stat({ bigint: true });
+    if (
+      !checked.isFile() ||
+      checked.nlink !== 1n ||
+      checked.dev !== stat.dev ||
+      checked.ino !== stat.ino
+    ) {
+      throw new GuardedFileError('conflict', 'The file changed. Reload before continuing.');
+    }
+    return { handle, checked };
+  } catch (err) {
+    await handle.close();
+    throw err;
+  }
+}
+async function exactRead(path: string, rootId: unknown, context: ToolContext): Promise<ToolResult> {
+  const caller = context.participant.id;
+  try {
+    return await guardedOperation(context.workspaceRoot, rootId, async (root) => {
+      const { target, stat } = await guardedPath(root, path, 'file');
+      const { handle, checked } = await checkedHandle(target, stat!, constants.O_RDONLY);
+      try {
+        if (checked.size > BigInt(exactByteLimit)) throw unsupportedText();
+        const bytes = await boundedBytes(handle);
+        return {
+          status: 'success',
+          data: {
+            path,
+            rootId: root.id,
+            ...textFormat(bytes),
+            revision: signObservation(root, caller, path, 'revision', fingerprint(checked, bytes)),
+          },
+          content: 'Opened text file.',
+        };
+      } finally {
+        await handle.close();
+      }
+    });
+  } catch (err) {
+    return guardedResultError('read', err);
+  }
+}
+
 export const fileReadTool: Tool = {
   name: 'file_read',
   description:
@@ -109,6 +243,8 @@ export const fileReadTool: Tool = {
   parameters: {
     type: 'object',
     properties: {
+      mode: { type: 'string', enum: ['exact'] },
+      rootId: { type: 'string' },
       path: {
         type: 'string',
         description:
@@ -129,6 +265,8 @@ export const fileReadTool: Tool = {
     required: ['path'],
   },
   async execute(args, context): Promise<ToolResult> {
+    const request = args as { path: string; mode?: string; rootId?: string };
+    if (request.mode === 'exact') return exactRead(request.path, request.rootId, context);
     const {
       path,
       offset = 1,
@@ -439,7 +577,7 @@ export const fileListTool: Tool = {
     ...pathParam,
     properties: {
       path: { type: 'string' },
-      mode: { enum: ['guarded'] },
+      mode: { type: 'string', enum: ['guarded'] },
       rootId: { type: 'string' },
     },
   },

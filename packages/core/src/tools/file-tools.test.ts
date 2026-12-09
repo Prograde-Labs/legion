@@ -484,6 +484,40 @@ describe.runIf(process.platform === 'linux')('guarded workspace boundary', () =>
     ).toMatchObject({ status: 'error' });
   });
 
+  it('reads complete bounded UTF-8 text and supplies a revision', async () => {
+    await mkdir(join(dir, '.legion-files-stage'), { mode: 0o700 });
+    const { fileReadTool } = await import('./file-tools.js');
+    const open = () => fileReadTool.execute({ path: 'note', mode: 'exact' }, ctx(dir));
+    for (const source of [
+      '',
+      '\ufeff',
+      '\ufeff' + 'é'.repeat(3000) + '\r\nend \r\n',
+      'a'.repeat(1024 * 1024),
+    ]) {
+      await writeFile(join(dir, 'note'), source);
+      expect(await open()).toMatchObject({
+        status: 'success',
+        data: {
+          text: source.replace(/^\ufeff/, '').replaceAll('\r\n', '\n'),
+          revision: expect.any(String),
+          bom: source.startsWith('\ufeff'),
+          eol: source.includes('\r\n') ? 'crlf' : 'lf',
+        },
+      });
+    }
+    for (const invalid of [
+      Buffer.from([255]),
+      '\0',
+      '\ufeff\ufeff',
+      'a\rb',
+      'a\r\nb\n',
+      'a'.repeat(1024 * 1024 + 1),
+    ]) {
+      await writeFile(join(dir, 'note'), invalid);
+      expect(await open()).toMatchObject({ status: 'error', data: { code: 'unsupported' } });
+    }
+  });
+
   it('rejects malformed nonempty configuration when loading file tools', async () => {
     vi.stubEnv(enrollmentEnv, '["relative"]');
     await expect(import('./file-tools.js')).rejects.toThrow(enrollmentEnv);

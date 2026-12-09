@@ -75,8 +75,9 @@ Each phase is one implementation review unit: tasks are test-first and remain `[
       commits: [7345b99]
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/workspace-path.ts, packages/core/src/tools/file-tools.test.ts
 - [~] 2. Add opt-in guarded directory listing to `file_list`, preserving native listing contents and defaults.
+      commits: [f7f4053]
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts
-- [ ] 3. Add bounded, lossless exact-text reads with a revision token as an opt-in `file_read` mode.
+- [~] 3. Add bounded, lossless exact-text reads with a revision token as an opt-in `file_read` mode.
       files: packages/core/src/tools/file-tools.ts, packages/core/src/tools/file-tools.test.ts
       text contract: Design 3; test empty, trailing newline, long/multibyte, BOM, malformed/mixed, and cap edge.
 - [ ] 4. Add an opt-in conditional save to `file_write`; test stale revisions, metadata preservation, full staged writes including short-write recovery/refusal, sanitized unexpected failures and pre/post-commit outcomes.
@@ -174,3 +175,5 @@ Each phase is one implementation review unit: tasks are test-first and remain `[
 - Task 1: guarded enrollment, legacy mutation refusal, FIFO, and path boundary. Core type build and 43 file-tool tests pass. Phase review pending.
 
 - Task 2: guarded directory listing with opaque root ID, byte-safe names and non-actionable entries. Core type build and 44 file-tool tests pass; phase review pending.
+
+- Task 3: bounded exact UTF-8 reads and signed caller-bound revision snapshots. Core type build and 45 file-tool tests pass; phase review pending.
