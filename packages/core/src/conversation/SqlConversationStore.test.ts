@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Knex } from 'knex';
+import { EventBus } from '../events/EventBus.js';
 import { createDatabase } from '../storage/sql/Database.js';
 import { runMigrations } from '../storage/sql/Migrations.js';
 import { SqlConversationStore } from './SqlConversationStore.js';
@@ -115,5 +116,135 @@ describe('SqlConversationStore', () => {
     expect('title' in loaded!).toBe(false);
     expect('tags' in loaded!).toBe(false);
     expect('origin' in loaded!).toBe(false);
+  });
+});
+
+describe('SqlConversationStore mutations', () => {
+  let dir: string;
+  let db: Knex;
+  let store: SqlConversationStore;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'legion-sql-conv-mutate-'));
+    const handle = await createDatabase(
+      { backend: 'sql', sql: { connection: { filename: join(dir, 'test.sqlite3') } } },
+      dir,
+    );
+    db = handle.db;
+    await runMigrations(db);
+    store = new SqlConversationStore(db);
+  });
+
+  afterEach(async () => {
+    await db.destroy();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  async function createEmpty(): Promise<string> {
+    const created = await store.create({
+      schemaVersion: '2.0',
+      activeBranchHead: '',
+      messages: {},
+    });
+    return created.id;
+  }
+
+  function message(id: string, conversationId: string, content = id) {
+    return {
+      id,
+      parentId: null,
+      conversationId,
+      senderId: 'operator',
+      recipientId: 'agent',
+      role: 'user' as const,
+      content,
+      status: 'active' as const,
+      timestamp: '2026-01-01T00:00:00.000Z',
+    };
+  }
+
+  it('appends, updates, and moves the head', async () => {
+    const id = await createEmpty();
+    await store.appendMessage(id, message('m1', id, 'hello'));
+    await store.updateHead(id, 'm1');
+    await store.updateMessage(id, 'm1', { content: 'edited' });
+
+    const loaded = await store.load(id);
+    expect(loaded?.messages['m1'].content).toBe('edited');
+    expect(loaded?.activeBranchHead).toBe('m1');
+    expect(Object.keys(loaded!.messages)).toEqual(['m1']);
+  });
+
+  it('rejects a stale active branch guard before writing', async () => {
+    const id = await createEmpty();
+    await expect(
+      store.mutate(id, (conversation) => conversation, { expectedActiveBranchHead: 'wrong' }),
+    ).rejects.toThrow('Conversation active branch head changed');
+  });
+
+  it('checks mutation abort after the callback and before persistence', async () => {
+    const id = await createEmpty();
+    const controller = new AbortController();
+    await expect(
+      store.mutate(
+        id,
+        (conversation) => {
+          controller.abort();
+          return { ...conversation, title: 'changed' };
+        },
+        { signal: controller.signal },
+      ),
+    ).rejects.toThrow('aborted before persistence');
+    expect((await store.load(id))?.title).toBeUndefined();
+  });
+
+  it('rejects id and origin mutations', async () => {
+    const id = await createEmpty();
+    await expect(
+      store.mutate(id, (conversation) => ({ ...conversation, id: 'other' })),
+    ).rejects.toThrow('Conversation id is immutable');
+    expect(await store.exists('other')).toBe(false);
+
+    await expect(
+      store.mutate(id, (conversation) => ({
+        ...conversation,
+        origin: { kind: 'tool', participantId: 'agent' },
+      })),
+    ).rejects.toThrow('Conversation origin is immutable');
+    await expect(
+      store.mutate(id, (conversation) => ({
+        ...conversation,
+        origin: { kind: 'participant', participantId: 'operator' },
+      })),
+    ).rejects.toThrow('Conversation origin is immutable');
+  });
+
+  it('returns changed:false for a no-op', async () => {
+    const id = await createEmpty();
+    const before = await store.load(id);
+    const result = await store.mutate(id, (conversation) => ({ ...conversation }));
+    expect(result.changed).toBe(false);
+    expect((await store.load(id))?.updatedAt).toBe(before!.updatedAt);
+  });
+
+  it('emits created and updated events', async () => {
+    const bus = new EventBus();
+    const eventStore = new SqlConversationStore(db, bus);
+    const events: string[] = [];
+    bus.on('conversation:created', () => events.push('created'));
+    bus.on('conversation:updated', () => events.push('updated'));
+
+    const created = await eventStore.create({
+      schemaVersion: '2.0',
+      activeBranchHead: '',
+      messages: {},
+    });
+    expect(events).toEqual(['created']);
+
+    await eventStore.mutate(created.id, (conversation) => ({
+      ...conversation,
+      title: 'named',
+    }));
+    expect(events).toEqual(['created', 'updated']);
   });
 });

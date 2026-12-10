@@ -97,6 +97,126 @@ export class SqlConversationStore implements ConversationStore {
     return Boolean(row);
   }
 
+  async mutate(
+    conversationId: string,
+    callback: (conversation: ConversationData) => ConversationData | Promise<ConversationData>,
+    guard?: ConversationMutationGuard,
+  ): Promise<ConversationMutationResult> {
+    return withKeyedLock(this.locks, this.key(conversationId), async () => {
+      return this.db.transaction(async (trx) => {
+        const current = await this.loadWith(trx, conversationId);
+        if (!current) throw new ConversationNotFoundError(conversationId);
+        if (
+          guard?.expectedActiveBranchHead !== undefined &&
+          current.activeBranchHead !== guard.expectedActiveBranchHead
+        ) {
+          throw new Error(
+            `Conversation active branch head changed: expected ${guard.expectedActiveBranchHead}, got ${current.activeBranchHead}`,
+          );
+        }
+
+        const before = structuredClone(current);
+        const candidate = await callback(structuredClone(current));
+        if (candidate.id !== current.id) {
+          throw new Error('Conversation id is immutable');
+        }
+        if (!isDeepStrictEqual(candidate.origin, current.origin)) {
+          throw new Error('Conversation origin is immutable');
+        }
+        if (isDeepStrictEqual(candidate, current)) {
+          return { before, after: structuredClone(current), changed: false };
+        }
+
+        const beforeMetadata = getConversationEventMetadata(current);
+        if (guard?.signal?.aborted) {
+          throw new Error('Conversation mutation aborted before persistence');
+        }
+        const persisted = { ...candidate, updatedAt: nowIso() };
+        await this.persistDiff(trx, current, persisted);
+        const afterMetadata = getConversationEventMetadata(persisted);
+        if (!isDeepStrictEqual(beforeMetadata, afterMetadata)) {
+          this.eventBus?.emit('conversation:updated', {
+            conversationId,
+            before: beforeMetadata,
+            after: afterMetadata,
+          });
+        }
+        return { before, after: structuredClone(persisted), changed: true };
+      });
+    });
+  }
+
+  async appendMessage(conversationId: string, message: MessageData): Promise<void> {
+    await this.mutate(conversationId, (conversation) => ({
+      ...conversation,
+      messages: { ...conversation.messages, [message.id]: message },
+    }));
+  }
+
+  async updateMessage(
+    conversationId: string,
+    messageId: string,
+    patch: Partial<MessageData>,
+  ): Promise<void> {
+    await this.mutate(conversationId, (conversation) => {
+      const existing = conversation.messages[messageId];
+      if (!existing) throw new ConversationNotFoundError(`${conversationId}#${messageId}`);
+      return {
+        ...conversation,
+        messages: { ...conversation.messages, [messageId]: { ...existing, ...patch } },
+      };
+    });
+  }
+
+  async updateHead(conversationId: string, newHeadId: string): Promise<void> {
+    await this.mutate(conversationId, (conversation) => ({
+      ...conversation,
+      activeBranchHead: newHeadId,
+    }));
+  }
+
+  private async persistDiff(
+    trx: Knex.Transaction,
+    current: ConversationData,
+    persisted: ConversationData,
+  ): Promise<void> {
+    await trx('conversations').where({ id: persisted.id }).update(conversationRow(persisted));
+    await writeTags(trx, persisted.id, persisted.tags);
+
+    const currentIds = new Set(Object.keys(current.messages));
+    const nextIds = new Set(Object.keys(persisted.messages));
+    for (const id of currentIds) {
+      if (!nextIds.has(id)) {
+        await trx('messages').where({ conversation_id: persisted.id, id }).del();
+      }
+    }
+
+    const maxRow = (await trx('messages')
+      .where({ conversation_id: persisted.id })
+      .max('seq as max')
+      .first()) as { max: number | string | null } | undefined;
+    let nextSeq = Number(maxRow?.max ?? 0);
+
+    for (const [id, message] of Object.entries(persisted.messages)) {
+      if (currentIds.has(id)) {
+        if (!isDeepStrictEqual(message, current.messages[id])) {
+          await trx('messages')
+            .where({ conversation_id: persisted.id, id })
+            .update(messageFields(message));
+        }
+      } else {
+        nextSeq += 1;
+        await trx('messages').insert(messageToRow(message, nextSeq));
+      }
+    }
+
+    const participantRows = (await trx('messages')
+      .select('sender_id', 'recipient_id')
+      .where({ conversation_id: persisted.id })
+      .orderBy('seq', 'asc')) as Array<{ sender_id: string; recipient_id: string }>;
+    await writeParticipants(trx, persisted.id, participantsFromRows(participantRows));
+  }
+
   private async loadWith(
     executor: Knex | Knex.Transaction,
     conversationId: string,
@@ -360,6 +480,15 @@ function computeParticipants(messages: MessageData[]): string[] {
   for (const message of messages) {
     participants.add(message.senderId);
     participants.add(message.recipientId);
+  }
+  return [...participants];
+}
+
+function participantsFromRows(rows: Array<{ sender_id: string; recipient_id: string }>): string[] {
+  const participants = new Set<string>();
+  for (const row of rows) {
+    participants.add(row.sender_id);
+    participants.add(row.recipient_id);
   }
   return [...participants];
 }
