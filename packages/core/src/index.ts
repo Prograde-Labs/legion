@@ -10,6 +10,7 @@ export * from './storage/Backend.js';
 export * from './storage/sql/Database.js';
 export * from './storage/sql/Migrations.js';
 export * from './storage/sql/SqlStorage.js';
+export * from './storage/sql/Import.js';
 export * from './util/ids.js';
 export * from './conversation/conversation-ops.js';
 export * from './conversation/conversation-metadata.js';
