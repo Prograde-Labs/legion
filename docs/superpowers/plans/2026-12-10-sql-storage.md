@@ -25,6 +25,17 @@
 - Every task ends with `git add` + `git commit`.
 - Final gate: `npm run format:check`, `npm run typecheck`, `npm test`.
 
+**Final review amendments (supersede the initial implementation examples):**
+
+- Upgrade the initial schema with a migration to `(conversation_id, id)` message
+  identity, retaining uniqueness of `(conversation_id, seq)`. Validate the
+  message's embedded id and owner against its map key and document.
+- `load` and `list` assemble results in a single read snapshot. Bound list ID
+  batches and bulk inserts; standalone imports own their transaction.
+- Keep the keyed mutation lock across the callback, release the connection while
+  awaiting caller code, re-read and check the snapshot and guard in the write
+  transaction, and emit only after commit.
+
 ---
 
 ## File Structure
@@ -1506,58 +1517,17 @@ Expected: FAIL with "store.appendMessage is not a function".
 
 - [ ] **Step 3: Implement `mutate` and delegating methods**
 
-Add these methods to the `SqlConversationStore` class, after `exists` and before `loadWith`:
+Implement `mutate` under the keyed lock. Read the document in a snapshot and
+check the expected head. Release the read transaction before invoking the
+callback on a clone. Reject id or origin changes. In a new write transaction,
+reload and recheck the guard and snapshot, handle no-ops, check cancellation,
+and persist the diff with a new `updatedAt`. Publish metadata changes only once
+the transaction commits. Return the original `before`, the saved `after`, and
+whether the document changed.
+
+Add the delegating methods to the `SqlConversationStore` class:
 
 ```ts
-  async mutate(
-    conversationId: string,
-    callback: (conversation: ConversationData) => ConversationData | Promise<ConversationData>,
-    guard?: ConversationMutationGuard,
-  ): Promise<ConversationMutationResult> {
-    return withKeyedLock(this.locks, this.key(conversationId), async () => {
-      return this.db.transaction(async (trx) => {
-        const current = await this.loadWith(trx, conversationId);
-        if (!current) throw new ConversationNotFoundError(conversationId);
-        if (
-          guard?.expectedActiveBranchHead !== undefined &&
-          current.activeBranchHead !== guard.expectedActiveBranchHead
-        ) {
-          throw new Error(
-            `Conversation active branch head changed: expected ${guard.expectedActiveBranchHead}, got ${current.activeBranchHead}`,
-          );
-        }
-
-        const before = structuredClone(current);
-        const candidate = await callback(structuredClone(current));
-        if (candidate.id !== current.id) {
-          throw new Error('Conversation id is immutable');
-        }
-        if (!isDeepStrictEqual(candidate.origin, current.origin)) {
-          throw new Error('Conversation origin is immutable');
-        }
-        if (isDeepStrictEqual(candidate, current)) {
-          return { before, after: structuredClone(current), changed: false };
-        }
-
-        const beforeMetadata = getConversationEventMetadata(current);
-        if (guard?.signal?.aborted) {
-          throw new Error('Conversation mutation aborted before persistence');
-        }
-        const persisted = { ...candidate, updatedAt: nowIso() };
-        await this.persistDiff(trx, current, persisted);
-        const afterMetadata = getConversationEventMetadata(persisted);
-        if (!isDeepStrictEqual(beforeMetadata, afterMetadata)) {
-          this.eventBus?.emit('conversation:updated', {
-            conversationId,
-            before: beforeMetadata,
-            after: afterMetadata,
-          });
-        }
-        return { before, after: structuredClone(persisted), changed: true };
-      });
-    });
-  }
-
   async appendMessage(conversationId: string, message: MessageData): Promise<void> {
     await this.mutate(conversationId, (conversation) => ({
       ...conversation,
@@ -2942,6 +2912,7 @@ export async function importWorkspace(options: ImportOptions): Promise<ImportRes
   const skip = new Set([
     'conversations',
     'credentials.json',
+    'secrets',
     'secrets.json',
     'config.json',
     'config.local.json',
@@ -3013,7 +2984,7 @@ async function copyTree(
   const entries = await fileStorage.list(prefix);
   for (const entry of entries) {
     const key = prefix ? `${prefix}/${entry}` : entry;
-    if (skip.has(key)) continue;
+    if (skip.has(key) || /^processes\/[^/]+\/output\.log$/.test(key)) continue;
 
     let children: string[];
     try {

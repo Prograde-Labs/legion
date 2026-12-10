@@ -64,13 +64,23 @@ describe('importWorkspace', () => {
   });
 
   it('copies KV state and conversations', async () => {
+    await mkdir(join(legionRoot, 'secrets'));
+    await writeFile(join(legionRoot, 'secrets/secrets.json'), 'encrypted');
+    await mkdir(join(legionRoot, 'processes/p'), { recursive: true });
+    await writeFile(join(legionRoot, 'processes/p/output.log'), 'private output');
+    await writeFile(join(legionRoot, 'processes/p/meta.json'), '{"status":"exited"}');
     const result = await importWorkspace({
       db,
       legionRoot,
       databaseFilename: join(legionRoot, 'legion.sqlite3'),
     });
 
-    expect(result).toEqual({ storageKeys: 1, conversations: 1 });
+    expect(await db('storage').where({ key: 'secrets/secrets.json' }).first()).toBeUndefined();
+    expect(await db('storage').where({ key: 'processes/p/output.log' }).first()).toBeUndefined();
+    expect(await db('storage').where({ key: 'processes/p/meta.json' }).first('value')).toEqual({
+      value: '{"status":"exited"}',
+    });
+    expect(result).toEqual({ storageKeys: 2, conversations: 1 });
     const conversation = await db('conversations').where({ id: 'conv-1' }).first();
     expect(conversation).toBeTruthy();
     expect(await db('messages').where({ conversation_id: 'conv-1' }).first()).toBeTruthy();

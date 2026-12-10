@@ -106,6 +106,21 @@ export const migrations: Migration[] = [
       await db.schema.dropTableIfExists('storage');
     },
   },
+  {
+    name: '002-conversation-message-key',
+    async up(db) {
+      await db.schema.alterTable('messages', (t) => {
+        t.dropPrimary();
+        t.primary(['conversation_id', 'id']);
+      });
+    },
+    async down(db) {
+      await db.schema.alterTable('messages', (t) => {
+        t.dropPrimary();
+        t.primary(['id']);
+      });
+    },
+  },
 ];
 
 export const migrationSource = {
@@ -125,14 +140,10 @@ export const migrationSource = {
 export async function runMigrations(db: Knex, options: { auto?: boolean } = {}): Promise<void> {
   const auto = options.auto ?? true;
   const latestName = migrations[migrations.length - 1]?.name ?? 'none';
-  const current = await db.migrate.currentVersion({ migrationSource });
-
   if (!auto) {
-    if (current !== latestName) {
-      throw new Error(
-        `Database schema is not current (current: ${current}, latest: ${latestName}). ` +
-          'Run `legion db migrate`.',
-      );
+    const [, pending] = await db.migrate.list({ migrationSource });
+    if (pending.length > 0) {
+      throw new Error('Database schema is not current. Run `legion db migrate`.');
     }
     return;
   }

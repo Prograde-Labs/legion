@@ -25,6 +25,7 @@ export async function importWorkspace(options: ImportOptions): Promise<ImportRes
   const skip = new Set([
     'conversations',
     'credentials.json',
+    'secrets',
     'secrets.json',
     'config.json',
     'config.local.json',
@@ -96,7 +97,7 @@ async function copyTree(
   const entries = await fileStorage.list(prefix);
   for (const entry of entries) {
     const key = prefix ? `${prefix}/${entry}` : entry;
-    if (skip.has(key)) continue;
+    if (skip.has(key) || /^processes\/[^/]+\/output\.log$/.test(key)) continue;
 
     let children: string[];
     try {

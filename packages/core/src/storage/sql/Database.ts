@@ -11,6 +11,7 @@ export interface DatabaseHandle {
 
 interface BetterSqliteConnection {
   pragma(source: string): unknown;
+  close(): void;
 }
 
 export async function createDatabase(
@@ -36,18 +37,28 @@ export async function createDatabase(
         connection: BetterSqliteConnection,
         done: (err: Error | null, connection: unknown) => void,
       ) => {
-        connection.pragma('foreign_keys = ON');
-        connection.pragma('journal_mode = WAL');
-        connection.pragma('busy_timeout = 5000');
+        try {
+          connection.pragma('busy_timeout = 5000');
+          connection.pragma('foreign_keys = ON');
+          connection.pragma('journal_mode = WAL');
+        } catch (error) {
+          // Knex has not yet handed this connection to the pool.
+          connection.close();
+          done(error as Error, connection);
+          return;
+        }
         done(null, connection);
       },
     },
   });
 
-  await db.raw('PRAGMA foreign_keys = ON');
-  await db.raw('PRAGMA busy_timeout = 5000');
-  await db.raw('PRAGMA journal_mode = WAL');
-  return { db, filename };
+  try {
+    await db.raw('SELECT 1');
+    return { db, filename };
+  } catch (error) {
+    await db.destroy();
+    throw error;
+  }
 }
 
 export function resolveSqliteFilename(

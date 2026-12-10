@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDatabase } from '@legion-collective/core';
@@ -46,6 +46,36 @@ describe('runDbCommand', () => {
     expect(await db('conversations').where({ id: 'conv-1' }).first()).toBeTruthy();
     await db.destroy();
   });
+
+  it.each(['import', 'migrate'])(
+    '%s ignores the configured database before runtime startup',
+    async (command) => {
+      await writeFile(
+        join(dir, '.legion/config.local.json'),
+        JSON.stringify({ storage: { sql: { connection: '.legion/db/state.sqlite' } } }),
+      );
+      await runDbCommand([command, '--workspace', dir]);
+      expect((await readFile(join(dir, '.legion/.gitignore'), 'utf8')).trim().split('\n')).toEqual([
+        'db/state.sqlite',
+        'db/state.sqlite-wal',
+        'db/state.sqlite-shm',
+      ]);
+    },
+  );
+
+  it.each(['invalid JSON', 'directory'])(
+    'aborts force import before opening SQL on %s in local config',
+    async (kind) => {
+      const path = join(dir, '.legion/config.local.json');
+      await rm(path);
+      if (kind === 'directory') await mkdir(path);
+      else await writeFile(path, '{');
+      await expect(runDbCommand(['import', '--workspace', dir, '--force'])).rejects.toThrow(path);
+      await expect(access(join(dir, '.legion/legion.sqlite3'))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    },
+  );
 
   it('rejects a non-SQL workspace', async () => {
     await writeFile(

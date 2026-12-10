@@ -23,6 +23,7 @@ import {
   getConversationEventMetadata,
   parseConversationTimestampMs,
   resolveConversationTitle,
+  timestampIsAtOrAfter,
 } from './conversation-metadata.js';
 import type {
   ConversationMutationGuard,
@@ -31,6 +32,12 @@ import type {
 } from './ConversationStore.js';
 
 const conversationLocks = new WeakMap<object, Map<string, Promise<void>>>();
+
+function* batches<T>(items: T[], size: number): Generator<T[]> {
+  for (let offset = 0; offset < items.length; offset += size) {
+    yield items.slice(offset, offset + size);
+  }
+}
 
 export class SqlConversationStore implements ConversationStore {
   private readonly locks: Map<string, Promise<void>>;
@@ -95,7 +102,7 @@ export class SqlConversationStore implements ConversationStore {
   }
 
   async load(conversationId: string): Promise<ConversationData | null> {
-    return this.loadWith(this.db, conversationId);
+    return this.db.transaction((trx) => this.loadWith(trx, conversationId));
   }
 
   async exists(conversationId: string): Promise<boolean> {
@@ -105,17 +112,25 @@ export class SqlConversationStore implements ConversationStore {
 
   async importConversation(
     data: ConversationData,
-    executor: Knex | Knex.Transaction = this.db,
+    executor?: Knex | Knex.Transaction,
   ): Promise<void> {
-    await insertConversation(executor, structuredClone(data));
+    const snapshot = structuredClone(data);
+    if (executor?.isTransaction) await insertConversation(executor, snapshot);
+    else await (executor ?? this.db).transaction((trx) => insertConversation(trx, snapshot));
   }
 
   async list(filter: ConversationFilter = {}): Promise<ConversationMeta[]> {
-    const sinceMs =
-      filter.since === undefined ? undefined : parseConversationTimestampMs(filter.since);
-    if (filter.since !== undefined && sinceMs === undefined) return [];
+    const sinceMs = filter.since ? parseConversationTimestampMs(filter.since) : undefined;
+    if (filter.since && sinceMs === undefined) return [];
+    return this.db.transaction((trx) => this.listWith(trx, filter, sinceMs));
+  }
 
-    let query = this.db('conversations').select('*');
+  private async listWith(
+    trx: Knex.Transaction,
+    filter: ConversationFilter,
+    sinceMs?: number,
+  ): Promise<ConversationMeta[]> {
+    let query = trx('conversations').select('*');
     if ((filter.status ?? 'active') !== 'all') {
       query = query.where('status_effective', filter.status ?? 'active');
     }
@@ -141,29 +156,30 @@ export class SqlConversationStore implements ConversationStore {
       });
     }
 
-    const rows = (await query.orderBy([
+    const candidates = (await query.orderBy([
       { column: 'updated_at_ms', order: 'desc' },
       { column: 'id', order: 'asc' },
     ])) as ConversationRow[];
+    const { since } = filter;
+    const rows = since
+      ? candidates.filter((row) => timestampIsAtOrAfter(row.updated_at, since))
+      : candidates;
     const ids = rows.map((row) => row.id);
 
     const messageCounts = new Map<string, number>();
-    if (ids.length > 0) {
-      const countRows = (await this.db('messages')
+    const participants = new Map<string, string[]>();
+    for (const batch of batches(ids, 500)) {
+      const countRows = (await trx('messages')
         .select('conversation_id')
         .count('* as count')
-        .whereIn('conversation_id', ids)
+        .whereIn('conversation_id', batch)
         .groupBy('conversation_id')) as Array<{ conversation_id: string; count: number | string }>;
       for (const row of countRows) {
         messageCounts.set(row.conversation_id, Number(row.count));
       }
-    }
-
-    const participants = new Map<string, string[]>();
-    if (ids.length > 0) {
-      const participantRows = (await this.db('conversation_participants')
+      const participantRows = (await trx('conversation_participants')
         .select('*')
-        .whereIn('conversation_id', ids)
+        .whereIn('conversation_id', batch)
         .orderBy('first_seq', 'asc')) as ParticipantRow[];
       for (const row of participantRows) {
         const list = participants.get(row.conversation_id) ?? [];
@@ -225,37 +241,29 @@ export class SqlConversationStore implements ConversationStore {
     guard?: ConversationMutationGuard,
   ): Promise<ConversationMutationResult> {
     return withKeyedLock(this.locks, this.key(conversationId), async () => {
-      return this.db.transaction(async (trx) => {
+      const before = await this.load(conversationId);
+      assertMutationHead(before, conversationId, guard);
+      const candidate = structuredClone(await callback(structuredClone(before)));
+      if (candidate.id !== before.id) throw new Error('Conversation id is immutable');
+      if (!isDeepStrictEqual(candidate.origin, before.origin)) {
+        throw new Error('Conversation origin is immutable');
+      }
+      const changed = !isDeepStrictEqual(candidate, before);
+      await this.db.transaction(async (trx) => {
         const current = await this.loadWith(trx, conversationId);
-        if (!current) throw new ConversationNotFoundError(conversationId);
-        if (
-          guard?.expectedActiveBranchHead !== undefined &&
-          current.activeBranchHead !== guard.expectedActiveBranchHead
-        ) {
-          throw new Error(
-            `Conversation active branch head changed: expected ${guard.expectedActiveBranchHead}, got ${current.activeBranchHead}`,
-          );
-        }
-
-        const before = structuredClone(current);
-        const candidate = await callback(structuredClone(current));
-        if (candidate.id !== current.id) {
-          throw new Error('Conversation id is immutable');
-        }
-        if (!isDeepStrictEqual(candidate.origin, current.origin)) {
-          throw new Error('Conversation origin is immutable');
-        }
-        if (isDeepStrictEqual(candidate, current)) {
-          return { before, after: structuredClone(current), changed: false };
-        }
-
-        const beforeMetadata = getConversationEventMetadata(current);
+        assertMutationHead(current, conversationId, guard);
+        if (!isDeepStrictEqual(current, before))
+          throw new Error('Conversation changed during mutation');
+        if (!changed) return;
         if (guard?.signal?.aborted) {
           throw new Error('Conversation mutation aborted before persistence');
         }
-        const persisted = { ...candidate, updatedAt: nowIso() };
-        await this.persistDiff(trx, current, persisted);
-        const afterMetadata = getConversationEventMetadata(persisted);
+        candidate.updatedAt = nowIso();
+        await this.persistDiff(trx, current, candidate);
+      });
+      if (changed) {
+        const beforeMetadata = getConversationEventMetadata(before);
+        const afterMetadata = getConversationEventMetadata(candidate);
         if (!isDeepStrictEqual(beforeMetadata, afterMetadata)) {
           this.eventBus?.emit('conversation:updated', {
             conversationId,
@@ -263,8 +271,8 @@ export class SqlConversationStore implements ConversationStore {
             after: afterMetadata,
           });
         }
-        return { before, after: structuredClone(persisted), changed: true };
-      });
+      }
+      return { before, after: candidate, changed };
     });
   }
 
@@ -324,11 +332,11 @@ export class SqlConversationStore implements ConversationStore {
         if (!isDeepStrictEqual(message, current.messages[id])) {
           await trx('messages')
             .where({ conversation_id: persisted.id, id })
-            .update(messageFields(message));
+            .update(messageFields(persisted.id, id, message));
         }
       } else {
         nextSeq += 1;
-        await trx('messages').insert(messageToRow(message, nextSeq));
+        await trx('messages').insert({ ...messageFields(persisted.id, id, message), seq: nextSeq });
       }
     }
 
@@ -354,6 +362,22 @@ export class SqlConversationStore implements ConversationStore {
       messages[messageRow.id] = rowToMessage(messageRow);
     }
     return rowToConversation(row, messages);
+  }
+}
+
+function assertMutationHead(
+  conversation: ConversationData | null,
+  id: string,
+  guard?: ConversationMutationGuard,
+): asserts conversation is ConversationData {
+  if (!conversation) throw new ConversationNotFoundError(id);
+  if (
+    guard?.expectedActiveBranchHead !== undefined &&
+    guard.expectedActiveBranchHead !== conversation.activeBranchHead
+  ) {
+    throw new Error(
+      `Conversation active branch head changed: expected ${guard.expectedActiveBranchHead}, got ${conversation.activeBranchHead}`,
+    );
   }
 }
 
@@ -491,10 +515,17 @@ function rowToMetadata(row: ConversationRow, participants: string[]): Conversati
   };
 }
 
-function messageFields(message: MessageData): Record<string, unknown> {
+function messageFields(
+  conversationId: string,
+  id: string,
+  message: MessageData,
+): Record<string, unknown> {
+  if (id !== message.id || conversationId !== message.conversationId) {
+    throw new Error(`Message identity does not match its document key: ${conversationId}#${id}`);
+  }
   return {
-    id: message.id,
-    conversation_id: message.conversationId,
+    id,
+    conversation_id: conversationId,
     parent_id: message.parentId,
     sender_id: message.senderId,
     recipient_id: message.recipientId,
@@ -524,10 +555,6 @@ function messageFields(message: MessageData): Record<string, unknown> {
     usage_model_id: message.usage?.modelId ?? null,
     usage_provider_id: message.usage?.providerId ?? null,
   };
-}
-
-function messageToRow(message: MessageData, seq: number): Record<string, unknown> {
-  return { ...messageFields(message), seq };
 }
 
 function rowToMessage(row: MessageRow): MessageData {
@@ -578,14 +605,18 @@ async function insertConversation(
   data: ConversationData,
 ): Promise<void> {
   await executor('conversations').insert(conversationRow(data));
-  const messages = Object.values(data.messages);
-  if (messages.length > 0) {
+  let seq = 0;
+  // Even wide message rows stay below SQLite's 999-variable compatibility limit.
+  for (const batch of batches(Object.entries(data.messages), 25)) {
     await executor('messages').insert(
-      messages.map((message, index) => messageToRow(message, index + 1)),
+      batch.map(([key, message]) => ({
+        ...messageFields(data.id, key, message),
+        seq: ++seq,
+      })),
     );
   }
   await writeTags(executor, data.id, data.tags);
-  await writeParticipants(executor, data.id, computeParticipants(messages));
+  await writeParticipants(executor, data.id, computeParticipants(Object.values(data.messages)));
 }
 
 async function writeTags(
@@ -595,9 +626,9 @@ async function writeTags(
 ): Promise<void> {
   await executor('conversation_tags').where({ conversation_id: conversationId }).del();
   const uniqueTags = tags ? [...new Set(tags)] : [];
-  if (uniqueTags.length > 0) {
+  for (const batch of batches(uniqueTags, 300)) {
     await executor('conversation_tags').insert(
-      uniqueTags.map((tag) => ({ conversation_id: conversationId, tag })),
+      batch.map((tag) => ({ conversation_id: conversationId, tag })),
     );
   }
 }
@@ -608,12 +639,13 @@ async function writeParticipants(
   participants: string[],
 ): Promise<void> {
   await executor('conversation_participants').where({ conversation_id: conversationId }).del();
-  if (participants.length > 0) {
+  let firstSeq = 0;
+  for (const batch of batches(participants, 300)) {
     await executor('conversation_participants').insert(
-      participants.map((participantId, index) => ({
+      batch.map((participantId) => ({
         conversation_id: conversationId,
         participant_id: participantId,
-        first_seq: index + 1,
+        first_seq: ++firstSeq,
       })),
     );
   }
@@ -642,13 +674,21 @@ async function collectDescendantIds(
   rootId: string,
 ): Promise<string[]> {
   const descendants: string[] = [];
+  const visited = new Set([rootId]);
   let frontier = [rootId];
   while (frontier.length > 0) {
-    const rows = (await executor('conversations')
-      .select('id')
-      .whereIn('parent_conversation_id', frontier)) as Array<{ id: string }>;
-    const next = rows.map((row) => row.id);
-    descendants.push(...next);
+    const next: string[] = [];
+    for (const batch of batches(frontier, 500)) {
+      const rows = (await executor('conversations')
+        .select('id')
+        .whereIn('parent_conversation_id', batch)) as Array<{ id: string }>;
+      for (const { id } of rows) {
+        if (visited.has(id)) continue;
+        visited.add(id);
+        next.push(id);
+        descendants.push(id);
+      }
+    }
     frontier = next;
   }
   return descendants;

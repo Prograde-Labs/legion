@@ -1,5 +1,10 @@
 import { resolve } from 'node:path';
-import { createDatabase, importWorkspace, runMigrations } from '@legion-collective/core';
+import {
+  createDatabase,
+  ensureSqliteGitignored,
+  importWorkspace,
+  runMigrations,
+} from '@legion-collective/core';
 import { loadMergedConfig } from '../config.js';
 
 interface DbFlags {
@@ -27,6 +32,7 @@ export async function runDbCommand(argv: string[]): Promise<void> {
 
   const { db, filename } = await createDatabase(config.storage, workspaceRoot);
   try {
+    await ensureSqliteGitignored(legionRoot, filename);
     await runMigrations(db, { auto: true });
     if (command === 'import') {
       const result = await importWorkspace({

@@ -8,6 +8,7 @@ export * from './storage/MemoryStorage.js';
 export * from './storage/FileStorage.js';
 export * from './storage/Backend.js';
 export * from './storage/sql/Database.js';
+export { ensureSqliteGitignored } from './storage/sql/gitignore.js';
 export * from './storage/sql/Migrations.js';
 export * from './storage/sql/SqlStorage.js';
 export * from './storage/sql/Import.js';

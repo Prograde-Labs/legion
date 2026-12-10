@@ -178,6 +178,154 @@ describe('SqlConversationStore mutations', () => {
     expect(Object.keys(loaded!.messages)).toEqual(['m1']);
   });
 
+  it.each(['load', 'list'])('%s sees one snapshot across a queued write', async (operation) => {
+    const id = await createEmpty();
+    let writer: Promise<void> | undefined;
+    db.once('query-response', () => {
+      writer = db.transaction(async (trx) => {
+        await trx('conversations')
+          .where({ id })
+          .update({ active_branch_head: 'm1', title: 'updated' });
+        await trx('messages').insert({
+          id: 'm1',
+          conversation_id: id,
+          seq: 1,
+          sender_id: 'a',
+          recipient_id: 'b',
+          role: 'user',
+          content: 'hi',
+          status: 'active',
+          timestamp: '2026-01-01T00:00:00Z',
+          timestamp_ms: Date.UTC(2026, 0, 1),
+        });
+        await trx('conversation_participants').insert({
+          conversation_id: id,
+          participant_id: 'a',
+          first_seq: 1,
+        });
+      });
+    });
+    if (operation === 'load') {
+      const snapshot = await store.load(id);
+      await writer;
+      expect(snapshot?.activeBranchHead).toBe('');
+      expect(snapshot?.messages).toEqual({});
+    } else {
+      const [meta] = await store.list();
+      await writer;
+      expect(meta.title).toBeUndefined();
+      expect(meta.messageCount).toBe(0);
+      expect(meta.participants).toEqual([]);
+    }
+  });
+
+  it('permits backend reads in callbacks and publishes metadata after commit', async () => {
+    const id = await createEmpty();
+    const bus = new EventBus();
+    const order: string[] = [];
+    db.on('query', ({ sql }) => {
+      if (sql.startsWith('COMMIT')) order.push('commit');
+    });
+    bus.on('conversation:updated', () => order.push('event'));
+    await new SqlConversationStore(db, bus).mutate(id, async (doc) => {
+      expect(await store.load(id)).toEqual(doc);
+      return { ...doc, title: 'updated' };
+    });
+    expect(order.slice(-2)).toEqual(['commit', 'event']);
+  });
+
+  it('revalidates callback input before writing', async () => {
+    const id = await createEmpty();
+    await expect(
+      store.mutate(id, async (doc) => {
+        await db('conversations').where({ id }).update({ title: 'other writer' });
+        return { ...doc, title: 'stale' };
+      }),
+    ).rejects.toThrow(/changed/);
+    expect((await store.load(id))?.title).toBe('other writer');
+  });
+
+  it('scopes reused message IDs to each document on import and mutation', async () => {
+    const first = await createEmpty();
+    const doc = (await store.load(first))!;
+    const second = 'second';
+    await store.appendMessage(first, message('shared', first));
+    await store.importConversation({
+      ...doc,
+      id: second,
+      messages: { shared: message('shared', second) },
+    });
+    await store.updateMessage(second, 'shared', { content: 'second only' });
+    expect((await store.load(first))?.messages.shared.content).toBe('shared');
+    expect((await store.load(second))?.messages.shared.content).toBe('second only');
+    await store.mutate(second, (value) => ({ ...value, messages: {} }));
+    expect((await store.load(first))?.messages.shared).toBeTruthy();
+  });
+
+  it('rejects foreign owners and mismatched message keys without partial writes', async () => {
+    const first = await createEmpty();
+    const second = await createEmpty();
+    await expect(store.appendMessage(first, message('wrong', second))).rejects.toThrow(/identity/);
+    await store.appendMessage(first, message('ok', first));
+    await expect(store.updateMessage(first, 'ok', { conversationId: second })).rejects.toThrow(
+      /identity/,
+    );
+    await expect(store.updateMessage(first, 'ok', { id: 'new' })).rejects.toThrow(/identity/);
+    const doc = (await store.load(first))!;
+    await expect(
+      store.importConversation({
+        ...doc,
+        id: 'third',
+        messages: { alias: message('real', 'third') },
+      }),
+    ).rejects.toThrow(/identity/);
+    expect(await store.exists('third')).toBe(false);
+    expect((await store.load(second))?.messages).toEqual({});
+    expect(Object.keys(doc.messages)).toEqual(['ok']);
+  });
+
+  it('rolls back a standalone import on an index write failure', async () => {
+    const id = await createEmpty();
+    const doc = (await store.load(id))!;
+    await db.raw(
+      "CREATE TRIGGER reject_tag BEFORE INSERT ON conversation_tags BEGIN SELECT RAISE(ABORT, 'bad tag'); END",
+    );
+    await expect(store.importConversation({ ...doc, id: 'failed', tags: ['tag'] })).rejects.toThrow(
+      'bad tag',
+    );
+    expect(await store.exists('failed')).toBe(false);
+  });
+
+  it('imports more than 500 messages, tags and participants', async () => {
+    const template = (await store.load(await createEmpty()))!;
+    const keys = Array.from({ length: 501 }, (_, n) => `item-${n}`);
+    const messages = Object.fromEntries(
+      keys.map((key) => [key, { ...message(key, 'long'), senderId: key }]),
+    );
+    const doc = { ...template, id: 'long', tags: keys, messages };
+    await store.importConversation(doc);
+    expect(await store.load(doc.id)).toEqual(doc);
+    const [meta] = await store.list({ tags: ['item-500'], participantId: 'item-500' });
+    expect(meta.messageCount).toBe(501);
+    expect(meta.participants).toHaveLength(502);
+  });
+
+  it('deletes an imported parent cycle once per document', async () => {
+    const template = (await store.load(await createEmpty()))!;
+    await store.importConversation({ ...template, id: 'a', parentConversationId: 'b' });
+    await store.importConversation({ ...template, id: 'b', parentConversationId: 'a' });
+    // Bound the regression: a looping traversal must fail rather than hang teardown.
+    let reads = 0;
+    db.on('query', ({ sql }) => {
+      if (sql.includes('where `parent_conversation_id` in') && ++reads > 4)
+        throw new Error('revisited cycle');
+    });
+    await store.delete('a');
+    expect(await store.exists('a')).toBe(false);
+    expect(await store.exists('b')).toBe(false);
+    expect(await store.exists(template.id)).toBe(true);
+  });
+
   it('rejects a stale active branch guard before writing', async () => {
     const id = await createEmpty();
     await expect(
@@ -381,6 +529,35 @@ describe('SqlConversationStore listing', () => {
     ]);
   });
 
+  it('lists counts and participants across multiple ID batches', async () => {
+    const template = await store.create({
+      schemaVersion: '2.0',
+      activeBranchHead: '',
+      messages: {},
+    });
+    const header = await db('conversations').where({ id: template.id }).first();
+    const ids = Array.from({ length: 1001 }, (_, n) => `batch-${n}`);
+    await db.batchInsert(
+      'conversations',
+      ids.map((id) => ({ ...header, id })),
+      50,
+    );
+    for (const id of [ids[0], ids[500], ids[1000]]) {
+      await store.appendMessage(id, message('m1', id, id));
+    }
+    db.on('query', ({ bindings }) => {
+      if (bindings?.length > 999) throw new Error('Exceeded the portable SQLite variable limit');
+    });
+    const metadata = await store.list();
+    expect(metadata).toHaveLength(1002);
+    for (const id of [ids[0], ids[500], ids[1000]]) {
+      expect(metadata.find((meta) => meta.id === id)).toMatchObject({
+        messageCount: 1,
+        participants: [id, 'operator'],
+      });
+    }
+  });
+
   it('matches FileConversationStore list output for the same documents', async () => {
     const documents = [
       {
@@ -425,6 +602,8 @@ describe('SqlConversationStore listing', () => {
 
     const filters = [
       {},
+      { since: '' },
+      { since: '2026-01-03T00:00:00.0001Z' },
       { status: 'all' as const },
       { status: 'all' as const, includeSubThreads: true },
       { tags: ['one'] },

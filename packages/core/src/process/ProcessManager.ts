@@ -626,9 +626,10 @@ export class ProcessManager {
         throw new Error(`Cannot delete running process ${id}; call stop() first`);
       }
     }
-    this.live.delete(id);
     const dir = join(this.workspaceRoot, '.legion', 'processes', id);
     await rm(dir, { recursive: true, force: true });
+    await this.storage.delete(`${id}/meta.json`);
+    this.live.delete(id);
   }
 
   async shutdown(graceMs = 3000): Promise<void> {

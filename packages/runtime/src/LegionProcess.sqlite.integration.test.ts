@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { BOOTSTRAP_OPERATOR_ID } from '@legion-collective/core';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LegionProcess } from './LegionProcess.js';
@@ -77,5 +78,40 @@ describe('LegionProcess SQLite backend', () => {
 
     const gitignore = await readFile(join(workspaceRoot, '.legion', '.gitignore'), 'utf8');
     expect(gitignore).toContain('legion.sqlite3');
+  });
+
+  it('keeps the file operator credential when seeding an empty SQL collective', async () => {
+    const root = join(workspaceRoot, '.legion');
+    await mkdir(root);
+    await writeFile(
+      join(root, 'config.json'),
+      JSON.stringify({ version: '2', server: { port: 0 } }),
+    );
+    process_ = await LegionProcess.start(workspaceRoot);
+    await process_.stop();
+    process_ = undefined;
+    process.env.LEGION_BOOTSTRAP_PASSWORD = 'replacement';
+    await writeFile(
+      join(root, 'config.local.json'),
+      JSON.stringify({ storage: { backend: 'sql' } }),
+    );
+    process_ = await LegionProcess.start(workspaceRoot);
+    expect(process_.collective.get(BOOTSTRAP_OPERATOR_ID)).toBeTruthy();
+    expect(await process_.credentials.verify(BOOTSTRAP_OPERATOR_ID, 'test-password')).toBe(true);
+  });
+
+  it('closes the migrated SQLite database if startup subsequently fails', async () => {
+    const root = join(workspaceRoot, '.legion');
+    await mkdir(root);
+    await writeFile(
+      join(root, 'config.json'),
+      JSON.stringify({ version: '2', storage: { backend: 'sql' } }),
+    );
+    await writeFile(join(root, 'credentials.json'), '{');
+    await expect(LegionProcess.start(workspaceRoot)).rejects.toThrow();
+    await access(join(root, 'legion.sqlite3'));
+    await expect(access(join(root, 'legion.sqlite3-wal'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
   });
 });

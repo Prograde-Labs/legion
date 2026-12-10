@@ -59,7 +59,7 @@ reworking callers.
   (`collective/participants/<id>.json`), process metadata
   (`processes/<id>/meta.json`), pending approvals
   (`pending-approvals/registry.json`), and service namespaces (`services/<id>/...`).
-- Credentials (`credentials.json`), secrets (`secrets.json`), system providers under
+- Credentials (`credentials.json`), secrets (`secrets/secrets.json`), system providers under
   `~/.config/legion`, and process output bytes are separate.
 
 ## Decisions
@@ -157,7 +157,8 @@ Rules:
 - Any client other than `better-sqlite3` fails fast with a clear "not yet supported"
   error in this cut.
 - Configuration is merged from workspace `config.json` and `config.local.json` as today.
-  The SQLite filename is added to `.legion/.gitignore` on startup.
+  Startup and both `db` commands add the SQLite filename and sidecars to
+  `.legion/.gitignore` when the database is under `.legion/`.
 
 ### Runtime wiring
 
@@ -254,7 +255,7 @@ before the recipient, and keep the first occurrence.
 
 | Column              | Type                  | Notes                            |
 | ------------------- | --------------------- | -------------------------------- |
-| `id`                | varchar(255) PK       | Message id                       |
+| `id`                | varchar(255) NOT NULL | Message map key within its owner |
 | `conversation_id`   | varchar(255) NOT NULL | FK, `ON DELETE CASCADE`          |
 | `seq`               | bigint NOT NULL       | Per-conversation insertion order |
 | `parent_id`         | varchar(255)          | Nullable                         |
@@ -287,6 +288,8 @@ before the recipient, and keep the first occurrence.
 
 Indexes:
 
+- Primary key `(conversation_id, id)`. Embedded identity must match the document
+  owner and map key when importing or mutating.
 - Unique `(conversation_id, seq)` — deterministic message assembly and ordering.
 - `(conversation_id, timestamp_ms)` — future usage/query work.
 
@@ -337,17 +340,18 @@ set, and in one transaction:
 
 ### `load`
 
-Query the conversation row, then messages ordered by `seq`. Parse JSON fields, rebuild
+In one read snapshot, query the conversation row, then messages ordered by `seq`. Parse JSON fields, rebuild
 the `messages` map, and return `ConversationData`. Return `null` if the row is absent.
 
 ### `mutate`
 
-Under an in-process keyed lock and one transaction:
+Under an in-process keyed lock:
 
 1. Load the current document.
 2. Check `expectedActiveBranchHead` if provided.
-3. Clone `before`; run the callback on a clone; reject id or origin changes.
-4. If `isDeepStrictEqual(candidate, current)`, return `changed: false`.
+3. Release the read transaction and run the callback on a clone; reject id or origin changes.
+4. Open a write transaction, reload and revalidate the snapshot and head guard.
+   If the candidate is unchanged, return `changed: false`; otherwise check the abort signal.
 5. Set `updatedAt` to now and update `updated_at_ms`.
 6. Diff and persist:
    - Update the conversation row's scalar and JSON columns.
@@ -355,7 +359,7 @@ Under an in-process keyed lock and one transaction:
    - Diff messages by id: insert new messages with `seq = MAX(seq) + 1` (in callback
      iteration order), update changed rows, delete removed rows.
    - Recompute `conversation_participants` from all messages in `seq` order.
-7. Emit `conversation:updated` when `getConversationEventMetadata` differs.
+7. After commit, emit `conversation:updated` when `getConversationEventMetadata` differs.
 8. Return `{ before, after, changed }`.
 
 `appendMessage`, `updateMessage`, and `updateHead` continue to delegate to `mutate`, so
@@ -366,13 +370,15 @@ and participants. `listByParent` queries by parent id and loads each document.
 
 ### `list`
 
-A single indexed query plus batched metadata:
+A single read snapshot containing an indexed query plus batched metadata:
 
 - Status: `status_effective` compared to the requested status; `all` skips the
   condition.
 - `includeSubThreads`: `parent_conversation_id IS NULL` unless true.
-- `since`: validated with the existing strict ISO parser and compared against
-  `updated_at_ms`. An unparseable value returns `[]`, matching current behavior.
+- `since`: an empty string means no filter. Validate non-empty values with the
+  strict ISO parser; use `updated_at_ms` to select candidates and the file
+  store's exact timestamp comparison to resolve fractional seconds. An
+  unparseable non-empty value returns `[]`.
 - Tags: one `EXISTS` per requested tag (AND semantics).
 - Participant: `EXISTS` in `conversation_participants`.
 
@@ -407,7 +413,8 @@ Use knex's migrator with an in-code migration source in
 `{ name, up(knex), down(knex) }`. This avoids ESM and compiled-directory resolution
 problems. Knex owns `knex_migrations` and `knex_migrations_lock`.
 
-The first migration, `001_initial_schema`, creates all tables and indexes above.
+The first migration, `001-initial-schema`, creates the tables and initial indexes.
+`002-conversation-message-key` upgrades existing rows to the per-document primary key.
 Migrations are forward-only in normal operation; `down` exists for dev/test rollback.
 
 ### Startup
@@ -448,9 +455,11 @@ Steps:
 3. With `--force`, delete rows from `messages`, `conversation_tags`,
    `conversation_participants`, `conversations`, and `storage` in FK-safe order.
 4. Recursively walk the file KV tree, skipping `conversations/`, `credentials.json`,
-   `secrets.json`, `config.json`, `config.local.json`, `.gitignore`, and the SQLite
+   `secrets/`, legacy `secrets.json`, `processes/<id>/output.log`, `config.json`,
+   `config.local.json`, `.gitignore`, and the SQLite
    database file plus its `-wal`/`-shm` sidecars. An entry whose `list()` throws
-   `ENOTDIR` is treated as a file and copied. Copy each key/value into `storage`.
+   `ENOTDIR` is treated as a file and copied. Copy each remaining key/value,
+   including `processes/<id>/meta.json`, into `storage`.
 5. List `conversations/`, load each document, and insert it through
    `SqlConversationStore.importConversation(data)`, preserving id, timestamps,
    messages, and message order.

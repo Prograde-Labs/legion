@@ -55,7 +55,9 @@ Storage defaults to files under `.legion/`. To run against SQLite, opt in with:
 }
 ```
 
-The database file is gitignored automatically. Run `legion db migrate` to apply
+Startup and both `db` commands add the database and its SQLite sidecars to
+`.legion/.gitignore` when the database lives under `.legion/`. For a database
+elsewhere, manage its ignore entries yourself. Run `legion db migrate` to apply
 migrations manually, and `legion db import` once to copy an existing file-backed
 workspace into SQL. `legion db import --force` replaces a non-empty database.
 
