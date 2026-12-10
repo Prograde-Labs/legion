@@ -205,6 +205,20 @@ export class SqlConversationStore implements ConversationStore {
     return results;
   }
 
+  async delete(conversationId: string): Promise<void> {
+    await withKeyedLock(this.locks, this.key(conversationId), async () => {
+      await this.db.transaction(async (trx) => {
+        const root = await trx('conversations').where({ id: conversationId }).first('id');
+        if (!root) return;
+        const descendants = await collectDescendantIds(trx, conversationId);
+        for (const id of descendants.reverse()) {
+          await trx('conversations').where({ id }).del();
+        }
+        await trx('conversations').where({ id: conversationId }).del();
+      });
+    });
+  }
+
   async mutate(
     conversationId: string,
     callback: (conversation: ConversationData) => ConversationData | Promise<ConversationData>,
@@ -621,4 +635,21 @@ function participantsFromRows(rows: Array<{ sender_id: string; recipient_id: str
     participants.add(row.recipient_id);
   }
   return [...participants];
+}
+
+async function collectDescendantIds(
+  executor: Knex | Knex.Transaction,
+  rootId: string,
+): Promise<string[]> {
+  const descendants: string[] = [];
+  let frontier = [rootId];
+  while (frontier.length > 0) {
+    const rows = (await executor('conversations')
+      .select('id')
+      .whereIn('parent_conversation_id', frontier)) as Array<{ id: string }>;
+    const next = rows.map((row) => row.id);
+    descendants.push(...next);
+    frontier = next;
+  }
+  return descendants;
 }
