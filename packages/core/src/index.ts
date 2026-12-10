@@ -11,6 +11,7 @@ export * from './conversation/conversation-ops.js';
 export * from './conversation/conversation-metadata.js';
 export * from './conversation/ConversationStore.js';
 export * from './conversation/FileConversationStore.js';
+export * from './conversation/SqlConversationStore.js';
 export * from './conversation/ConversationThread.js';
 export * from './collective/Collective.js';
 export * from './collective/default-participants.js';

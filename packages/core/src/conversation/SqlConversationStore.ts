@@ -1,0 +1,365 @@
+import { isDeepStrictEqual } from 'node:util';
+import type { Knex } from 'knex';
+import type {
+  ConversationData,
+  ConversationEventMetadata,
+  ConversationOrigin,
+  ConversationStatus,
+  JSONValue,
+  MessageData,
+  MessageRole,
+  MessageStatus,
+  MessageType,
+  ToolCallData,
+  ToolCallResult,
+} from '@legion-collective/types';
+import { ConversationNotFoundError } from '../errors/LegionError.js';
+import type { EventBus } from '../events/EventBus.js';
+import { withKeyedLock } from '../storage/keyed-lock.js';
+import { createConversationId, nowIso } from '../util/ids.js';
+import { getConversationEventMetadata } from './conversation-metadata.js';
+import type {
+  ConversationMutationGuard,
+  ConversationMutationResult,
+  ConversationStore,
+} from './ConversationStore.js';
+
+const conversationLocks = new WeakMap<object, Map<string, Promise<void>>>();
+
+export class SqlConversationStore implements ConversationStore {
+  private readonly locks: Map<string, Promise<void>>;
+
+  constructor(
+    private db: Knex,
+    private eventBus?: EventBus,
+  ) {
+    let locks = conversationLocks.get(db);
+    if (!locks) {
+      locks = new Map();
+      conversationLocks.set(db, locks);
+    }
+    this.locks = locks;
+  }
+
+  private key(conversationId: string): string {
+    return `conversations/${conversationId}`;
+  }
+
+  async create(
+    data: Omit<ConversationData, 'id' | 'createdAt' | 'updatedAt'>,
+    guard?: ConversationMutationGuard,
+  ): Promise<ConversationData> {
+    if (guard?.signal?.aborted) throw new Error('Conversation creation aborted before persistence');
+    const parentConversationId = data.parentConversationId;
+    const now = nowIso();
+    const id = createConversationId();
+    const messages: Record<string, MessageData> = {};
+    for (const [messageId, message] of Object.entries(data.messages ?? {})) {
+      messages[messageId] = { ...message, conversationId: id };
+    }
+    const conversation: ConversationData = {
+      ...data,
+      messages,
+      id,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const persist = async (): Promise<ConversationData> => {
+      if (guard?.signal?.aborted) {
+        throw new Error('Conversation creation aborted before persistence');
+      }
+      await this.db.transaction(async (trx) => {
+        if (parentConversationId) {
+          const parent = await trx('conversations').where({ id: parentConversationId }).first('id');
+          if (!parent) throw new ConversationNotFoundError(parentConversationId);
+        }
+        await insertConversation(trx, conversation);
+      });
+      return conversation;
+    };
+
+    const persisted = parentConversationId
+      ? await withKeyedLock(this.locks, this.key(parentConversationId), persist)
+      : await persist();
+    this.eventBus?.emit('conversation:created', {
+      conversation: getConversationEventMetadata(persisted),
+    });
+    return structuredClone(persisted);
+  }
+
+  async load(conversationId: string): Promise<ConversationData | null> {
+    return this.loadWith(this.db, conversationId);
+  }
+
+  async exists(conversationId: string): Promise<boolean> {
+    const row = await this.db('conversations').where({ id: conversationId }).first('id');
+    return Boolean(row);
+  }
+
+  private async loadWith(
+    executor: Knex | Knex.Transaction,
+    conversationId: string,
+  ): Promise<ConversationData | null> {
+    const row = (await executor('conversations').where({ id: conversationId }).first()) as
+      ConversationRow | undefined;
+    if (!row) return null;
+    const messageRows = (await executor('messages')
+      .where({ conversation_id: conversationId })
+      .orderBy('seq', 'asc')) as MessageRow[];
+    const messages: Record<string, MessageData> = {};
+    for (const messageRow of messageRows) {
+      messages[messageRow.id] = rowToMessage(messageRow);
+    }
+    return rowToConversation(row, messages);
+  }
+}
+
+interface ConversationRow {
+  id: string;
+  schema_version: string;
+  created_at: string;
+  updated_at: string;
+  updated_at_ms: number | string;
+  title: string | null;
+  status: string | null;
+  status_effective: string;
+  active_branch_head: string;
+  parent_conversation_id: string | null;
+  parent_tool_call_id: string | null;
+  origin_json: string | null;
+  titles_json: string | null;
+  tags_json: string | null;
+  middleware_state_json: string | null;
+}
+
+interface MessageRow {
+  id: string;
+  conversation_id: string;
+  seq: number | string;
+  parent_id: string | null;
+  sender_id: string;
+  recipient_id: string;
+  reply_to: string | null;
+  role: string;
+  content: string;
+  reasoning: string | null;
+  type: string | null;
+  status: string;
+  timestamp: string;
+  timestamp_ms: number | string;
+  internal: number | boolean | null;
+  edit_of: string | null;
+  superseded_by: string | null;
+  pruned_at: string | null;
+  pruned_by: string | null;
+  compacts_json: string | null;
+  tool_calls_json: string | null;
+  tool_results_json: string | null;
+  usage_input: number | string | null;
+  usage_output: number | string | null;
+  usage_reasoning: number | string | null;
+  usage_cache_read: number | string | null;
+  usage_cache_write: number | string | null;
+  usage_cost: number | string | null;
+  usage_model_id: string | null;
+  usage_provider_id: string | null;
+}
+
+function toEpochMs(value: string): number {
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+function parseJson<T>(value: string | null): T | undefined {
+  return value === null ? undefined : (JSON.parse(value) as T);
+}
+
+function conversationRow(data: ConversationData): Record<string, unknown> {
+  return {
+    id: data.id,
+    schema_version: data.schemaVersion,
+    created_at: data.createdAt,
+    updated_at: data.updatedAt,
+    updated_at_ms: toEpochMs(data.updatedAt),
+    title: data.title ?? null,
+    status: data.status ?? null,
+    status_effective: data.status ?? 'active',
+    active_branch_head: data.activeBranchHead,
+    parent_conversation_id: data.parentConversationId ?? null,
+    parent_tool_call_id: data.parentToolCallId ?? null,
+    origin_json: data.origin === undefined ? null : JSON.stringify(data.origin),
+    titles_json: data.titles === undefined ? null : JSON.stringify(data.titles),
+    tags_json: data.tags === undefined ? null : JSON.stringify(data.tags),
+    middleware_state_json:
+      data.middlewareState === undefined ? null : JSON.stringify(data.middlewareState),
+  };
+}
+
+function rowToConversation(
+  row: ConversationRow,
+  messages: Record<string, MessageData>,
+): ConversationData {
+  const conversation: ConversationData = {
+    id: row.id,
+    schemaVersion: row.schema_version as ConversationData['schemaVersion'],
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    activeBranchHead: row.active_branch_head,
+    messages,
+  };
+  if (row.title !== null) conversation.title = row.title;
+  const titles = parseJson<Record<string, string>>(row.titles_json);
+  if (titles !== undefined) conversation.titles = titles;
+  if (row.status !== null) conversation.status = row.status as ConversationStatus;
+  const tags = parseJson<string[]>(row.tags_json);
+  if (tags !== undefined) conversation.tags = tags;
+  const origin = parseJson<ConversationOrigin>(row.origin_json);
+  if (origin !== undefined) conversation.origin = origin;
+  const middlewareState = parseJson<Record<string, Record<string, JSONValue>>>(
+    row.middleware_state_json,
+  );
+  if (middlewareState !== undefined) conversation.middlewareState = middlewareState;
+  if (row.parent_conversation_id !== null) {
+    conversation.parentConversationId = row.parent_conversation_id;
+  }
+  if (row.parent_tool_call_id !== null) conversation.parentToolCallId = row.parent_tool_call_id;
+  return conversation;
+}
+
+function messageFields(message: MessageData): Record<string, unknown> {
+  return {
+    id: message.id,
+    conversation_id: message.conversationId,
+    parent_id: message.parentId,
+    sender_id: message.senderId,
+    recipient_id: message.recipientId,
+    reply_to: message.replyTo ?? null,
+    role: message.role,
+    content: message.content,
+    reasoning: message.reasoning ?? null,
+    type: message.type ?? null,
+    status: message.status,
+    timestamp: message.timestamp,
+    timestamp_ms: toEpochMs(message.timestamp),
+    internal: message.internal === undefined ? null : message.internal ? 1 : 0,
+    edit_of: message.editOf ?? null,
+    superseded_by: message.supersededBy ?? null,
+    pruned_at: message.prunedAt ?? null,
+    pruned_by: message.prunedBy ?? null,
+    compacts_json: message.compacts === undefined ? null : JSON.stringify(message.compacts),
+    tool_calls_json: message.toolCalls === undefined ? null : JSON.stringify(message.toolCalls),
+    tool_results_json:
+      message.toolResults === undefined ? null : JSON.stringify(message.toolResults),
+    usage_input: message.usage?.input ?? null,
+    usage_output: message.usage?.output ?? null,
+    usage_reasoning: message.usage?.reasoning ?? null,
+    usage_cache_read: message.usage?.cache.read ?? null,
+    usage_cache_write: message.usage?.cache.write ?? null,
+    usage_cost: message.usage?.cost ?? null,
+    usage_model_id: message.usage?.modelId ?? null,
+    usage_provider_id: message.usage?.providerId ?? null,
+  };
+}
+
+function messageToRow(message: MessageData, seq: number): Record<string, unknown> {
+  return { ...messageFields(message), seq };
+}
+
+function rowToMessage(row: MessageRow): MessageData {
+  const message: MessageData = {
+    id: row.id,
+    parentId: row.parent_id ?? null,
+    conversationId: row.conversation_id,
+    senderId: row.sender_id,
+    recipientId: row.recipient_id,
+    role: row.role as MessageRole,
+    content: row.content,
+    status: row.status as MessageStatus,
+    timestamp: row.timestamp,
+  };
+  if (row.reply_to !== null) message.replyTo = row.reply_to;
+  if (row.reasoning !== null) message.reasoning = row.reasoning;
+  if (row.type !== null) message.type = row.type as MessageType;
+  if (row.internal !== null) message.internal = Boolean(row.internal);
+  if (row.edit_of !== null) message.editOf = row.edit_of;
+  if (row.superseded_by !== null) message.supersededBy = row.superseded_by;
+  if (row.pruned_at !== null) message.prunedAt = row.pruned_at;
+  if (row.pruned_by !== null) message.prunedBy = row.pruned_by;
+  const compacts = parseJson<string[]>(row.compacts_json);
+  if (compacts !== undefined) message.compacts = compacts;
+  const toolCalls = parseJson<ToolCallData[]>(row.tool_calls_json);
+  if (toolCalls !== undefined) message.toolCalls = toolCalls;
+  const toolResults = parseJson<ToolCallResult[]>(row.tool_results_json);
+  if (toolResults !== undefined) message.toolResults = toolResults;
+  if (row.usage_model_id !== null) {
+    message.usage = {
+      input: Number(row.usage_input ?? 0),
+      output: Number(row.usage_output ?? 0),
+      reasoning: Number(row.usage_reasoning ?? 0),
+      cache: {
+        read: Number(row.usage_cache_read ?? 0),
+        write: Number(row.usage_cache_write ?? 0),
+      },
+      cost: Number(row.usage_cost ?? 0),
+      modelId: row.usage_model_id,
+      providerId: row.usage_provider_id ?? '',
+    };
+  }
+  return message;
+}
+
+async function insertConversation(
+  executor: Knex | Knex.Transaction,
+  data: ConversationData,
+): Promise<void> {
+  await executor('conversations').insert(conversationRow(data));
+  const messages = Object.values(data.messages);
+  if (messages.length > 0) {
+    await executor('messages').insert(
+      messages.map((message, index) => messageToRow(message, index + 1)),
+    );
+  }
+  await writeTags(executor, data.id, data.tags);
+  await writeParticipants(executor, data.id, computeParticipants(messages));
+}
+
+async function writeTags(
+  executor: Knex | Knex.Transaction,
+  conversationId: string,
+  tags: string[] | undefined,
+): Promise<void> {
+  await executor('conversation_tags').where({ conversation_id: conversationId }).del();
+  const uniqueTags = tags ? [...new Set(tags)] : [];
+  if (uniqueTags.length > 0) {
+    await executor('conversation_tags').insert(
+      uniqueTags.map((tag) => ({ conversation_id: conversationId, tag })),
+    );
+  }
+}
+
+async function writeParticipants(
+  executor: Knex | Knex.Transaction,
+  conversationId: string,
+  participants: string[],
+): Promise<void> {
+  await executor('conversation_participants').where({ conversation_id: conversationId }).del();
+  if (participants.length > 0) {
+    await executor('conversation_participants').insert(
+      participants.map((participantId, index) => ({
+        conversation_id: conversationId,
+        participant_id: participantId,
+        first_seq: index + 1,
+      })),
+    );
+  }
+}
+
+function computeParticipants(messages: MessageData[]): string[] {
+  const participants = new Set<string>();
+  for (const message of messages) {
+    participants.add(message.senderId);
+    participants.add(message.recipientId);
+  }
+  return [...participants];
+}
