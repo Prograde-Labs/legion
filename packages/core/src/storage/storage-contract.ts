@@ -48,6 +48,14 @@ export function runStorageContract(name: string, makeStorage: () => Promise<Stor
       expect(await storage.list('missing')).toEqual([]);
     });
 
+    it('lists case-sensitively', async () => {
+      const { storage } = handle;
+      await storage.write('d/b.txt', '1');
+      await storage.write('D/a.txt', '2');
+      expect((await storage.list('d')).sort()).toEqual(['b.txt']);
+      expect((await storage.list('D')).sort()).toEqual(['a.txt']);
+    });
+
     it('round-trips JSON with pretty printing', async () => {
       const { storage } = handle;
       await storage.writeJson('obj.json', { x: 1 });

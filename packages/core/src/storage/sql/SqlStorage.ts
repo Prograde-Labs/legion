@@ -9,10 +9,6 @@ function joinKey(prefix: string, key: string): string {
   return `${prefix.replace(/\/$/, '')}/${key}`;
 }
 
-function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, (character) => `\\${character}`);
-}
-
 export class SqlStorage implements Storage {
   constructor(
     private db: Knex,
@@ -55,10 +51,14 @@ export class SqlStorage implements Storage {
 
   async list(prefix: string): Promise<string[]> {
     const base = this.full(prefix).replace(/\/+$/, '');
-    const pattern = base ? `${escapeLike(base)}/%` : '%';
-    const rows = (await this.db('storage')
-      .select('key')
-      .whereRaw("?? LIKE ? ESCAPE '\\'", ['key', pattern])) as Array<{ key: string }>;
+    // SQLite substr() counts code points, not UTF-16 units, so measure the
+    // prefix as code points to match keys containing non-BMP characters.
+    const query = this.db('storage').select('key');
+    const rows = (
+      base
+        ? await query.whereRaw('substr(??, 1, ?) = ?', ['key', [...base].length + 1, `${base}/`])
+        : await query
+    ) as Array<{ key: string }>;
 
     const children = new Set<string>();
     for (const row of rows) {
