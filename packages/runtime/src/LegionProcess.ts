@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ToolPolicy } from '@legion-collective/types';
 import {
@@ -58,12 +57,6 @@ import {
   // MCP
   loadMCPSources,
   type ToolSource,
-  // Environment
-  deepMerge,
-  mergeEnvironmentConfig,
-  validateEnvironmentConfig,
-  resolveEnvironment,
-  validateEnvironmentAllowList,
   // Types
   type WorkspaceConfig,
   type ToolContext,
@@ -76,15 +69,22 @@ import {
 } from '@legion-collective/core';
 import type {
   ConnectorConfig,
-  EnvironmentConfig,
-  LocalConfig,
   MCPServerConfig,
   ParticipantConfig,
   RoutingConfig,
   StreamChunk,
-  SystemConfig,
   MiddlewareDiagnostic,
 } from '@legion-collective/types';
+import {
+  deepMerge,
+  ensureGitignored,
+  loadEffectiveWorkspaceConfig,
+  loadLocalConfig,
+  loadMergedConfig,
+  loadSystemConfig,
+  loadWorkspaceConfig,
+  writeJsonFile,
+} from './config.js';
 import { WebConnector } from './server/WebConnector.js';
 import { createRuntimeTools } from './server/runtime-tools.js';
 
@@ -123,27 +123,15 @@ export class LegionProcess {
   static async start(workspaceRoot: string, options: StartOptions = {}): Promise<LegionProcess> {
     // ── Step 1: Read system, workspace, and workspace-local config ───────────
     const systemConfigDir = join(homedir(), '.config', 'legion');
-    const systemConfig = await loadSystemConfig();
-    const workspaceConfig = await loadWorkspaceConfig(workspaceRoot);
-    const allowedEnvironments = validateEnvironmentAllowList(workspaceConfig.environments);
-    const environment = resolveEnvironment(
-      options.environment === undefined ? process.env.LEGION_ENV : options.environment,
+    const loaded = await loadMergedConfig(workspaceRoot, options.environment);
+    const {
+      system: systemConfig,
+      config: mergedConfig,
+      legionRoot,
+      environment,
       allowedEnvironments,
-    );
-    const localConfig = await loadLocalConfig(workspaceRoot);
-    const { routing: localRouting, ...localWorkspaceConfig } = localConfig;
-    const envConfig = environment
-      ? await loadEnvironmentConfig(workspaceRoot, environment)
-      : undefined;
-    const baseWithEnv = envConfig
-      ? mergeEnvironmentConfig(workspaceConfig, envConfig)
-      : workspaceConfig;
-    const mergedConfig = deepMerge(baseWithEnv, localWorkspaceConfig) as WorkspaceConfig;
-    const workspaceRouting = deepMerge(
-      envConfig?.routing ?? {},
-      localRouting ?? {},
-    ) as RoutingConfig;
-    const legionRoot = join(workspaceRoot, '.legion');
+      routing: workspaceRouting,
+    } = loaded;
     await ensureGitignored(legionRoot, 'config.local.json');
 
     // ── Step 2: Load collective; seed bootstrap operator if empty ────────────
@@ -250,7 +238,7 @@ export class LegionProcess {
           secrets,
           signal,
           environment,
-          allowedEnvironments: workspaceConfig.environments,
+          allowedEnvironments,
         }),
     });
     const middlewareLifecycle = new MiddlewareLifecycle(middlewareRunner, eventBus);
@@ -430,7 +418,7 @@ export class LegionProcess {
       secrets,
       credentials,
       environment,
-      allowedEnvironments: workspaceConfig.environments,
+      allowedEnvironments,
     });
 
     const connectorTools = new Map<string, string[]>();
@@ -890,100 +878,6 @@ function safeMiddlewareLogFields(
         (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'),
     ),
   );
-}
-
-/** Read and parse `~/.config/legion/config.json`. Returns empty config on errors. */
-async function loadSystemConfig(): Promise<SystemConfig> {
-  const configPath = join(homedir(), '.config', 'legion', 'config.json');
-  try {
-    const raw = await readFile(configPath, 'utf-8');
-    return JSON.parse(raw) as SystemConfig;
-  } catch {
-    return {};
-  }
-}
-
-/** Read and parse `.legion/config.json`. Returns a default config if the file is absent. */
-async function loadWorkspaceConfig(workspaceRoot: string): Promise<WorkspaceConfig> {
-  const configPath = join(workspaceRoot, '.legion', 'config.json');
-  try {
-    const raw = await readFile(configPath, 'utf-8');
-    return JSON.parse(raw) as WorkspaceConfig;
-  } catch {
-    return { version: '2' };
-  }
-}
-
-/** Read and parse `.legion/config.local.json`. Returns empty config on errors. */
-async function loadLocalConfig(workspaceRoot: string): Promise<LocalConfig> {
-  const configPath = join(workspaceRoot, '.legion', 'config.local.json');
-  try {
-    const raw = await readFile(configPath, 'utf-8');
-    return JSON.parse(raw) as LocalConfig;
-  } catch {
-    return {};
-  }
-}
-
-async function loadEnvironmentConfig(
-  workspaceRoot: string,
-  environment: string,
-): Promise<EnvironmentConfig | undefined> {
-  const configPath = join(workspaceRoot, '.legion', `config.${environment}.json`);
-  let raw: string;
-  try {
-    raw = await readFile(configPath, 'utf-8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw new Error(
-      `Failed to read environment config ${configPath}: ${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
-  try {
-    return validateEnvironmentConfig(JSON.parse(raw), configPath);
-  } catch (err) {
-    throw new Error(
-      `Invalid environment config ${configPath}: ${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
-}
-
-async function loadEffectiveWorkspaceConfig(
-  workspaceRoot: string,
-  environment: string | null,
-): Promise<{ config: WorkspaceConfig; routing: RoutingConfig }> {
-  const base = await loadWorkspaceConfig(workspaceRoot);
-  const local = await loadLocalConfig(workspaceRoot);
-  const { routing: localRouting, ...localWorkspaceConfig } = local;
-  const envConfig = environment
-    ? await loadEnvironmentConfig(workspaceRoot, environment)
-    : undefined;
-  const baseWithEnv = envConfig ? mergeEnvironmentConfig(base, envConfig) : base;
-  const config = deepMerge(baseWithEnv, localWorkspaceConfig) as WorkspaceConfig;
-  const routing = deepMerge(envConfig?.routing ?? {}, localRouting ?? {}) as RoutingConfig;
-  return { config, routing };
-}
-
-async function writeJsonFile(filePath: string, data: unknown): Promise<void> {
-  await mkdir(dirname(filePath), { recursive: true });
-  await writeFile(filePath, `${JSON.stringify(data, null, 2)}\n`, 'utf-8');
-}
-
-async function ensureGitignored(legionRoot: string, filename: string): Promise<void> {
-  await mkdir(legionRoot, { recursive: true });
-  const gitignorePath = join(legionRoot, '.gitignore');
-  let existing = '';
-  try {
-    existing = await readFile(gitignorePath, 'utf-8');
-  } catch {
-    // Missing or unreadable .gitignore gets appended to with required local ignore.
-  }
-
-  const lines = existing.split(/\r?\n/).map((line) => line.trim());
-  if (lines.includes(filename)) return;
-
-  const prefix = existing.length === 0 || existing.endsWith('\n') ? existing : `${existing}\n`;
-  await writeFile(gitignorePath, `${prefix}${filename}\n`, 'utf-8');
 }
 
 interface ConnectorContextDeps {
