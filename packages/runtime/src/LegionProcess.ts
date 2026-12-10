@@ -9,7 +9,7 @@ import {
   resolveParticipantWorkspaceRoot,
   ConversationThread,
   EventBus,
-  FileConversationStore,
+  createBackend,
   FileCredentialStore,
   FileSecretStore,
   FileStorage,
@@ -65,6 +65,9 @@ import {
   type ConnectorRuntimeDeps,
   type SecretStore,
   type MiddlewareLogger,
+  type ConversationStore,
+  type StorageBackend,
+  type Storage,
   BOOTSTRAP_OPERATOR_ID,
 } from '@legion-collective/core';
 import type {
@@ -81,6 +84,7 @@ import {
   loadEffectiveWorkspaceConfig,
   loadLocalConfig,
   loadMergedConfig,
+  type LoadedConfig,
   loadSystemConfig,
   loadWorkspaceConfig,
   writeJsonFile,
@@ -99,11 +103,12 @@ export class LegionProcess {
   private constructor(
     readonly router: MessageRouter,
     readonly collective: Collective,
-    readonly store: FileConversationStore,
+    readonly store: ConversationStore,
     readonly credentials: FileCredentialStore,
     readonly services: ServiceManager,
     readonly connectors: ConnectorRegistry,
     readonly eventBus: EventBus,
+    private readonly backend: StorageBackend,
     readonly skillRegistry: SkillRegistry,
     readonly toolRegistry: ToolRegistry,
     readonly middlewareRegistry: MiddlewareRegistry,
@@ -122,8 +127,43 @@ export class LegionProcess {
    */
   static async start(workspaceRoot: string, options: StartOptions = {}): Promise<LegionProcess> {
     // ── Step 1: Read system, workspace, and workspace-local config ───────────
-    const systemConfigDir = join(homedir(), '.config', 'legion');
     const loaded = await loadMergedConfig(workspaceRoot, options.environment);
+    const { legionRoot } = loaded;
+    await ensureGitignored(legionRoot, 'config.local.json');
+
+    // ── Step 2–3: Create event bus + backend; load collective and stores ────
+    const eventBus = new EventBus();
+    const fileStorage = new FileStorage(legionRoot);
+    const backend = await createBackend({
+      config: loaded.config.storage,
+      workspaceRoot,
+      legionRoot,
+      eventBus,
+      fileStorage,
+    });
+    try {
+      return await this.startWithBackend(
+        workspaceRoot,
+        options,
+        loaded,
+        backend,
+        eventBus,
+        fileStorage,
+      );
+    } catch (error) {
+      await backend.close();
+      throw error;
+    }
+  }
+
+  private static async startWithBackend(
+    workspaceRoot: string,
+    options: StartOptions,
+    loaded: LoadedConfig,
+    backend: StorageBackend,
+    eventBus: EventBus,
+    fileStorage: FileStorage,
+  ): Promise<LegionProcess> {
     const {
       system: systemConfig,
       config: mergedConfig,
@@ -132,17 +172,16 @@ export class LegionProcess {
       allowedEnvironments,
       routing: workspaceRouting,
     } = loaded;
-    await ensureGitignored(legionRoot, 'config.local.json');
+    const systemConfigDir = join(homedir(), '.config', 'legion');
+    const storage = backend.storage;
 
-    // ── Step 2: Load collective; seed bootstrap operator if empty ────────────
-    const storage = new FileStorage(legionRoot);
     const collective = await Collective.load(storage, { environment });
-    const credentials = new FileCredentialStore(storage);
+    const credentials = new FileCredentialStore(fileStorage);
     let secrets: FileSecretStore | undefined;
     const secretsKey = process.env.LEGION_SECRETS_KEY;
     if (secretsKey) {
       try {
-        secrets = new FileSecretStore(storage.scope('secrets'), secretsKey);
+        secrets = new FileSecretStore(fileStorage.scope('secrets'), secretsKey);
       } catch (err) {
         console.warn(
           `[legion] secret store unavailable: ${err instanceof Error ? err.message : String(err)}`,
@@ -155,7 +194,7 @@ export class LegionProcess {
       );
     }
     const seeded = await collective.seedDefaultsIfEmpty();
-    if (seeded.length > 0) {
+    if (seeded.length > 0 && (await credentials.getCredential(BOOTSTRAP_OPERATOR_ID)) === null) {
       const password = process.env.LEGION_BOOTSTRAP_PASSWORD ?? randomUUID();
       await credentials.setCredential(BOOTSTRAP_OPERATOR_ID, password);
       console.log(
@@ -171,10 +210,7 @@ export class LegionProcess {
       );
     }
     await ensureBootstrapRuntimeToolPolicies(collective);
-
-    // ── Step 3: Initialise event bus, ConversationStore, and CredentialStore ─
-    const eventBus = new EventBus();
-    const store = new FileConversationStore(storage, eventBus);
+    const store = backend.conversationStore;
 
     // ── Step 4: Register runtime factories ───────────────────────────────────
     const connectorRegistry = new ConnectorRegistry();
@@ -460,6 +496,7 @@ export class LegionProcess {
       serviceManager,
       connectorRegistry,
       eventBus,
+      backend,
       skillRegistry,
       toolRegistry,
       middlewareRegistry,
@@ -499,6 +536,7 @@ export class LegionProcess {
         // Best-effort.
       }
     }
+    await this.backend.close();
   }
 }
 
@@ -804,12 +842,12 @@ interface MiddlewareToolContextDeps {
   toolRegistry: ToolRegistry;
   config: WorkspaceConfig;
   eventBus: EventBus;
-  storage: FileStorage;
+  storage: Storage;
   collectiveWorkspaceRoot: string;
   authEngine: AuthEngine;
   pendingApprovalRegistry: PendingApprovalRegistry;
   messageRouter: MessageRouter;
-  conversationStore: FileConversationStore;
+  conversationStore: ConversationStore;
   middlewareValidator: MiddlewareRegistry;
   secrets?: SecretStore;
   signal: AbortSignal;
@@ -886,10 +924,10 @@ interface ConnectorContextDeps {
   authEngine: AuthEngine;
   connectorRegistry: ConnectorRegistry;
   collective: Collective;
-  store: FileConversationStore;
+  store: ConversationStore;
   pendingApprovalRegistry: PendingApprovalRegistry;
   eventBus: EventBus;
-  storage: FileStorage;
+  storage: Storage;
   config: WorkspaceConfig;
   workspaceRoot: string;
   serviceManager: ServiceManager;
