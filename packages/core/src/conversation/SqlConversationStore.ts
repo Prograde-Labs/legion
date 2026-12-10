@@ -3,6 +3,8 @@ import type { Knex } from 'knex';
 import type {
   ConversationData,
   ConversationEventMetadata,
+  ConversationFilter,
+  ConversationMeta,
   ConversationOrigin,
   ConversationStatus,
   JSONValue,
@@ -17,7 +19,11 @@ import { ConversationNotFoundError } from '../errors/LegionError.js';
 import type { EventBus } from '../events/EventBus.js';
 import { withKeyedLock } from '../storage/keyed-lock.js';
 import { createConversationId, nowIso } from '../util/ids.js';
-import { getConversationEventMetadata } from './conversation-metadata.js';
+import {
+  getConversationEventMetadata,
+  parseConversationTimestampMs,
+  resolveConversationTitle,
+} from './conversation-metadata.js';
 import type {
   ConversationMutationGuard,
   ConversationMutationResult,
@@ -95,6 +101,108 @@ export class SqlConversationStore implements ConversationStore {
   async exists(conversationId: string): Promise<boolean> {
     const row = await this.db('conversations').where({ id: conversationId }).first('id');
     return Boolean(row);
+  }
+
+  async importConversation(
+    data: ConversationData,
+    executor: Knex | Knex.Transaction = this.db,
+  ): Promise<void> {
+    await insertConversation(executor, structuredClone(data));
+  }
+
+  async list(filter: ConversationFilter = {}): Promise<ConversationMeta[]> {
+    const sinceMs =
+      filter.since === undefined ? undefined : parseConversationTimestampMs(filter.since);
+    if (filter.since !== undefined && sinceMs === undefined) return [];
+
+    let query = this.db('conversations').select('*');
+    if ((filter.status ?? 'active') !== 'all') {
+      query = query.where('status_effective', filter.status ?? 'active');
+    }
+    if (!filter.includeSubThreads) query = query.whereNull('parent_conversation_id');
+    if (sinceMs !== undefined) query = query.where('updated_at_ms', '>=', sinceMs);
+
+    for (const tag of filter.tags ?? []) {
+      query = query.whereExists(function (this: Knex.QueryBuilder) {
+        this.select(this.client.raw('1'))
+          .from('conversation_tags')
+          .whereRaw('?? = ??', ['conversation_tags.conversation_id', 'conversations.id'])
+          .andWhere('conversation_tags.tag', tag);
+      });
+    }
+
+    if (filter.participantId) {
+      const participantId = filter.participantId;
+      query = query.whereExists(function (this: Knex.QueryBuilder) {
+        this.select(this.client.raw('1'))
+          .from('conversation_participants')
+          .whereRaw('?? = ??', ['conversation_participants.conversation_id', 'conversations.id'])
+          .andWhere('conversation_participants.participant_id', participantId);
+      });
+    }
+
+    const rows = (await query.orderBy([
+      { column: 'updated_at_ms', order: 'desc' },
+      { column: 'id', order: 'asc' },
+    ])) as ConversationRow[];
+    const ids = rows.map((row) => row.id);
+
+    const messageCounts = new Map<string, number>();
+    if (ids.length > 0) {
+      const countRows = (await this.db('messages')
+        .select('conversation_id')
+        .count('* as count')
+        .whereIn('conversation_id', ids)
+        .groupBy('conversation_id')) as Array<{ conversation_id: string; count: number | string }>;
+      for (const row of countRows) {
+        messageCounts.set(row.conversation_id, Number(row.count));
+      }
+    }
+
+    const participants = new Map<string, string[]>();
+    if (ids.length > 0) {
+      const participantRows = (await this.db('conversation_participants')
+        .select('*')
+        .whereIn('conversation_id', ids)
+        .orderBy('first_seq', 'asc')) as ParticipantRow[];
+      for (const row of participantRows) {
+        const list = participants.get(row.conversation_id) ?? [];
+        list.push(row.participant_id);
+        participants.set(row.conversation_id, list);
+      }
+    }
+
+    return rows.map((row) => {
+      const metadata = rowToMetadata(row, participants.get(row.id) ?? []);
+      const resolvedTitle = resolveConversationTitle(
+        {
+          title: row.title ?? undefined,
+          titles: parseJson<Record<string, string>>(row.titles_json),
+        },
+        filter.viewerParticipantId,
+      );
+      return {
+        ...metadata,
+        title: resolvedTitle,
+        resolvedTitle,
+        sharedTitle: row.title ?? undefined,
+        messageCount: messageCounts.get(row.id) ?? 0,
+      };
+    });
+  }
+
+  async listByParent(parentId: string): Promise<ConversationData[]> {
+    const rows = (await this.db('conversations')
+      .select('id')
+      .where({ parent_conversation_id: parentId })
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')) as Array<{ id: string }>;
+    const results: ConversationData[] = [];
+    for (const row of rows) {
+      const conversation = await this.load(row.id);
+      if (conversation) results.push(conversation);
+    }
+    return results;
   }
 
   async mutate(
@@ -286,6 +394,12 @@ interface MessageRow {
   usage_provider_id: string | null;
 }
 
+interface ParticipantRow {
+  conversation_id: string;
+  participant_id: string;
+  first_seq: number | string;
+}
+
 function toEpochMs(value: string): number {
   const parsed = Date.parse(value);
   return Number.isNaN(parsed) ? 0 : parsed;
@@ -345,6 +459,22 @@ function rowToConversation(
   }
   if (row.parent_tool_call_id !== null) conversation.parentToolCallId = row.parent_tool_call_id;
   return conversation;
+}
+
+function rowToMetadata(row: ConversationRow, participants: string[]): ConversationEventMetadata {
+  return {
+    id: row.id,
+    title: row.title ?? undefined,
+    titles: parseJson<Record<string, string>>(row.titles_json),
+    status: row.status_effective as ConversationStatus,
+    tags: parseJson<string[]>(row.tags_json) ?? [],
+    origin: parseJson<ConversationOrigin>(row.origin_json),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    participants,
+    parentConversationId: row.parent_conversation_id ?? undefined,
+    parentToolCallId: row.parent_tool_call_id ?? undefined,
+  };
 }
 
 function messageFields(message: MessageData): Record<string, unknown> {
