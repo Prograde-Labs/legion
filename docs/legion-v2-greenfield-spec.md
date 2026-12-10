@@ -668,7 +668,11 @@ export interface ConversationStore {
 }
 ```
 
-Default: `FileConversationStore` — one JSON file per conversation at `.legion/conversations/<id>.json`.
+Default: `FileConversationStore` — one JSON file per conversation at
+`.legion/conversations/<id>.json`. When `storage.backend` is `"sql"`, the runtime
+uses `SqlConversationStore`, which stores normalized conversation rows in SQL and
+implements the same interface, including `mutate`, `list`, `listByParent`, and
+recursive `delete`.
 
 ### `CredentialStore`
 
@@ -691,6 +695,17 @@ interface WorkspaceConfig {
   defaultModel?: ModelConfig;
   providers?: Record<string, ProviderConfig>;
   logging?: LoggingConfig;
+}
+
+interface SqlStorageConfig {
+  client?: 'better-sqlite3' | 'sqlite3' | 'pg' | 'mysql2';
+  connection?: string | { filename?: string; [key: string]: unknown };
+  migrations?: { auto?: boolean };
+}
+
+interface StorageConfig {
+  backend?: 'file' | 'memory' | 'sql';
+  sql?: SqlStorageConfig;
 }
 
 interface MCPServerConfig {
