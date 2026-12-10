@@ -4,6 +4,7 @@ import {
   conversationMatchesFilter,
   getConversationEventMetadata,
   getConversationStatus,
+  parseConversationTimestampMs,
   resolveConversationTitle,
 } from './conversation-metadata.js';
 
@@ -205,5 +206,21 @@ describe('conversation metadata', () => {
     expect(result.middlewareState?.['participant-1']?.first).toEqual({
       nested: { enabled: true },
     });
+  });
+});
+
+describe('parseConversationTimestampMs', () => {
+  it('parses ISO timestamps to epoch milliseconds', () => {
+    expect(parseConversationTimestampMs('2026-01-01T00:00:00.000Z')).toBe(
+      Date.parse('2026-01-01T00:00:00.000Z'),
+    );
+    expect(parseConversationTimestampMs('2026-01-01T01:00:00+01:00')).toBe(
+      Date.parse('2026-01-01T00:00:00.000Z'),
+    );
+  });
+
+  it('returns undefined for invalid timestamps', () => {
+    expect(parseConversationTimestampMs('not-a-date')).toBeUndefined();
+    expect(parseConversationTimestampMs('2026-02-30T00:00:00.000Z')).toBeUndefined();
   });
 });

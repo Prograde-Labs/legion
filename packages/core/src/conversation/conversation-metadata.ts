@@ -101,6 +101,13 @@ function parseIsoTimestamp(value: string): ParsedTimestamp | undefined {
   };
 }
 
+export function parseConversationTimestampMs(value: string): number | undefined {
+  const parsed = parseIsoTimestamp(value);
+  if (!parsed) return undefined;
+  const fraction = parsed.fraction ? Number(`0.${parsed.fraction}`) : 0;
+  return Math.round((parsed.wholeSeconds + fraction) * 1000);
+}
+
 export function getConversationParticipants(conversation: ConversationFilterInput): string[] {
   if ('participants' in conversation) return conversation.participants;
 
