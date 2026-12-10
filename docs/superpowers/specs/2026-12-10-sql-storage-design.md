@@ -89,10 +89,10 @@ export interface StorageBackend {
 
 export interface CreateBackendOptions {
   config?: StorageConfig;
-  workspaceRoot: string;    // launch root
-  legionRoot: string;       // resolved `.legion/` path
+  workspaceRoot: string; // launch root
+  legionRoot: string; // resolved `.legion/` path
   eventBus: EventBus;
-  fileStorage: Storage;    // always available for credentials/secrets
+  fileStorage: Storage; // always available for credentials/secrets
 }
 
 export async function createBackend(options: CreateBackendOptions): Promise<StorageBackend>;
@@ -137,9 +137,9 @@ Workspace example:
     "sql": {
       "client": "better-sqlite3",
       "connection": { "filename": ".legion/legion.sqlite3" },
-      "migrations": { "auto": true }
-    }
-  }
+      "migrations": { "auto": true },
+    },
+  },
 }
 ```
 
@@ -196,29 +196,29 @@ JSON is stored as text. No arrays, enums, JSONB, or dialect-specific types.
 
 | Column       | Type            | Notes                       |
 | ------------ | --------------- | --------------------------- |
-| `key`        | varchar(512) PK | Full logical storage key   |
+| `key`        | varchar(512) PK | Full logical storage key    |
 | `value`      | text NOT NULL   | Raw string value            |
 | `updated_at` | text            | ISO timestamp of last write |
 
 ### `conversations`
 
-| Column                    | Type            | Notes                                      |
-| ------------------------- | --------------- | ------------------------------------------ |
-| `id`                      | varchar(255) PK | Conversation id                            |
-| `schema_version`          | varchar(32) NOT NULL | Conversation schema version (`2.0`)   |
-| `created_at`              | text NOT NULL   | ISO timestamp                              |
-| `updated_at`              | text NOT NULL   | ISO timestamp                              |
-| `updated_at_ms`           | bigint NOT NULL | Epoch milliseconds for indexed filtering   |
-| `title`                   | text            | Shared title, nullable                    |
-| `status`                  | varchar(32)     | Nullable; exact stored status             |
-| `status_effective`        | varchar(32) NOT NULL | `status ?? 'active'`, for indexed queries |
+| Column                   | Type                  | Notes                                      |
+| ------------------------ | --------------------- | ------------------------------------------ |
+| `id`                     | varchar(255) PK       | Conversation id                            |
+| `schema_version`         | varchar(32) NOT NULL  | Conversation schema version (`2.0`)        |
+| `created_at`             | text NOT NULL         | ISO timestamp                              |
+| `updated_at`             | text NOT NULL         | ISO timestamp                              |
+| `updated_at_ms`          | bigint NOT NULL       | Epoch milliseconds for indexed filtering   |
+| `title`                  | text                  | Shared title, nullable                     |
+| `status`                 | varchar(32)           | Nullable; exact stored status              |
+| `status_effective`       | varchar(32) NOT NULL  | `status ?? 'active'`, for indexed queries  |
 | `active_branch_head`     | varchar(255) NOT NULL | Message id; empty string for an empty tree |
-| `parent_conversation_id` | varchar(255)    | Nullable                                   |
-| `parent_tool_call_id`    | varchar(255)    | Nullable                                   |
-| `origin_json`             | text            | Nullable; exact JSON                       |
-| `titles_json`             | text            | Nullable; exact JSON map                  |
-| `tags_json`               | text            | Nullable; exact JSON array                |
-| `middleware_state_json`   | text            | Nullable; exact JSON                      |
+| `parent_conversation_id` | varchar(255)          | Nullable                                   |
+| `parent_tool_call_id`    | varchar(255)          | Nullable                                   |
+| `origin_json`            | text                  | Nullable; exact JSON                       |
+| `titles_json`            | text                  | Nullable; exact JSON map                   |
+| `tags_json`              | text                  | Nullable; exact JSON array                 |
+| `middleware_state_json`  | text                  | Nullable; exact JSON                       |
 
 Indexes:
 
@@ -252,38 +252,38 @@ before the recipient, and keep the first occurrence.
 
 ### `messages`
 
-| Column                | Type            | Notes                              |
-| --------------------- | --------------- | ---------------------------------- |
-| `id`                  | varchar(255) PK | Message id                         |
-| `conversation_id`     | varchar(255) NOT NULL | FK, `ON DELETE CASCADE`    |
-| `seq`                 | bigint NOT NULL | Per-conversation insertion order  |
-| `parent_id`           | varchar(255)    | Nullable                           |
-| `sender_id`           | varchar(255) NOT NULL |                              |
-| `recipient_id`        | varchar(255) NOT NULL |                              |
-| `reply_to`            | varchar(255)    | Nullable                           |
-| `role`                | varchar(16) NOT NULL | `user` / `assistant`         |
-| `content`             | text NOT NULL   |                                    |
-| `reasoning`           | text            | Nullable                           |
-| `type`                | varchar(16)     | Nullable; `NULL` means absent     |
-| `status`              | varchar(32) NOT NULL | `active` / `superseded` / ... |
-| `timestamp`           | text NOT NULL   | ISO timestamp                      |
-| `timestamp_ms`        | bigint NOT NULL | Epoch milliseconds                 |
-| `internal`            | boolean         | Nullable; SQLite returns 0/1       |
-| `edit_of`             | varchar(255)    | Nullable                           |
-| `superseded_by`       | varchar(255)    | Nullable                           |
-| `pruned_at`           | text            | Nullable                           |
-| `pruned_by`           | varchar(255)    | Nullable                           |
-| `compacts_json`       | text            | Nullable; exact JSON array        |
-| `tool_calls_json`     | text            | Nullable; exact JSON              |
-| `tool_results_json`   | text            | Nullable; exact JSON              |
-| `usage_input`         | bigint          | Nullable                           |
-| `usage_output`        | bigint          | Nullable                           |
-| `usage_reasoning`     | bigint          | Nullable                           |
-| `usage_cache_read`    | bigint          | Nullable                           |
-| `usage_cache_write`   | bigint          | Nullable                           |
-| `usage_cost`          | double          | Nullable                           |
-| `usage_model_id`      | varchar(255)    | Nullable; presence marks usage    |
-| `usage_provider_id`   | varchar(255)    | Nullable                           |
+| Column              | Type                  | Notes                            |
+| ------------------- | --------------------- | -------------------------------- |
+| `id`                | varchar(255) PK       | Message id                       |
+| `conversation_id`   | varchar(255) NOT NULL | FK, `ON DELETE CASCADE`          |
+| `seq`               | bigint NOT NULL       | Per-conversation insertion order |
+| `parent_id`         | varchar(255)          | Nullable                         |
+| `sender_id`         | varchar(255) NOT NULL |                                  |
+| `recipient_id`      | varchar(255) NOT NULL |                                  |
+| `reply_to`          | varchar(255)          | Nullable                         |
+| `role`              | varchar(16) NOT NULL  | `user` / `assistant`             |
+| `content`           | text NOT NULL         |                                  |
+| `reasoning`         | text                  | Nullable                         |
+| `type`              | varchar(16)           | Nullable; `NULL` means absent    |
+| `status`            | varchar(32) NOT NULL  | `active` / `superseded` / ...    |
+| `timestamp`         | text NOT NULL         | ISO timestamp                    |
+| `timestamp_ms`      | bigint NOT NULL       | Epoch milliseconds               |
+| `internal`          | boolean               | Nullable; SQLite returns 0/1     |
+| `edit_of`           | varchar(255)          | Nullable                         |
+| `superseded_by`     | varchar(255)          | Nullable                         |
+| `pruned_at`         | text                  | Nullable                         |
+| `pruned_by`         | varchar(255)          | Nullable                         |
+| `compacts_json`     | text                  | Nullable; exact JSON array       |
+| `tool_calls_json`   | text                  | Nullable; exact JSON             |
+| `tool_results_json` | text                  | Nullable; exact JSON             |
+| `usage_input`       | bigint                | Nullable                         |
+| `usage_output`      | bigint                | Nullable                         |
+| `usage_reasoning`   | bigint                | Nullable                         |
+| `usage_cache_read`  | bigint                | Nullable                         |
+| `usage_cache_write` | bigint                | Nullable                         |
+| `usage_cost`        | double                | Nullable                         |
+| `usage_model_id`    | varchar(255)          | Nullable; presence marks usage   |
+| `usage_provider_id` | varchar(255)          | Nullable                         |
 
 Indexes:
 
@@ -527,18 +527,18 @@ Import is one-way in this cut. The original workspace files remain, so rolling b
 
 ## File Map
 
-| Area            | Files                                                                 |
-| --------------- | --------------------------------------------------------------------- |
-| Types           | `packages/types/src/config.ts`                                        |
-| Backend         | `packages/core/src/storage/Backend.ts`                                |
-| SQL database    | `packages/core/src/storage/sql/Database.ts`                           |
-| SQL migrations  | `packages/core/src/storage/sql/Migrations.ts`                         |
-| SQL KV          | `packages/core/src/storage/sql/SqlStorage.ts`                         |
-| SQL conversations | `packages/core/src/conversation/SqlConversationStore.ts`             |
-| Import          | `packages/core/src/storage/sql/Import.ts`                             |
-| Runtime wiring  | `packages/runtime/src/LegionProcess.ts`                               |
-| Config loader   | `packages/runtime/src/config.ts`                                      |
-| CLI             | `packages/runtime/src/cli/db.ts`, `packages/runtime/bin/legion.js`    |
-| Dependencies    | `packages/core/package.json`, root `package-lock.json`                 |
-| Tests           | Colocated `*.test.ts` files; shared contract helpers                  |
-| Docs            | `README.md`, `docs/legion-v2-greenfield-spec.md`                       |
+| Area              | Files                                                              |
+| ----------------- | ------------------------------------------------------------------ |
+| Types             | `packages/types/src/config.ts`                                     |
+| Backend           | `packages/core/src/storage/Backend.ts`                             |
+| SQL database      | `packages/core/src/storage/sql/Database.ts`                        |
+| SQL migrations    | `packages/core/src/storage/sql/Migrations.ts`                      |
+| SQL KV            | `packages/core/src/storage/sql/SqlStorage.ts`                      |
+| SQL conversations | `packages/core/src/conversation/SqlConversationStore.ts`           |
+| Import            | `packages/core/src/storage/sql/Import.ts`                          |
+| Runtime wiring    | `packages/runtime/src/LegionProcess.ts`                            |
+| Config loader     | `packages/runtime/src/config.ts`                                   |
+| CLI               | `packages/runtime/src/cli/db.ts`, `packages/runtime/bin/legion.js` |
+| Dependencies      | `packages/core/package.json`, root `package-lock.json`             |
+| Tests             | Colocated `*.test.ts` files; shared contract helpers               |
+| Docs              | `README.md`, `docs/legion-v2-greenfield-spec.md`                   |
