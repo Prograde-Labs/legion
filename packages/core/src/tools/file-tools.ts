@@ -1,11 +1,12 @@
-import type { Stats } from 'node:fs';
-import { mkdir, readFile, stat, writeFile, readdir } from 'node:fs/promises';
-import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
-import type { JSONSchema, ToolResult } from '@legion-collective/types';
+import type {
+  JSONSchema,
+  ToolResult,
+  WorkspaceSession,
+  WorkspaceStat,
+} from '@legion-collective/types';
 import type { Tool, ToolContext } from './Tool.js';
 import { isGuardedConfigured } from './workspace-path.js';
 import {
-  type Entry,
   type WriteRequest,
   compareEntries,
   conditionalWrite,
@@ -16,6 +17,8 @@ import {
   guardedMkdir,
   guardedRename,
 } from './guarded-file-tools.js';
+import { WorkspaceConflictError } from '../workspace/errors.js';
+import { sessionFor } from './session.js';
 
 const legacyMutationRefused: ToolResult = {
   status: 'error',
@@ -26,13 +29,10 @@ const MAX_READ_LINES = 2000;
 const MAX_READ_BYTES = 50 * 1024;
 const MAX_LINE_LENGTH = 2000;
 
-function resolveInWorkspace(context: ToolContext, path: string): string | null {
-  const root = resolve(context.workspaceRoot);
-  const resolved = isAbsolute(path) ? normalize(path) : normalize(join(root, path));
-  const rel = relative(root, resolved);
-  if (rel.startsWith('..') || isAbsolute(rel)) return null;
-  return resolved;
-}
+const workspaceParam = {
+  type: 'string',
+  description: 'Workspace instance or definition id; defaults to the participant workspace.',
+};
 
 function splitPhysicalLines(text: string): string[] {
   const lines = text.split('\n');
@@ -64,28 +64,26 @@ function fileError(path: string, err: unknown, verb: 'read' | 'edit'): ToolResul
   return { status: 'error', error: err instanceof Error ? err.message : String(err) };
 }
 
-async function checkRegularFile(
-  target: string,
-  path: string,
-  verb: 'read' | 'edit',
-): Promise<ToolResult | null> {
-  let stats: Stats;
+/** Surface a workspace resolver failure as a structured tool error. */
+function resolverError(err: unknown): ToolResult {
+  const error = err instanceof Error ? err.message : String(err);
+  const code = (err as { code?: unknown } | null)?.code;
+  return {
+    status: 'error',
+    error,
+    ...(typeof code === 'string' ? { data: { code } } : {}),
+  };
+}
+
+async function resolveSession(
+  context: ToolContext,
+  workspace?: string,
+): Promise<{ session: WorkspaceSession } | { error: ToolResult }> {
   try {
-    stats = await stat(target);
+    return { session: await sessionFor(context, workspace) };
   } catch (err) {
-    return fileError(path, err, verb);
+    return { error: resolverError(err) };
   }
-  if (stats.isDirectory()) {
-    return {
-      status: 'error',
-      error:
-        verb === 'read'
-          ? `Path is a directory, use file_list: ${path}`
-          : `Path is a directory: ${path}`,
-    };
-  }
-  if (!stats.isFile()) return { status: 'error', error: `Path is not a regular file: ${path}` };
-  return null;
 }
 
 function countOccurrences(text: string, search: string): number {
@@ -101,9 +99,114 @@ function countOccurrences(text: string, search: string): number {
   return count;
 }
 
+async function plainListing(
+  session: WorkspaceSession,
+  path: string,
+  guarded = false,
+): Promise<ToolResult> {
+  const entries = (await session.fs.list(path)).slice().sort(compareEntries);
+  if (guarded) {
+    return {
+      status: 'success',
+      data: {
+        path,
+        entries: entries.map((entry) => {
+          const entryPath = path === '.' ? entry.name : `${path}/${entry.name}`;
+          return {
+            ...entry,
+            path: entryPath,
+            ...(entry.type !== 'other' ? { deleteToken: entryPath } : {}),
+          };
+        }),
+        rootId: session.instanceId,
+      },
+      content: `Read directory ${path}, ${entries.length} entries`,
+    };
+  }
+  const listing = entries.map((entry) =>
+    entry.type === 'directory' ? `${entry.name}/` : entry.name,
+  );
+  return {
+    status: 'success',
+    data: { path, entries },
+    content: [`Read directory ${path}, ${entries.length} entries`, ...listing].join('\n'),
+  };
+}
+
+async function plainExactRead(session: WorkspaceSession, path: string): Promise<ToolResult> {
+  let data: Buffer;
+  try {
+    ({ data } = await session.fs.read(path));
+  } catch (err) {
+    return fileError(path, err, 'read');
+  }
+  let text = data.toString('utf8');
+  const bom = text.startsWith('\ufeff');
+  if (bom) text = text.slice(1);
+  if (isBinary(text)) return { status: 'error', error: `Cannot read binary file: ${path}` };
+  const revision = session.fs.revision ? await session.fs.revision(path) : 'plain';
+  return {
+    status: 'success',
+    data: {
+      path,
+      text,
+      revision,
+      bom,
+      eol: text.includes('\r\n') ? 'crlf' : 'lf',
+      rootId: session.instanceId,
+    },
+  };
+}
+
+async function plainConditionalWrite(
+  session: WorkspaceSession,
+  path: string,
+  content: string,
+  revision: string,
+): Promise<ToolResult> {
+  if (revision !== 'plain' && session.fs.conditionalWrite) {
+    await session.fs.conditionalWrite(path, content, revision);
+  } else {
+    await session.fs.write(path, content);
+  }
+  const next = session.fs.revision ? await session.fs.revision(path) : 'plain';
+  return {
+    status: 'success',
+    data: { path, created: false, revision: next },
+    content: `Wrote file successfully: ${path}`,
+  };
+}
+
+async function plainCreate(
+  session: WorkspaceSession,
+  path: string,
+  content: string,
+): Promise<ToolResult> {
+  try {
+    await session.fs.stat(path);
+    return {
+      status: 'error',
+      error: `File already exists: ${path}`,
+      data: { code: 'collision' },
+    };
+  } catch {
+    // Missing is expected.
+  }
+  try {
+    const result = await session.fs.write(path, content);
+    return {
+      status: 'success',
+      data: { path, created: result.created },
+      content: `Created file successfully: ${path}`,
+    };
+  } catch (err) {
+    return { status: 'error', error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 const pathParam: JSONSchema = {
   type: 'object',
-  properties: { path: { type: 'string' } },
+  properties: { path: { type: 'string' }, workspace: workspaceParam },
   required: ['path'],
 };
 
@@ -134,12 +237,21 @@ export const fileReadTool: Tool = {
         maximum: MAX_READ_LINES,
         description: `Maximum number of lines to return (default and cap: ${MAX_READ_LINES})`,
       },
+      workspace: workspaceParam,
     },
     required: ['path'],
   },
   async execute(args, context): Promise<ToolResult> {
-    const request = args as { path: string; mode?: string; rootId?: string };
-    if (request.mode === 'exact') return exactRead(request.path, request.rootId, context);
+    const request = args as { path: string; mode?: string; rootId?: string; workspace?: string };
+    const resolved = await resolveSession(context, request.workspace);
+    if ('error' in resolved) return resolved.error;
+    const session = resolved.session;
+    if (request.mode === 'exact' && isGuardedConfigured(session.rootPath)) {
+      return exactRead(request.path, request.rootId, {
+        ...context,
+        workspaceRoot: session.rootPath,
+      });
+    }
     const {
       path,
       offset = 1,
@@ -158,15 +270,24 @@ export const fileReadTool: Tool = {
     }
     if (limit < 1) return { status: 'error', error: 'limit must be at least 1' };
 
-    const target = resolveInWorkspace(context, path);
-    if (!target) return { status: 'error', error: `Invalid path (outside workspace): ${path}` };
+    if (request.mode === 'exact') return plainExactRead(session, path);
 
-    const fileCheck = await checkRegularFile(target, path, 'read');
-    if (fileCheck) return fileCheck;
+    let stats: WorkspaceStat;
+    try {
+      stats = await session.fs.stat(path);
+    } catch (err) {
+      return fileError(path, err, 'read');
+    }
+    if (stats.type === 'directory') {
+      return { status: 'error', error: `Path is a directory, use file_list: ${path}` };
+    }
+    if (stats.type !== 'file') {
+      return { status: 'error', error: `Path is not a regular file: ${path}` };
+    }
 
     let text: string;
     try {
-      text = await readFile(target, 'utf8');
+      text = (await session.fs.read(path)).data.toString('utf8');
     } catch (err) {
       return fileError(path, err, 'read');
     }
@@ -244,33 +365,48 @@ export const fileWriteTool: Tool = {
       mode: { type: 'string', enum: ['conditional', 'create'] },
       rootId: { type: 'string' },
       revision: { type: 'string' },
+      workspace: workspaceParam,
     },
     required: ['path', 'content'],
   },
   async execute(args, context): Promise<ToolResult> {
-    const request = args as WriteRequest;
-    if (request.mode === 'conditional') return conditionalWrite(request, context);
-    if (request.mode === 'create') return createWrite(request, context);
-    if (isGuardedConfigured(context.workspaceRoot)) return legacyMutationRefused;
-    const { path, content } = request;
-    const target = resolveInWorkspace(context, path);
-    if (!target) return { status: 'error', error: `Invalid path (outside workspace): ${path}` };
-
-    let created = true;
-    try {
-      await stat(target);
-      created = false;
-    } catch {
-      created = true;
+    const request = args as WriteRequest & { workspace?: string };
+    const resolved = await resolveSession(context, request.workspace);
+    if ('error' in resolved) return resolved.error;
+    const session = resolved.session;
+    if (request.mode === 'conditional') {
+      if (isGuardedConfigured(session.rootPath)) {
+        return conditionalWrite(request, { ...context, workspaceRoot: session.rootPath });
+      }
+      try {
+        return await plainConditionalWrite(
+          session,
+          request.path,
+          request.content,
+          request.revision ?? 'plain',
+        );
+      } catch (err) {
+        return {
+          status: 'error',
+          error: err instanceof Error ? err.message : String(err),
+          ...(err instanceof WorkspaceConflictError ? { data: { code: 'conflict' } } : {}),
+        };
+      }
     }
-
+    if (request.mode === 'create') {
+      if (isGuardedConfigured(session.rootPath)) {
+        return createWrite(request, { ...context, workspaceRoot: session.rootPath });
+      }
+      return plainCreate(session, request.path, request.content);
+    }
+    if (isGuardedConfigured(session.rootPath)) return legacyMutationRefused;
+    const { path, content } = request;
     try {
-      await mkdir(dirname(target), { recursive: true });
-      await writeFile(target, content, 'utf8');
+      const result = await session.fs.write(path, content);
       return {
         status: 'success',
-        data: { path, created },
-        content: `${created ? 'Created file successfully' : 'Wrote file successfully'}: ${path}`,
+        data: { path, created: result.created },
+        content: `${result.created ? 'Created file successfully' : 'Wrote file successfully'}: ${path}`,
       };
     } catch (err) {
       return { status: 'error', error: err instanceof Error ? err.message : String(err) };
@@ -299,21 +435,23 @@ export const fileEditTool: Tool = {
         default: false,
         description: 'Replace every occurrence. When false, oldString must match exactly once.',
       },
+      workspace: workspaceParam,
     },
     required: ['path', 'oldString', 'newString'],
   },
   async execute(args, context): Promise<ToolResult> {
-    if (isGuardedConfigured(context.workspaceRoot)) return legacyMutationRefused;
     const {
       path,
       oldString,
       newString,
       replaceAll = false,
+      workspace,
     } = args as {
       path: unknown;
       oldString: unknown;
       newString: unknown;
       replaceAll?: unknown;
+      workspace?: string;
     };
     if (typeof path !== 'string') return { status: 'error', error: 'path must be a string' };
     if (typeof oldString !== 'string') {
@@ -325,9 +463,6 @@ export const fileEditTool: Tool = {
     if (typeof replaceAll !== 'boolean') {
       return { status: 'error', error: 'replaceAll must be a boolean' };
     }
-
-    const target = resolveInWorkspace(context, path);
-    if (!target) return { status: 'error', error: `Invalid path (outside workspace): ${path}` };
     if (oldString.length === 0) {
       return {
         status: 'error',
@@ -341,12 +476,25 @@ export const fileEditTool: Tool = {
       };
     }
 
-    const fileCheck = await checkRegularFile(target, path, 'edit');
-    if (fileCheck) return fileCheck;
+    const resolved = await resolveSession(context, workspace);
+    if ('error' in resolved) return resolved.error;
+    const session = resolved.session;
+    if (isGuardedConfigured(session.rootPath)) return legacyMutationRefused;
+
+    const stats = await session.fs.stat(path).catch((err: unknown) => {
+      return err instanceof Error ? err : new Error(String(err));
+    });
+    if (stats instanceof Error) return fileError(path, stats, 'edit');
+    if (stats.type === 'directory') {
+      return { status: 'error', error: `Path is a directory: ${path}` };
+    }
+    if (stats.type !== 'file') {
+      return { status: 'error', error: `Path is not a regular file: ${path}` };
+    }
 
     let buffer: Buffer;
     try {
-      buffer = await readFile(target);
+      buffer = (await session.fs.read(path)).data;
     } catch (err) {
       return fileError(path, err, 'edit');
     }
@@ -374,7 +522,7 @@ export const fileEditTool: Tool = {
       ? text.split(oldString).join(newString)
       : text.replace(oldString, () => newString);
     try {
-      await writeFile(target, updated, 'utf8');
+      await session.fs.write(path, updated);
     } catch (err) {
       return { status: 'error', error: err instanceof Error ? err.message : String(err) };
     }
@@ -401,51 +549,39 @@ export const fileListTool: Tool = {
       rootId: { type: 'string' },
       watchedPath: { type: 'string' },
       baseline: { type: 'string' },
+      workspace: workspaceParam,
     },
   },
   async execute(args, context): Promise<ToolResult> {
-    const { path, mode, rootId, watchedPath, baseline } = args as {
+    const { path, mode, rootId, watchedPath, baseline, workspace } = args as {
       path: string;
       mode?: string;
       rootId?: string;
       watchedPath?: string;
       baseline?: string;
+      workspace?: string;
     };
-    if (mode === 'guarded')
+    const resolved = await resolveSession(context, workspace);
+    if ('error' in resolved) return resolved.error;
+    const session = resolved.session;
+    if (mode === 'guarded' && isGuardedConfigured(session.rootPath)) {
       return guardedListing(
         path,
         rootId,
-        context.workspaceRoot,
+        session.rootPath,
         context.participant.id,
         watchedPath,
         baseline,
       );
-    const target = resolveInWorkspace(context, path);
-    if (!target) return { status: 'error', error: `Invalid path (outside workspace): ${path}` };
-
-    let dirents;
+    }
     try {
-      dirents = await readdir(target, { withFileTypes: true });
+      return await plainListing(session, path, mode === 'guarded');
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code === 'ENOENT') return { status: 'error', error: `Directory not found: ${path}` };
       if (code === 'ENOTDIR') return { status: 'error', error: `Path is not a directory: ${path}` };
       return { status: 'error', error: err instanceof Error ? err.message : String(err) };
     }
-
-    const entries = dirents
-      .map((dirent): Entry => ({
-        name: dirent.name,
-        type: dirent.isDirectory() ? 'directory' : dirent.isFile() ? 'file' : 'other',
-      }))
-      .sort(compareEntries);
-
-    const listing = entries.map((entry) =>
-      entry.type === 'directory' ? `${entry.name}/` : entry.name,
-    );
-    const content = [`Read directory ${path}, ${entries.length} entries`, ...listing].join('\n');
-
-    return { status: 'success', data: { path, entries }, content };
   },
 };
 
@@ -455,7 +591,7 @@ interface MutationRequest {
 }
 const mutationPathParam: JSONSchema = {
   ...pathParam,
-  properties: { path: { type: 'string' }, rootId: { type: 'string' } },
+  properties: { path: { type: 'string' }, rootId: { type: 'string' }, workspace: workspaceParam },
 };
 
 export const fileMkdirTool: Tool = {
@@ -464,8 +600,19 @@ export const fileMkdirTool: Tool = {
     'Create one directory in an enrolled guarded workspace. Its parent must already exist.',
   parameters: mutationPathParam,
   async execute(args, context): Promise<ToolResult> {
-    const { path, rootId } = args as MutationRequest;
-    return guardedMkdir(path, rootId, context);
+    const { path, rootId, workspace } = args as MutationRequest & { workspace?: string };
+    const resolved = await resolveSession(context, workspace);
+    if ('error' in resolved) return resolved.error;
+    const session = resolved.session;
+    if (isGuardedConfigured(session.rootPath)) {
+      return guardedMkdir(path, rootId, { ...context, workspaceRoot: session.rootPath });
+    }
+    try {
+      await session.fs.mkdir(path);
+      return { status: 'success', data: { path }, content: `Created directory: ${path}` };
+    } catch (err) {
+      return { status: 'error', error: err instanceof Error ? err.message : String(err) };
+    }
   },
 };
 
@@ -479,12 +626,44 @@ export const fileRenameTool: Tool = {
       path: { type: 'string' },
       destination: { type: 'string' },
       rootId: { type: 'string' },
+      workspace: workspaceParam,
     },
     required: ['path', 'destination'],
   },
   async execute(args, context): Promise<ToolResult> {
-    const { path, destination, rootId } = args as MutationRequest & { destination: string };
-    return guardedRename(path, destination, rootId, context);
+    const { path, destination, rootId, workspace } = args as MutationRequest & {
+      destination: string;
+      workspace?: string;
+    };
+    const resolved = await resolveSession(context, workspace);
+    if ('error' in resolved) return resolved.error;
+    const session = resolved.session;
+    if (isGuardedConfigured(session.rootPath)) {
+      return guardedRename(path, destination, rootId, {
+        ...context,
+        workspaceRoot: session.rootPath,
+      });
+    }
+    try {
+      await session.fs.stat(destination);
+      return {
+        status: 'error',
+        error: `The destination already exists: ${destination}`,
+        data: { code: 'collision' },
+      };
+    } catch {
+      // Missing destination is expected.
+    }
+    try {
+      await session.fs.rename(path, destination);
+      return {
+        status: 'success',
+        data: { moved: true },
+        content: `Moved ${path} to ${destination}`,
+      };
+    } catch (err) {
+      return { status: 'error', error: err instanceof Error ? err.message : String(err) };
+    }
   },
 };
 
@@ -498,12 +677,30 @@ export const fileDeleteTool: Tool = {
       path: { type: 'string' },
       rootId: { type: 'string' },
       deleteToken: { type: 'string' },
+      workspace: workspaceParam,
     },
-    required: ['path', 'deleteToken'],
+    required: ['path'],
   },
   async execute(args, context): Promise<ToolResult> {
-    const { path, rootId, deleteToken } = args as MutationRequest & { deleteToken: string };
-    return guardedDelete(path, rootId, deleteToken, context);
+    const { path, rootId, deleteToken, workspace } = args as MutationRequest & {
+      deleteToken?: string;
+      workspace?: string;
+    };
+    const resolved = await resolveSession(context, workspace);
+    if ('error' in resolved) return resolved.error;
+    const session = resolved.session;
+    if (isGuardedConfigured(session.rootPath)) {
+      return guardedDelete(path, rootId, deleteToken as string, {
+        ...context,
+        workspaceRoot: session.rootPath,
+      });
+    }
+    try {
+      await session.fs.delete(path);
+      return { status: 'success', data: { path }, content: `Deleted ${path}` };
+    } catch (err) {
+      return { status: 'error', error: err instanceof Error ? err.message : String(err) };
+    }
   },
 };
 
