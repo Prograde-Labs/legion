@@ -55,10 +55,19 @@ describe('local workspace exec', () => {
   it('lists only handles for its workspace', async () => {
     const provider = new LocalWorkspaceProvider('local', { collectiveRoot: root, processManager });
     const session = await provider.open(instance);
-    await session.exec!.start('sleep', { args: ['0.05'], participantId: 'alice' });
+    const otherSession = await provider.open({ ...instance, id: 'ws-2' });
+    const own = await session.exec!.start('sleep', { args: ['5'], participantId: 'alice' });
+    const foreign = await otherSession.exec!.start('sleep', {
+      args: ['5'],
+      participantId: 'alice',
+    });
+
     const handles = await session.exec!.list!();
     expect(handles.length).toBe(1);
-    expect(handles[0].workspaceId).toBe('ws-1');
-    await session.exec!.stop(handles[0].id);
+    expect(handles[0].id).toBe(own.id);
+    expect(handles.every((handle) => handle.workspaceId === 'ws-1')).toBe(true);
+
+    await session.exec!.stop(own.id);
+    await otherSession.exec!.stop(foreign.id);
   });
 });
