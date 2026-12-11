@@ -48,6 +48,7 @@ import {
   setApprovalAuthorityTool,
   fileTools,
   processTools,
+  workspaceTools,
   // Streaming / subscription tools
   cancelStreamTool,
   watchConversationsTool,
@@ -341,6 +342,9 @@ export class LegionProcess {
       toolRegistry.register(tool);
     }
     for (const tool of processTools) {
+      toolRegistry.register(tool);
+    }
+    for (const tool of workspaceTools) {
       toolRegistry.register(tool);
     }
     // Streaming / subscription tools

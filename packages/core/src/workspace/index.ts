@@ -5,3 +5,4 @@ export * from './WorkspaceRegistry.js';
 export * from './createWorkspaceRegistry.js';
 export * from './providers/LocalWorkspaceProvider.js';
 export * from './providers/InMemoryWorkspaceProvider.js';
+export * from './workspace-tools.js';
