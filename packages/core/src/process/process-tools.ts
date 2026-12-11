@@ -2,6 +2,7 @@ import { isAbsolute, resolve } from 'node:path';
 import type { SpawnConfig, ToolResult, WorkspaceSession } from '@legion-collective/types';
 import type { Tool, ToolContext } from '../tools/Tool.js';
 import { sessionFor } from '../tools/session.js';
+import { WorkspaceNotFoundError } from '../workspace/errors.js';
 import type { ProcessManager } from './ProcessManager.js';
 
 function pm(ctx: ToolContext): ProcessManager {
@@ -41,9 +42,17 @@ function isLegacyProcessCall(ctx: ToolContext, workspace?: string): boolean {
   return !ctx.resolveWorkspace && !ctx.workspace && workspace === undefined;
 }
 
-/** Resolve the session for a process call, preferring an eagerly opened one. */
+/**
+ * Resolve the session for a process call. On hosts without a resolver the
+ * eagerly opened session is authoritative: a matching or omitted workspace id
+ * uses it, and any other id is inaccessible. With a resolver, the resolver
+ * enforces access control.
+ */
 async function processSession(ctx: ToolContext, workspace?: string): Promise<WorkspaceSession> {
-  if (!ctx.resolveWorkspace && ctx.workspace && workspace === undefined) return ctx.workspace;
+  if (!ctx.resolveWorkspace && ctx.workspace) {
+    if (workspace === undefined || workspace === ctx.workspace.instanceId) return ctx.workspace;
+    throw new WorkspaceNotFoundError(workspace);
+  }
   return sessionFor(ctx, workspace);
 }
 
@@ -198,7 +207,9 @@ export const listProcessesTool: Tool = {
         return ok(handles);
       }
       const session = await processSession(ctx, a.workspace);
-      let handles = session.exec?.list ? await session.exec.list() : await pm(ctx).list();
+      let handles = session.exec?.list
+        ? await session.exec.list()
+        : (await pm(ctx).list()).filter((handle) => handle.workspaceId === session.instanceId);
       if (a.status && a.status !== 'all') {
         handles = handles.filter((handle) => handle.status === a.status);
       }

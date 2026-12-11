@@ -5,7 +5,13 @@ import type { ToolContext } from '../tools/Tool.js';
 import { LocalWorkspaceSession } from '../workspace/providers/LocalWorkspaceProvider.js';
 import { ProcessManager } from './ProcessManager.js';
 import { MemoryStorage } from '../storage/MemoryStorage.js';
-import { executeCommandTool, getProcessTool, startProcessTool } from './process-tools.js';
+import {
+  executeCommandTool,
+  getProcessTool,
+  listProcessesTool,
+  readProcessOutputTool,
+  startProcessTool,
+} from './process-tools.js';
 
 describe('workspace-aware process tools', () => {
   let root: string;
@@ -120,5 +126,84 @@ describe('workspace-aware process tools', () => {
     const result = await getProcessTool.execute({ id: 'proc-1' }, ctx);
     expect(result.status).toBe('error');
     expect(result.data).toMatchObject({ code: 'workspace_not_found' });
+  });
+
+  it('uses the eager session for a matching handle on a resolver-less host', async () => {
+    const session = {
+      instanceId: 'ws-1',
+      rootPath: root,
+      capabilities: { fs: true, exec: true, interactive: false, tty: false },
+      fs: {} as never,
+      exec: {
+        readOutput: async () => ({ data: Buffer.from('eager'), totalBytes: 5, from: 0 }),
+      },
+    };
+    const ctx = {
+      participant: { id: 'alice', name: 'Alice', type: 'user', tools: {} },
+      conversationId: 'conv',
+      workspaceRoot: '/legacy',
+      workspace: session,
+      processManager: {
+        inspect: async () => ({ id: 'proc-1', workspaceId: 'ws-1', status: 'running' }),
+      },
+    } as unknown as ToolContext;
+    const result = await readProcessOutputTool.execute({ id: 'proc-1' }, ctx);
+    expect(result.status).toBe('success');
+    expect((result.data as { data: string }).data).toBe('eager');
+  });
+
+  it('rejects a handle outside the eager workspace on a resolver-less host', async () => {
+    const session = {
+      instanceId: 'ws-1',
+      rootPath: root,
+      capabilities: { fs: true, exec: true, interactive: false, tty: false },
+      fs: {} as never,
+      exec: { readOutput: async () => ({ data: Buffer.from('eager'), totalBytes: 5, from: 0 }) },
+    };
+    const ctx = {
+      participant: { id: 'alice', name: 'Alice', type: 'user', tools: {} },
+      conversationId: 'conv',
+      workspaceRoot: '/legacy',
+      workspace: session,
+      processManager: {
+        inspect: async () => ({ id: 'proc-1', workspaceId: 'ws-2', status: 'running' }),
+      },
+    } as unknown as ToolContext;
+    const result = await getProcessTool.execute({ id: 'proc-1' }, ctx);
+    expect(result.status).toBe('error');
+    expect(result.data).toMatchObject({ code: 'workspace_not_found' });
+  });
+
+  it('lists only handles tagged with the session id when exec has no list', async () => {
+    await processManager.start({ command: 'true', cwd: root, workspaceId: 'ws-1' }, 'alice');
+    await processManager.start({ command: 'true', cwd: root, workspaceId: 'ws-2' }, 'alice');
+    const session = {
+      instanceId: 'ws-1',
+      rootPath: root,
+      capabilities: { fs: true, exec: true, interactive: false, tty: false },
+      fs: {} as never,
+      exec: {
+        exec: async () => ({
+          processId: 'ws-1:x',
+          exitCode: 0,
+          stdout: '',
+          stderr: '',
+          durationMs: 0,
+          timedOut: false,
+        }),
+      },
+    };
+    const ctx = {
+      participant: { id: 'alice', name: 'Alice', type: 'user', tools: {} },
+      conversationId: 'conv',
+      workspaceRoot: '/legacy',
+      processManager,
+      resolveWorkspace: async () => session,
+    } as unknown as ToolContext;
+    const result = await listProcessesTool.execute({ workspace: 'ws-1' }, ctx);
+    expect(result.status).toBe('success');
+    const handles = result.data as { workspaceId?: string }[];
+    expect(handles).toHaveLength(1);
+    expect(handles[0].workspaceId).toBe('ws-1');
   });
 });
