@@ -17,6 +17,9 @@ export interface CreateWorkspaceRegistryOptions {
   eventBus?: EventBus;
 }
 
+/** Names owned by the construction helper; config entries cannot replace them. */
+const RESERVED_PROVIDER_NAMES = new Set(['local', 'memory']);
+
 export async function createWorkspaceRegistry(
   options: CreateWorkspaceRegistryOptions,
 ): Promise<WorkspaceRegistry> {
@@ -38,6 +41,9 @@ export async function createWorkspaceRegistry(
 
   for (const config of options.providers ?? []) {
     if (config.enabled === false) continue;
+    // The built-in local provider owns the collective instance; a config entry
+    // reusing a reserved name would silently replace it and break resolution.
+    if (RESERVED_PROVIDER_NAMES.has(config.name)) continue;
     if (config.kind === 'local') {
       registry.registerProvider(
         new LocalWorkspaceProvider(config.name, {
