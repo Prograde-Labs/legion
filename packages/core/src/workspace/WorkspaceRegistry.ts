@@ -233,6 +233,14 @@ export class WorkspaceRegistry {
     requested?: string,
   ): Promise<WorkspaceInstance> {
     if (requested) {
+      if (requested.startsWith('legacy:')) {
+        const absolute = resolve(requested.slice('legacy:'.length));
+        const allowed = [participant.workspaceRoot, this.deps.legacyWorkspaceRoot]
+          .filter((path): path is string => typeof path === 'string' && path.length > 0)
+          .map((path) => this.resolveLegacyPath(path));
+        if (allowed.includes(absolute)) return this.legacyInstance(absolute);
+        throw new WorkspaceNotFoundError(requested);
+      }
       const instance = this.instances.get(requested);
       if (instance) {
         if (!this.visible(this.definitionFor(instance), participant)) {
@@ -270,8 +278,12 @@ export class WorkspaceRegistry {
     return this.collectiveInstance;
   }
 
+  private resolveLegacyPath(path: string): string {
+    return isAbsolute(path) ? resolve(path) : resolve(this.deps.collectiveRoot, path);
+  }
+
   private legacyInstance(path: string): WorkspaceInstance {
-    const absolute = isAbsolute(path) ? resolve(path) : resolve(this.deps.collectiveRoot, path);
+    const absolute = this.resolveLegacyPath(path);
     return {
       id: `legacy:${absolute}`,
       definitionId: COLLECTIVE_DEFINITION_ID,

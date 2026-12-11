@@ -66,6 +66,36 @@ describe('WorkspaceRegistry resolution', () => {
     expect(session.rootPath).toBe(join(root, 'shared'));
   });
 
+  it('round-trips a participant legacy workspaceRoot by its issued instance id', async () => {
+    const owner = participant({ workspaceRoot: 'a' });
+    const session = await registry.resolve(owner);
+    expect(session.instanceId).toBe(`legacy:${join(root, 'a')}`);
+    const again = await registry.resolve(owner, session.instanceId);
+    expect(again.rootPath).toBe(join(root, 'a'));
+  });
+
+  it('round-trips a collective legacy workspaceRoot by its issued instance id', async () => {
+    const legacy = new WorkspaceRegistry({
+      collectiveRoot: root,
+      definitions,
+      instances: new WorkspaceInstanceStore(new MemoryStorage()),
+      providers: new Map(),
+      legacyWorkspaceRoot: 'shared',
+    });
+    legacy.registerProvider(new LocalWorkspaceProvider('local', { collectiveRoot: root }));
+    await legacy.load();
+    const session = await legacy.resolve(participant());
+    expect(session.instanceId).toBe(`legacy:${join(root, 'shared')}`);
+    const again = await legacy.resolve(participant(), session.instanceId);
+    expect(again.rootPath).toBe(join(root, 'shared'));
+  });
+
+  it('rejects a legacy instance id outside the participant or collective roots', async () => {
+    await expect(
+      registry.resolve(participant({ workspaceRoot: 'a' }), `legacy:${join(root, 'elsewhere')}`),
+    ).rejects.toMatchObject({ code: 'workspace_not_found' });
+  });
+
   it('treats an inaccessible explicit default as not found, not as a fallback', async () => {
     const definition: WorkspaceDefinition = {
       id: 'team',
