@@ -26,14 +26,14 @@ const capabilities: WorkspaceProviderCapabilities = {
   stop: true,
   fs: true,
   exec: true,
-  interactive: true,
+  interactive: false,
   tty: false,
 };
 
 const sessionCapabilities: WorkspaceSessionCapabilities = {
   fs: true,
   exec: true,
-  interactive: true,
+  interactive: false,
   tty: false,
 };
 

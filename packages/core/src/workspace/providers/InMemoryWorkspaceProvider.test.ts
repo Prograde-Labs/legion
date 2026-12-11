@@ -22,6 +22,31 @@ const instance = (id: string): WorkspaceInstance => ({
 });
 
 describe('InMemoryWorkspaceProvider', () => {
+  it('advertises exec-only capabilities that match the session', async () => {
+    const provider = new InMemoryWorkspaceProvider('memory');
+    expect(provider.capabilities).toEqual({
+      static: false,
+      create: true,
+      destroy: true,
+      start: true,
+      stop: true,
+      fs: true,
+      exec: true,
+      interactive: false,
+      tty: false,
+    });
+    const ref = await provider.create!(definition, { creatorId: 'alice' });
+    const record = instance('ws-caps');
+    record.providerState = ref.providerState;
+    const session = await provider.open(record);
+    expect(session.capabilities).toEqual({
+      fs: true,
+      exec: true,
+      interactive: false,
+      tty: false,
+    });
+  });
+
   it('creates a provider state handle', async () => {
     const provider = new InMemoryWorkspaceProvider('memory');
     const ref = await provider.create!(definition, { creatorId: 'alice' });
