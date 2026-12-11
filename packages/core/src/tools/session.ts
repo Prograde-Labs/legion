@@ -17,5 +17,7 @@ export async function sessionFor(
     `legacy:${context.workspaceRoot}`,
     context.workspaceRoot,
     context.processManager as ProcessManager | undefined,
+    undefined,
+    false,
   );
 }

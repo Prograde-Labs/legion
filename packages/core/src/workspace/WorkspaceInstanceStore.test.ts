@@ -1,4 +1,8 @@
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { WorkspaceInstance } from '@legion-collective/types';
+import { FileStorage } from '../storage/FileStorage.js';
 import { MemoryStorage } from '../storage/MemoryStorage.js';
 import { WorkspaceInstanceStore } from './WorkspaceInstanceStore.js';
 
@@ -23,5 +27,34 @@ describe('WorkspaceInstanceStore', () => {
     await store.delete('ws-1');
     expect(await store.get('ws-1')).toBeNull();
     expect(await store.list()).toEqual([]);
+  });
+
+  it('skips corrupt instance records in list() with a diagnostic', async () => {
+    const storage = new MemoryStorage();
+    await storage.writeJson('workspaces/instances/ws-1', instance('ws-1'));
+    await storage.write('workspaces/instances/bad', '{not json');
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const store = new WorkspaceInstanceStore(storage);
+      expect(await store.list()).toEqual([instance('ws-1')]);
+      expect(diagnostic).toHaveBeenCalledWith(
+        'workspace_instance_store_skip',
+        expect.objectContaining({ id: 'bad' }),
+      );
+    } finally {
+      diagnostic.mockRestore();
+    }
+  });
+
+  it('saves atomically without leaving a temporary file behind', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'legion-instances-'));
+    try {
+      const store = new WorkspaceInstanceStore(new FileStorage(root));
+      await store.save(instance('ws-1'));
+      expect((await readdir(join(root, 'workspaces', 'instances'))).sort()).toEqual(['ws-1']);
+      expect(await store.get('ws-1')).toEqual(instance('ws-1'));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

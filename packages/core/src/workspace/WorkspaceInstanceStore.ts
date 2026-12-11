@@ -12,8 +12,15 @@ export class WorkspaceInstanceStore {
     const ids = await this.storage.list('');
     const instances: WorkspaceInstance[] = [];
     for (const id of ids) {
-      const instance = await this.storage.readJson<WorkspaceInstance>(id);
-      if (instance) instances.push(instance);
+      try {
+        const instance = await this.storage.readJson<WorkspaceInstance>(id);
+        if (instance) instances.push(instance);
+      } catch (err) {
+        console.error('workspace_instance_store_skip', {
+          id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
     return instances.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }

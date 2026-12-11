@@ -85,6 +85,24 @@ describe('LocalWorkspaceProvider', () => {
     );
   });
 
+  it('merges per-provider spec overrides over the common spec', async () => {
+    const definition: WorkspaceDefinition = {
+      id: 'team',
+      name: 'Team',
+      lifecycle: 'persistent',
+      spec: { path: 'team', root: 'common' },
+      providers: { local: { spec: { path: 'override', root: 'specific' } } },
+      defaultProvider: 'local',
+    };
+    const refs = await provider.list(definition);
+    expect(refs).toEqual([
+      {
+        state: 'running',
+        providerState: { path: join(root, 'override'), root: 'specific' },
+      },
+    ]);
+  });
+
   it('rejects an exec cwd outside the workspace root', async () => {
     const processManager = new ProcessManager({
       storage: new MemoryStorage(),
@@ -96,6 +114,28 @@ describe('LocalWorkspaceProvider', () => {
     });
     const session = await execProvider.open(instance);
     await expect(session.exec!.exec('pwd', { cwd: '../..' })).rejects.toThrow('outside workspace');
+  });
+
+  it('allows an absolute exec cwd outside the root when confinement is disabled', async () => {
+    const processManager = new ProcessManager({
+      storage: new MemoryStorage(),
+      workspaceRoot: root,
+    });
+    const execProvider = new LocalWorkspaceProvider('local', {
+      collectiveRoot: root,
+      processManager,
+    });
+    const outside = await mkdtemp(join(tmpdir(), 'legion-outside-'));
+    try {
+      const session = await execProvider.open({
+        ...instance,
+        providerState: { path: root, confineCwd: false },
+      });
+      const result = await session.exec!.exec('pwd', { cwd: outside });
+      expect(result.stdout.trim()).toBe(outside);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
   });
 
   it('applies the definition exec root as the default cwd', async () => {

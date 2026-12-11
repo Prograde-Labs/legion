@@ -1,4 +1,5 @@
-import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { WorkspaceAcl, WorkspaceDefinition } from '@legion-collective/types';
 import { WorkspaceValidationError } from './errors.js';
@@ -80,8 +81,16 @@ export class WorkspaceDefinitionStore {
     const definitions: WorkspaceDefinition[] = [];
     for (const name of names) {
       if (!name.endsWith('.json')) continue;
-      const definition = await this.read(name.slice(0, -5));
-      if (definition) definitions.push(definition);
+      const id = name.slice(0, -5);
+      try {
+        const definition = await this.read(id);
+        if (definition) definitions.push(definition);
+      } catch (err) {
+        console.error('workspace_definition_store_skip', {
+          id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
     return definitions.sort((a, b) => a.id.localeCompare(b.id));
   }
@@ -116,7 +125,15 @@ export class WorkspaceDefinitionStore {
   async save(definition: WorkspaceDefinition): Promise<void> {
     validateWorkspaceDefinition(definition);
     await mkdir(this.dir, { recursive: true });
-    await writeFile(this.file(definition.id), `${JSON.stringify(definition, null, 2)}\n`, 'utf8');
+    const target = this.file(definition.id);
+    const temporary = `${target}.${randomBytes(8).toString('hex')}.tmp`;
+    await writeFile(temporary, `${JSON.stringify(definition, null, 2)}\n`, 'utf8');
+    try {
+      await rename(temporary, target);
+    } catch (err) {
+      await rm(temporary, { force: true });
+      throw err;
+    }
   }
 
   async delete(id: string): Promise<void> {

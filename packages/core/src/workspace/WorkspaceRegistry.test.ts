@@ -1,7 +1,8 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ParticipantConfig, WorkspaceDefinition } from '@legion-collective/types';
+import { ProcessManager } from '../process/ProcessManager.js';
 import { MemoryStorage } from '../storage/MemoryStorage.js';
 import { WorkspaceDefinitionStore } from './WorkspaceDefinitionStore.js';
 import { WorkspaceInstanceStore } from './WorkspaceInstanceStore.js';
@@ -142,6 +143,79 @@ describe('WorkspaceRegistry resolution', () => {
     await definitions.save(definition);
     await registry.load();
     await expect(registry.resolve(participant(), 'team')).resolves.toBeDefined();
+  });
+
+  it('loads past corrupt definition files instead of failing startup', async () => {
+    const definition: WorkspaceDefinition = {
+      id: 'team',
+      name: 'Team',
+      lifecycle: 'persistent',
+      spec: { path: 'team' },
+      providers: { local: {} },
+      defaultProvider: 'local',
+    };
+    await definitions.save(definition);
+    await writeFile(join(root, '.legion', 'workspaces', 'definitions', 'broken.json'), '{not json');
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(registry.load()).resolves.toBeUndefined();
+      expect(await registry.getDefinition('team', participant())).toEqual(definition);
+      expect(await registry.getDefinition('broken', participant())).toBeUndefined();
+      expect(diagnostic).toHaveBeenCalledWith(
+        'workspace_definition_store_skip',
+        expect.objectContaining({ id: 'broken' }),
+      );
+    } finally {
+      diagnostic.mockRestore();
+    }
+  });
+
+  it('loads past corrupt instance records instead of failing startup', async () => {
+    const storage = new MemoryStorage();
+    await storage.write('workspaces/instances/bad', '{not json');
+    const legacy = new WorkspaceRegistry({
+      collectiveRoot: root,
+      definitions,
+      instances: new WorkspaceInstanceStore(storage),
+      providers: new Map(),
+    });
+    legacy.registerProvider(new LocalWorkspaceProvider('local', { collectiveRoot: root }));
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(legacy.load()).resolves.toBeUndefined();
+      expect(await legacy.listInstances('team', participant())).toEqual([]);
+      expect(diagnostic).toHaveBeenCalledWith(
+        'workspace_instance_store_skip',
+        expect.objectContaining({ id: 'bad' }),
+      );
+    } finally {
+      diagnostic.mockRestore();
+    }
+  });
+
+  it('allows an absolute exec cwd outside the collective root for the default session', async () => {
+    const processManager = new ProcessManager({
+      storage: new MemoryStorage(),
+      workspaceRoot: root,
+    });
+    const legacy = new WorkspaceRegistry({
+      collectiveRoot: root,
+      definitions,
+      instances: new WorkspaceInstanceStore(new MemoryStorage()),
+      providers: new Map(),
+    });
+    legacy.registerProvider(
+      new LocalWorkspaceProvider('local', { collectiveRoot: root, processManager }),
+    );
+    await legacy.load();
+    const session = await legacy.resolve(participant());
+    const outside = await mkdtemp(join(tmpdir(), 'legion-outside-'));
+    try {
+      const result = await session.exec!.exec('pwd', { cwd: outside });
+      expect(result.stdout.trim()).toBe(outside);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
   });
 
   it('hides a workspace from a participant outside its ACL', async () => {

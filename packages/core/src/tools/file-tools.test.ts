@@ -240,6 +240,29 @@ describe('file tools', () => {
       const r = await fileReadTool.execute({ path: 'dev' }, ctx(dir));
       expect(r.error).toBe('Path is not a regular file: dev');
     });
+
+    describe('plain exact mode', () => {
+      it('rejects invalid UTF-8 with a structured unsupported error', async () => {
+        const bytes = Buffer.from([0x61, 0xff, 0x62]);
+        await writeFile(join(dir, 'bad.txt'), bytes);
+        const r = await fileReadTool.execute({ path: 'bad.txt', mode: 'exact' }, ctx(dir));
+        expect(r).toMatchObject({ status: 'error', data: { code: 'unsupported' } });
+        expect(await readFile(join(dir, 'bad.txt'))).toEqual(bytes);
+      });
+
+      it('enforces the 1 MiB bound', async () => {
+        await writeFile(join(dir, 'big.txt'), 'a'.repeat(1024 * 1024 + 1));
+        const r = await fileReadTool.execute({ path: 'big.txt', mode: 'exact' }, ctx(dir));
+        expect(r).toMatchObject({ status: 'error', data: { code: 'unsupported' } });
+      });
+
+      it('reads exactly 1 MiB of valid UTF-8 text', async () => {
+        const source = 'a'.repeat(1024 * 1024);
+        await writeFile(join(dir, 'limit.txt'), source);
+        const r = await fileReadTool.execute({ path: 'limit.txt', mode: 'exact' }, ctx(dir));
+        expect(r).toMatchObject({ status: 'success', data: { text: source } });
+      });
+    });
   });
 
   describe('file_edit', () => {
@@ -416,6 +439,31 @@ describe('file tools', () => {
       const second = await fileWriteTool.execute({ path: 'notes/a.txt', content: 'two' }, ctx(dir));
       expect(second.data).toEqual({ path: 'notes/a.txt', created: false });
       expect(second.content).toBe('Wrote file successfully: notes/a.txt');
+    });
+
+    it('enforces the 1 MiB bound for a plain conditional save', async () => {
+      await writeFile(join(dir, 'note.txt'), 'original');
+      const read = await fileReadTool.execute({ path: 'note.txt', mode: 'exact' }, ctx(dir));
+      const revision = (read.data as { revision: string }).revision;
+      const oversized = await fileWriteTool.execute(
+        { path: 'note.txt', mode: 'conditional', revision, content: 'a'.repeat(1024 * 1024 + 1) },
+        ctx(dir),
+      );
+      expect(oversized).toMatchObject({ status: 'error', data: { code: 'unsupported' } });
+      expect(await readFile(join(dir, 'note.txt'), 'utf8')).toBe('original');
+
+      const malformed = await fileWriteTool.execute(
+        { path: 'note.txt', mode: 'conditional', revision, content: '\ud800' },
+        ctx(dir),
+      );
+      expect(malformed).toMatchObject({ status: 'error', data: { code: 'unsupported' } });
+      expect(await readFile(join(dir, 'note.txt'), 'utf8')).toBe('original');
+
+      const exact = await fileWriteTool.execute(
+        { path: 'note.txt', mode: 'conditional', revision, content: 'a'.repeat(1024 * 1024) },
+        ctx(dir),
+      );
+      expect(exact.status).toBe('success');
     });
   });
 });

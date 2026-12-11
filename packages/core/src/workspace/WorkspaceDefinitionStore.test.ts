@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { WorkspaceDefinition } from '@legion-collective/types';
@@ -85,8 +85,25 @@ describe('WorkspaceDefinitionStore', () => {
     await expect(store.read('team')).rejects.toBeInstanceOf(WorkspaceValidationError);
   });
 
-  it('reports malformed definitions through list() as WorkspaceValidationError', async () => {
+  it('skips malformed definitions in list() with a diagnostic', async () => {
+    await store.save(base({ id: 'good' }));
     await writeRaw('team', '{"id":"team"}');
-    await expect(store.list()).rejects.toBeInstanceOf(WorkspaceValidationError);
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      expect(await store.list()).toEqual([base({ id: 'good' })]);
+      expect(diagnostic).toHaveBeenCalledWith(
+        'workspace_definition_store_skip',
+        expect.objectContaining({ id: 'team' }),
+      );
+    } finally {
+      diagnostic.mockRestore();
+    }
+  });
+
+  it('saves atomically without leaving a temporary file behind', async () => {
+    await store.save(base());
+    const dir = join(root, '.legion', 'workspaces', 'definitions');
+    expect((await readdir(dir)).sort()).toEqual(['team.json']);
+    expect(await store.read('team')).toEqual(base());
   });
 });

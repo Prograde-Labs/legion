@@ -412,6 +412,11 @@ capability errors.
 - **`pathPrefix` scopes** resolve against the selected workspace's root namespace.
   For local that is the host path; for remote it is the workspace-relative root. This
   keeps lexical containment working without host paths.
+- **Definition-creation trust boundary.** Definition management (create, modify,
+  delete) is gated by tool policy only; `manage` covers instance lifecycle. Granting
+  `create_workspace_definition` also grants the caller the choice of `spec.path`,
+  including an absolute host path for the local provider. Restrict the tool policy
+  accordingly.
 - **Capability errors** are explicit and structured, distinct from "not found" for
   hidden workspaces.
 

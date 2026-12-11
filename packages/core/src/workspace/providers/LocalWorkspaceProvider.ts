@@ -25,6 +25,7 @@ import type {
   WorkspaceReadResult,
   WorkspaceSession,
   WorkspaceSessionCapabilities,
+  WorkspaceSpec,
   WorkspaceStat,
   WorkspaceWriteResult,
 } from '@legion-collective/types';
@@ -157,12 +158,15 @@ class LocalWorkspaceExec implements WorkspaceExec {
     private readonly root: string,
     private readonly processManager: ProcessManager,
     private readonly execRoot?: string,
+    private readonly confineCwd = true,
   ) {}
 
   private cwd(cwd?: string): string {
     // No explicit cwd: use the definition's exec root (relative to the
     // workspace root) or the workspace root itself.
-    return resolveWithin(this.root, cwd ?? this.execRoot ?? '.');
+    const requested = cwd ?? this.execRoot ?? '.';
+    if (!this.confineCwd) return resolve(this.root, requested);
+    return resolveWithin(this.root, requested);
   }
 
   async exec(command: string, opts?: WorkspaceExecOpts): Promise<WorkspaceExecResult> {
@@ -238,6 +242,7 @@ export class LocalWorkspaceSession implements WorkspaceSession {
     readonly rootPath: string,
     processManager?: ProcessManager,
     execRoot?: string,
+    confineCwd = true,
   ) {
     const hasExec = !!processManager;
     this.capabilities = {
@@ -248,7 +253,7 @@ export class LocalWorkspaceSession implements WorkspaceSession {
     };
     this.fs = new LocalWorkspaceFs(rootPath);
     this.exec = processManager
-      ? new LocalWorkspaceExec(instanceId, rootPath, processManager, execRoot)
+      ? new LocalWorkspaceExec(instanceId, rootPath, processManager, execRoot, confineCwd)
       : undefined;
   }
 }
@@ -262,8 +267,12 @@ export class LocalWorkspaceProvider implements WorkspaceProvider {
     private readonly deps: { collectiveRoot: string; processManager?: ProcessManager },
   ) {}
 
-  private resolvePath(definition: WorkspaceDefinition): string {
-    const configured = definition.spec.path;
+  private specFor(definition: WorkspaceDefinition): WorkspaceSpec {
+    return { ...definition.spec, ...(definition.providers[this.name]?.spec ?? {}) };
+  }
+
+  private resolvePath(spec: WorkspaceSpec): string {
+    const configured = spec.path;
     if (!configured) return resolve(this.deps.collectiveRoot);
     return isAbsolute(configured)
       ? resolve(configured)
@@ -271,8 +280,9 @@ export class LocalWorkspaceProvider implements WorkspaceProvider {
   }
 
   async list(definition: WorkspaceDefinition): Promise<ProviderInstanceRef[]> {
-    const providerState: Record<string, unknown> = { path: this.resolvePath(definition) };
-    if (definition.spec.root) providerState.root = definition.spec.root;
+    const spec = this.specFor(definition);
+    const providerState: Record<string, unknown> = { path: this.resolvePath(spec) };
+    if (spec.root) providerState.root = spec.root;
     return [{ state: 'running', providerState }];
   }
 
@@ -280,6 +290,7 @@ export class LocalWorkspaceProvider implements WorkspaceProvider {
     const state = instance.providerState;
     const path = typeof state?.path === 'string' ? state.path : resolve(this.deps.collectiveRoot);
     const root = typeof state?.root === 'string' ? state.root : undefined;
-    return new LocalWorkspaceSession(instance.id, path, this.deps.processManager, root);
+    const confineCwd = state?.confineCwd !== false;
+    return new LocalWorkspaceSession(instance.id, path, this.deps.processManager, root, confineCwd);
   }
 }

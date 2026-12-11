@@ -18,6 +18,7 @@ import { validateWorkspaceDefinition } from './WorkspaceDefinitionStore.js';
 import type { WorkspaceInstanceStore } from './WorkspaceInstanceStore.js';
 import {
   WorkspaceCapabilityError,
+  WorkspaceConflictError,
   WorkspaceForbiddenError,
   WorkspaceNotFoundError,
   WorkspaceValidationError,
@@ -65,7 +66,7 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
       creatorId: 'system',
       createdAt: now,
       updatedAt: now,
-      providerState: { path: resolve(deps.collectiveRoot) },
+      providerState: { path: resolve(deps.collectiveRoot), confineCwd: false },
     };
     this.definitions.set(COLLECTIVE_DEFINITION_ID, this.collectiveDefinition);
     this.instances.set(COLLECTIVE_INSTANCE_ID, this.collectiveInstance);
@@ -285,7 +286,7 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
       creatorId: 'system',
       createdAt: nowIso(),
       updatedAt: nowIso(),
-      providerState: { path: absolute },
+      providerState: { path: absolute, confineCwd: false },
     };
   }
 
@@ -308,6 +309,13 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
       throw new WorkspaceValidationError(`'${COLLECTIVE_DEFINITION_ID}' is reserved`);
     }
     validateWorkspaceDefinition(definition);
+    if (this.definitions.has(definition.id)) {
+      throw new WorkspaceConflictError(`Workspace definition '${definition.id}' already exists`);
+    }
+    const persisted = await this.deps.definitions.read(definition.id).catch(() => null);
+    if (persisted) {
+      throw new WorkspaceConflictError(`Workspace definition '${definition.id}' already exists`);
+    }
     if (definition.lifecycle === 'ephemeral') {
       const hasCreate = Object.keys(definition.providers).some(
         (name) => this.providers.get(name)?.capabilities.create,
@@ -339,15 +347,24 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
     if (id === COLLECTIVE_DEFINITION_ID) {
       throw new WorkspaceValidationError(`'${COLLECTIVE_DEFINITION_ID}' is reserved`);
     }
-    if (!workspaceAclAllows(definition.manage, participant)) {
-      throw new WorkspaceForbiddenError(
-        `Participant '${participant.id}' cannot manage workspace '${id}'`,
-      );
-    }
     if (patch.lifecycle !== undefined && patch.lifecycle !== definition.lifecycle) {
       throw new WorkspaceValidationError(
         `Workspace definition '${id}' lifecycle cannot be changed`,
       );
+    }
+    if (this.instanceFor(id)) {
+      const specChanged =
+        patch.spec !== undefined && JSON.stringify(patch.spec) !== JSON.stringify(definition.spec);
+      const providersChanged =
+        patch.providers !== undefined &&
+        JSON.stringify(patch.providers) !== JSON.stringify(definition.providers);
+      const defaultProviderChanged =
+        patch.defaultProvider !== undefined && patch.defaultProvider !== definition.defaultProvider;
+      if (specChanged || providersChanged || defaultProviderChanged) {
+        throw new WorkspaceConflictError(
+          `Workspace definition '${id}' spec, providers, or defaultProvider cannot change while an instance exists; destroy the instance first`,
+        );
+      }
     }
     const next = { ...definition, ...patch, id: definition.id };
     validateWorkspaceDefinition(next);
@@ -362,11 +379,6 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
     if (!this.visible(definition, participant)) throw new WorkspaceNotFoundError(id);
     if (id === COLLECTIVE_DEFINITION_ID) {
       throw new WorkspaceValidationError(`'${COLLECTIVE_DEFINITION_ID}' is reserved`);
-    }
-    if (!workspaceAclAllows(definition.manage, participant)) {
-      throw new WorkspaceForbiddenError(
-        `Participant '${participant.id}' cannot manage workspace '${id}'`,
-      );
     }
     for (const instance of [...this.instances.values()]) {
       if (instance.definitionId !== id) continue;

@@ -58,6 +58,26 @@ describe('workspace-aware process tools', () => {
     expect((result.data as { workspaceId?: string }).workspaceId).toBe('ws-1');
   });
 
+  it('preserves legacy absolute cwd for the session fallback', async () => {
+    const outside = await mkdtemp(join(tmpdir(), 'legion-proc-outside-'));
+    try {
+      const ctx = {
+        participant: { id: 'alice', name: 'Alice', type: 'user', tools: {} },
+        conversationId: 'conv',
+        workspaceRoot: root,
+        processManager,
+      } as unknown as ToolContext;
+      const result = await executeCommandTool.execute(
+        { command: 'pwd', cwd: outside, workspace: 'legacy-id' },
+        ctx,
+      );
+      expect(result.status).toBe('success');
+      expect((result.data as { stdout: string }).stdout.trim()).toBe(outside);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
   it('returns a capability error when the workspace has no exec', async () => {
     const session = {
       instanceId: 'ws-1',

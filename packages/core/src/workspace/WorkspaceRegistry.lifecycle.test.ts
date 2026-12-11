@@ -191,6 +191,30 @@ describe('WorkspaceRegistry lifecycle', () => {
     ).rejects.toMatchObject({ code: 'workspace_validation' });
   });
 
+  it('rejects a duplicate definition id with a conflict', async () => {
+    await registry.createDefinition(persistent(), participant());
+    await expect(registry.createDefinition(persistent(), participant())).rejects.toMatchObject({
+      code: 'conflict',
+    });
+    expect(await registry.listInstances('team', participant())).toHaveLength(1);
+  });
+
+  it('rejects a duplicate id persisted outside the registry', async () => {
+    await definitions.save(persistent());
+    await expect(registry.createDefinition(persistent(), participant())).rejects.toMatchObject({
+      code: 'conflict',
+    });
+  });
+
+  it('deletes a definition without manage rights', async () => {
+    await registry.createDefinition(
+      ephemeral({ manage: { participants: ['bob'] } }),
+      participant(),
+    );
+    await registry.deleteDefinition('sandbox', participant());
+    expect(await registry.getDefinition('sandbox', participant())).toBeUndefined();
+  });
+
   describe('modifyDefinition', () => {
     it('applies and persists a patch', async () => {
       await registry.createDefinition(ephemeral(), participant());
@@ -235,14 +259,45 @@ describe('WorkspaceRegistry lifecycle', () => {
       ).rejects.toMatchObject({ code: 'workspace_not_found' });
     });
 
-    it('requires manage rights', async () => {
+    it('allows modification without manage rights', async () => {
       await registry.createDefinition(
         ephemeral({ manage: { participants: ['bob'] } }),
         participant(),
       );
+      const modified = await registry.modifyDefinition(
+        'sandbox',
+        { name: 'Renamed' },
+        participant(),
+      );
+      expect(modified.name).toBe('Renamed');
+    });
+
+    it('rejects spec, providers, or defaultProvider changes while an instance exists', async () => {
+      await registry.createDefinition(ephemeral(), participant());
+      const instance = await registry.createInstance('sandbox', participant());
+      for (const patch of [
+        { spec: { path: 'other' } },
+        { providers: { memory: { spec: { path: 'other' } } } },
+        { defaultProvider: 'other' },
+      ] as Partial<WorkspaceDefinition>[]) {
+        await expect(
+          registry.modifyDefinition('sandbox', patch, participant()),
+        ).rejects.toMatchObject({ code: 'conflict' });
+      }
+      await registry.destroyInstance(instance.id, participant());
+      const modified = await registry.modifyDefinition(
+        'sandbox',
+        { spec: { path: 'other' } },
+        participant(),
+      );
+      expect(modified.spec).toEqual({ path: 'other' });
+    });
+
+    it('rejects spec changes for a persistent definition while its instance exists', async () => {
+      await registry.createDefinition(persistent(), participant());
       await expect(
-        registry.modifyDefinition('sandbox', { name: 'Renamed' }, participant()),
-      ).rejects.toMatchObject({ code: 'workspace_forbidden' });
+        registry.modifyDefinition('team', { spec: { path: 'other' } }, participant()),
+      ).rejects.toMatchObject({ code: 'conflict' });
     });
 
     it('rejects a lifecycle change', async () => {

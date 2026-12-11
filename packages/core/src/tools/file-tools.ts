@@ -11,6 +11,7 @@ import {
   compareEntries,
   conditionalWrite,
   createWrite,
+  exactByteLimit,
   exactRead,
   guardedDelete,
   guardedListing,
@@ -133,6 +134,14 @@ async function plainListing(
   };
 }
 
+function unsupportedPlainText(path: string): ToolResult {
+  return {
+    status: 'error',
+    error: `Cannot open text file (UTF-8, max 1 MiB): ${path}`,
+    data: { code: 'unsupported' },
+  };
+}
+
 async function plainExactRead(session: WorkspaceSession, path: string): Promise<ToolResult> {
   let data: Buffer;
   try {
@@ -140,7 +149,9 @@ async function plainExactRead(session: WorkspaceSession, path: string): Promise<
   } catch (err) {
     return fileError(path, err, 'read');
   }
+  if (data.length > exactByteLimit) return unsupportedPlainText(path);
   let text = data.toString('utf8');
+  if (!Buffer.from(text, 'utf8').equals(data)) return unsupportedPlainText(path);
   const bom = text.startsWith('\ufeff');
   if (bom) text = text.slice(1);
   if (isBinary(text)) return { status: 'error', error: `Cannot read binary file: ${path}` };
@@ -164,6 +175,10 @@ async function plainConditionalWrite(
   content: string,
   revision: string,
 ): Promise<ToolResult> {
+  const bytes = Buffer.from(content, 'utf8');
+  if (bytes.length > exactByteLimit || bytes.toString('utf8') !== content) {
+    return unsupportedPlainText(path);
+  }
   if (revision !== 'plain' && session.fs.conditionalWrite) {
     await session.fs.conditionalWrite(path, content, revision);
   } else {

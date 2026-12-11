@@ -24,6 +24,7 @@ import type { PendingApproval } from '../auth/PendingApprovalRegistry.js';
 import type { ConversationThread } from '../conversation/ConversationThread.js';
 import { findPendingToolTurn } from '../conversation/conversation-ops.js';
 import { snapshotMiddlewareActions } from '../auth/PendingApprovalRegistry.js';
+import { authorizeToolCall } from '../auth/authorize-tool.js';
 
 const DEFAULT_MAX_ITERATIONS = 20;
 
@@ -442,12 +443,13 @@ export class AgentRuntime implements Runtime {
           if (context.signal?.aborted) {
             return await cancellationResult();
           }
-          const authResult = context.authEngine.authorize(
+          const authResult = await authorizeToolCall(
+            context,
+            context.authEngine,
             this.participantId,
             tc.name,
             tc.arguments,
             agent.tools,
-            { workspaceRoot: context.workspaceRoot },
           );
 
           if (authResult.reason === 'scope') {
@@ -648,12 +650,13 @@ export class AgentRuntime implements Runtime {
       }
 
       // Re-authorize: policies or scopes may have changed since the approval was requested.
-      const authResult = context.authEngine.authorize(
+      const authResult = await authorizeToolCall(
+        context,
+        context.authEngine,
         this.participantId,
         tr.name,
         toolCall.arguments,
         context.participant.tools,
-        { workspaceRoot: context.workspaceRoot },
       );
       if (authResult.reason === 'scope') {
         updatedResults[i] = {

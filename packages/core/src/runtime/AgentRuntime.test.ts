@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
@@ -1452,6 +1452,44 @@ describe('AgentRuntime: auth – argument scope', () => {
     const toolTurn = context.conversation.activeChain.find((m) => m.toolResults?.length);
     expect(toolTurn?.toolResults?.[0].result.status).toBe('error');
     expect(toolTurn?.toolResults?.[0].result.error).toMatch(/argument scope violation: echo\.text/);
+  });
+
+  it('evaluates pathPrefix against the selected workspace root', async () => {
+    const selected = join(dir, 'selected');
+    await mkdir(join(selected, 'work'), { recursive: true });
+    const { context, inbound, router } = await makeSetup([
+      {
+        content: null,
+        toolCalls: [
+          {
+            id: 'tc-1',
+            name: 'echo',
+            arguments: { text: join(selected, 'work', 'note.txt') },
+          },
+        ],
+        stopReason: 'tool_calls',
+      },
+      { content: 'Done', toolCalls: [], stopReason: 'stop' },
+    ]);
+    context.resolveWorkspace = async () => ({
+      instanceId: 'ws-selected',
+      rootPath: selected,
+      capabilities: { fs: true, exec: false, interactive: false, tty: false },
+      fs: {} as never,
+    });
+    const execute = vi.spyOn(context.toolRegistry, 'execute');
+    await context.collective.update('agent-1', {
+      tools: { echo: { policy: 'auto', scope: { text: { pathPrefix: 'work' } } } },
+    });
+
+    const calc = new UsageCalculator(new MockPricingSource({}), new Map());
+    const runtime = new AgentRuntime('agent-1', router, calc);
+    const result = await runtime.handle(inbound, context);
+
+    expect(result.kind).toBe('response');
+    expect(execute).toHaveBeenCalled();
+    const toolTurn = context.conversation.activeChain.find((m) => m.toolResults?.length);
+    expect(toolTurn?.toolResults?.[0].result.status).toBe('success');
   });
 
   it('checks scope before approval, so a scope violation never prompts for approval', async () => {
