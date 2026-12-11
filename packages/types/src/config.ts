@@ -1,4 +1,5 @@
 import type { MiddlewareModuleConfig } from './middleware.js';
+import type { WorkspaceProviderConfig } from './workspace.js';
 
 export interface ModelConfig {
   model: string;
@@ -115,7 +116,7 @@ export interface CommunicationConfig {
   replyToDelivery?: 'users' | 'all';
 }
 
-export interface WorkspaceConfig {
+export interface CollectiveConfig {
   version: '2';
   /** Optional allow-list of valid environment labels. Read from base config only. */
   environments?: string[];
@@ -129,18 +130,23 @@ export interface WorkspaceConfig {
   server?: ServerConfig;
   connectors?: ConnectorConfig[];
   mcpServers?: MCPServerConfig[];
+  /** Workspace provider plugins available to the collective. */
+  workspaceProviders?: WorkspaceProviderConfig[];
   logging?: LoggingConfig;
   middlewareModules?: MiddlewareModuleConfig[];
   communication?: CommunicationConfig;
 }
 
-/** Shape of .legion/config.local.json — gitignored, overrides WorkspaceConfig + adds routing. */
-export interface LocalConfig extends Partial<WorkspaceConfig> {
+/** @deprecated use `CollectiveConfig`. */
+export type WorkspaceConfig = CollectiveConfig;
+
+/** Shape of .legion/config.local.json — gitignored, overrides CollectiveConfig + adds routing. */
+export interface LocalConfig extends Partial<CollectiveConfig> {
   routing?: RoutingConfig;
 }
 
-/** Shape of .legion/config.<env>.json — a partial override of WorkspaceConfig. */
-export interface EnvironmentConfig extends Partial<WorkspaceConfig> {
+/** Shape of .legion/config.<env>.json — a partial override of CollectiveConfig. */
+export interface EnvironmentConfig extends Partial<CollectiveConfig> {
   routing?: RoutingConfig;
 }
 
