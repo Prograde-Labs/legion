@@ -61,6 +61,7 @@ import {
   type ToolSource,
   // Types
   type WorkspaceConfig,
+  type WorkspaceSession,
   type ToolContext,
   type Connector,
   type ConnectorContext,
@@ -93,6 +94,7 @@ import {
 } from './config.js';
 import { WebConnector } from './server/WebConnector.js';
 import { createRuntimeTools } from './server/runtime-tools.js';
+import { authorizeWorkspaceTool } from './server/workspace-auth.js';
 
 export interface StartOptions {
   dev?: boolean;
@@ -991,6 +993,7 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
     effectiveRoot: string,
     conversationId: string,
     conversation?: ConversationThread,
+    workspace?: WorkspaceSession,
   ): ToolContext {
     return {
       participant,
@@ -1002,10 +1005,11 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
       config,
       eventBus,
       storage,
-      workspaceRoot: effectiveRoot,
+      workspaceRoot: workspace?.rootPath ?? effectiveRoot,
       collectiveRoot: workspaceRoot,
       collectiveWorkspaceRoot: workspaceRoot,
       workspaceRegistry,
+      workspace,
       resolveWorkspace: (id?: string) => workspaceRegistry.resolve(participant, id),
       authEngine,
       pendingApprovalRegistry,
@@ -1021,24 +1025,13 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
     };
   }
 
-  function authorize(participantId: string, toolName: string, args: unknown) {
-    const participant = collective.get(participantId);
-    if (!participant)
-      return { ok: false, error: `Participant not found: ${participantId}` } as const;
-    if ((participant.status ?? 'active') !== 'active')
-      return { ok: false, error: `Participant '${participantId}' is retired` } as const;
-
-    const effectiveRoot = resolveParticipantWorkspaceRoot(participant, config, workspaceRoot);
-    const result = authEngine.authorize(participantId, toolName, args, participant.tools, {
-      workspaceRoot: effectiveRoot,
-    });
-    if (result.authorized) return { ok: true, participant, effectiveRoot } as const;
-
-    const error =
-      result.reason === 'scope'
-        ? (result.detail ?? `argument scope violation: ${toolName}`)
-        : (result.reason ?? 'Not authorized');
-    return { ok: false, error } as const;
+  async function authorize(participantId: string, toolName: string, args: unknown) {
+    return authorizeWorkspaceTool(
+      { collective, authEngine, workspaceRegistry },
+      participantId,
+      toolName,
+      args,
+    );
   }
 
   async function openToolConversation(conversationId: string | undefined) {
@@ -1081,10 +1074,10 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
     },
 
     async callTool(participantId, toolName, args, opts) {
-      const caller = authorize(participantId, toolName, args);
+      const caller = await authorize(participantId, toolName, args);
       if (!caller.ok) {
         return {
-          result: { status: 'error', error: caller.error },
+          result: { status: 'error', error: caller.error ?? 'Not authorized' },
           conversationId: '',
         };
       }
@@ -1108,7 +1101,13 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
 
       const conversationId = requestedId ?? thread.id;
       const context = {
-        ...buildToolContext(caller.participant, caller.effectiveRoot, conversationId, thread),
+        ...buildToolContext(
+          caller.participant!,
+          caller.effectiveRoot!,
+          conversationId,
+          thread,
+          caller.workspace,
+        ),
         cancelStream: opts?.cancelStream,
       };
       const result = await toolRegistry.execute(toolName, args, context);
@@ -1116,9 +1115,9 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
     },
 
     async streamTool(participantId, toolName, args, opts) {
-      const caller = authorize(participantId, toolName, args);
+      const caller = await authorize(participantId, toolName, args);
       if (!caller.ok) {
-        return { gen: streamError(caller.error), conversationId: '' };
+        return { gen: streamError(caller.error ?? 'Not authorized'), conversationId: '' };
       }
 
       const requestedId = opts?.conversationId;
@@ -1132,7 +1131,13 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
 
       const conversationId = requestedId ?? thread.id;
       const context = {
-        ...buildToolContext(caller.participant, caller.effectiveRoot, conversationId, thread),
+        ...buildToolContext(
+          caller.participant!,
+          caller.effectiveRoot!,
+          conversationId,
+          thread,
+          caller.workspace,
+        ),
         signal: opts?.signal,
         cancelStream: opts?.cancelStream,
       };
