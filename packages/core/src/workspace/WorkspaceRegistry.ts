@@ -344,6 +344,11 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
         `Participant '${participant.id}' cannot manage workspace '${id}'`,
       );
     }
+    if (patch.lifecycle !== undefined && patch.lifecycle !== definition.lifecycle) {
+      throw new WorkspaceValidationError(
+        `Workspace definition '${id}' lifecycle cannot be changed`,
+      );
+    }
     const next = { ...definition, ...patch, id: definition.id };
     validateWorkspaceDefinition(next);
     await this.deps.definitions.save(next);
@@ -367,8 +372,14 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
       if (instance.definitionId !== id) continue;
       const provider = this.providers.get(instance.provider);
       if (provider?.capabilities.destroy) {
-        await provider.destroy?.(instance).catch(() => undefined);
+        try {
+          await provider.destroy?.(instance);
+        } catch (err) {
+          // Deletion must converge even when teardown fails.
+          this.emitInstanceError(definition, instance, err);
+        }
       }
+      await this.deps.instances.delete(instance.id);
       this.instances.delete(instance.id);
       this.sessions.delete(instance.id);
       this.deps.eventBus?.emit('workspace:instance-destroyed', {
@@ -470,17 +481,16 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
     if (!provider) {
       throw new WorkspaceCapabilityError(`Provider '${instance.provider}' is not registered`);
     }
-    if (provider.capabilities.destroy) {
-      try {
-        await provider.destroy?.(instance);
-      } catch (err) {
-        this.emitInstanceError(definition, instance, err);
-        throw err;
-      }
-    } else if (!provider.capabilities.static) {
+    if (!provider.capabilities.destroy) {
       throw new WorkspaceCapabilityError(
         `Provider '${instance.provider}' cannot destroy instances`,
       );
+    }
+    try {
+      await provider.destroy?.(instance);
+    } catch (err) {
+      this.emitInstanceError(definition, instance, err);
+      throw err;
     }
     instance.state = 'destroyed';
     instance.updatedAt = nowIso();

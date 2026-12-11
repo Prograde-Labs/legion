@@ -1,7 +1,12 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ParticipantConfig, WorkspaceDefinition } from '@legion-collective/types';
+import type {
+  ParticipantConfig,
+  WorkspaceDefinition,
+  WorkspaceProvider,
+} from '@legion-collective/types';
+import { EventBus } from '../events/EventBus.js';
 import { MemoryStorage } from '../storage/MemoryStorage.js';
 import { WorkspaceDefinitionStore } from './WorkspaceDefinitionStore.js';
 import { WorkspaceInstanceStore } from './WorkspaceInstanceStore.js';
@@ -32,17 +37,49 @@ const ephemeral = (overrides: Partial<WorkspaceDefinition> = {}): WorkspaceDefin
   ...overrides,
 });
 
+const flakyProvider: WorkspaceProvider = {
+  name: 'flaky',
+  kind: 'test',
+  capabilities: {
+    static: false,
+    create: true,
+    destroy: true,
+    start: false,
+    stop: false,
+    fs: false,
+    exec: false,
+    interactive: false,
+    tty: false,
+  },
+  async create() {
+    return { state: 'stopped' };
+  },
+  async destroy() {
+    throw new Error('boom');
+  },
+  async open() {
+    throw new Error('not used');
+  },
+};
+
 describe('WorkspaceRegistry lifecycle', () => {
   let root: string;
   let registry: WorkspaceRegistry;
+  let definitions: WorkspaceDefinitionStore;
+  let instances: WorkspaceInstanceStore;
+  let eventBus: EventBus;
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), 'legion-lifecycle-'));
+    definitions = new WorkspaceDefinitionStore(root);
+    instances = new WorkspaceInstanceStore(new MemoryStorage());
+    eventBus = new EventBus();
     registry = new WorkspaceRegistry({
       collectiveRoot: root,
-      definitions: new WorkspaceDefinitionStore(root),
-      instances: new WorkspaceInstanceStore(new MemoryStorage()),
+      definitions,
+      instances,
       providers: new Map(),
+      eventBus,
     });
     registry.registerProvider(new LocalWorkspaceProvider('local', { collectiveRoot: root }));
     registry.registerProvider(new InMemoryWorkspaceProvider('memory'));
@@ -89,6 +126,15 @@ describe('WorkspaceRegistry lifecycle', () => {
     });
   });
 
+  it('rejects destroy on a static local provider', async () => {
+    await registry.createDefinition(persistent(), participant());
+    const [instance] = await registry.listInstances('team', participant());
+    await expect(registry.destroyInstance(instance.id, participant())).rejects.toMatchObject({
+      code: 'workspace_capability',
+    });
+    expect(await registry.listInstances('team', participant())).toHaveLength(1);
+  });
+
   it('requires manage rights for instance creation', async () => {
     await registry.createDefinition(
       ephemeral({ manage: { participants: ['bob'] } }),
@@ -106,18 +152,113 @@ describe('WorkspaceRegistry lifecycle', () => {
     });
   });
 
-  it('deletes a definition and its instances', async () => {
+  it('deletes a definition and its persisted instances', async () => {
     await registry.createDefinition(ephemeral(), participant());
     const instance = await registry.createInstance('sandbox', participant());
     await registry.deleteDefinition('sandbox', participant());
     expect(await registry.getDefinition('sandbox', participant())).toBeUndefined();
     expect(await registry.listInstances('sandbox', participant())).toEqual([]);
+    expect(await instances.list()).toEqual([]);
+    expect(await definitions.read('sandbox')).toBeNull();
     expect(instance.id).toBeDefined();
+  });
+
+  it('converges definition deletion when provider teardown fails', async () => {
+    const events: Array<{ event: string; payload: unknown }> = [];
+    eventBus.onAny((event, payload) => events.push({ event, payload }));
+    registry.registerProvider(flakyProvider);
+    await registry.createDefinition(
+      ephemeral({ id: 'flaky-ws', providers: { flaky: {} }, defaultProvider: 'flaky' }),
+      participant(),
+    );
+    const instance = await registry.createInstance('flaky-ws', participant());
+    await registry.deleteDefinition('flaky-ws', participant());
+    expect(events).toContainEqual({
+      event: 'workspace:instance-error',
+      payload: expect.objectContaining({
+        definitionId: 'flaky-ws',
+        instanceId: instance.id,
+        error: 'boom',
+      }),
+    });
+    expect(await instances.list()).toEqual([]);
+    expect(await definitions.read('flaky-ws')).toBeNull();
   });
 
   it('rejects the reserved collective id', async () => {
     await expect(
       registry.createDefinition(persistent({ id: 'collective' }), participant()),
     ).rejects.toMatchObject({ code: 'workspace_validation' });
+  });
+
+  describe('modifyDefinition', () => {
+    it('applies and persists a patch', async () => {
+      await registry.createDefinition(ephemeral(), participant());
+      const modified = await registry.modifyDefinition(
+        'sandbox',
+        { name: 'Renamed', description: 'updated' },
+        participant(),
+      );
+      expect(modified.name).toBe('Renamed');
+      expect(modified.description).toBe('updated');
+      expect(await registry.getDefinition('sandbox', participant())).toMatchObject({
+        name: 'Renamed',
+        description: 'updated',
+      });
+      expect(await definitions.read('sandbox')).toMatchObject({ name: 'Renamed' });
+    });
+
+    it('keeps the definition id immutable', async () => {
+      await registry.createDefinition(ephemeral(), participant());
+      const modified = await registry.modifyDefinition(
+        'sandbox',
+        { id: 'other' } as Partial<WorkspaceDefinition>,
+        participant(),
+      );
+      expect(modified.id).toBe('sandbox');
+      expect(await registry.getDefinition('other', participant())).toBeUndefined();
+    });
+
+    it('rejects modifying the reserved collective id', async () => {
+      await expect(
+        registry.modifyDefinition('collective', { name: 'Renamed' }, participant()),
+      ).rejects.toMatchObject({ code: 'workspace_validation' });
+    });
+
+    it('treats a hidden definition as not found', async () => {
+      await registry.createDefinition(
+        ephemeral({ access: { participants: ['bob'] } }),
+        participant(),
+      );
+      await expect(
+        registry.modifyDefinition('sandbox', { name: 'Renamed' }, participant()),
+      ).rejects.toMatchObject({ code: 'workspace_not_found' });
+    });
+
+    it('requires manage rights', async () => {
+      await registry.createDefinition(
+        ephemeral({ manage: { participants: ['bob'] } }),
+        participant(),
+      );
+      await expect(
+        registry.modifyDefinition('sandbox', { name: 'Renamed' }, participant()),
+      ).rejects.toMatchObject({ code: 'workspace_forbidden' });
+    });
+
+    it('rejects a lifecycle change', async () => {
+      await registry.createDefinition(ephemeral(), participant());
+      await expect(
+        registry.modifyDefinition('sandbox', { lifecycle: 'persistent' }, participant()),
+      ).rejects.toMatchObject({ code: 'workspace_validation' });
+      expect((await registry.getDefinition('sandbox', participant()))?.lifecycle).toBe('ephemeral');
+    });
+
+    it('rejects an invalid patch and leaves the definition unchanged', async () => {
+      await registry.createDefinition(ephemeral(), participant());
+      await expect(
+        registry.modifyDefinition('sandbox', { name: '' }, participant()),
+      ).rejects.toMatchObject({ code: 'workspace_validation' });
+      expect((await registry.getDefinition('sandbox', participant()))?.name).toBe('Sandbox');
+    });
   });
 });
