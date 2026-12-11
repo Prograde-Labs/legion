@@ -50,11 +50,13 @@
 ### Task 1: Workspace types and ACL helper
 
 **Files:**
+
 - Create: `packages/types/src/workspace.ts`
 - Modify: `packages/types/src/config.ts`, `packages/types/src/participant.ts`, `packages/types/src/events.ts`, `packages/types/src/index.ts`
 - Test: `packages/types/src/workspace.test.ts`
 
 **Interfaces:**
+
 - Produces: `WorkspaceDefinition`, `WorkspaceInstance`, `WorkspaceSpec`, `WorkspaceAcl`, `WorkspaceProvider`, `WorkspaceProviderCapabilities`, `WorkspaceSession`, `WorkspaceFs`, `WorkspaceExec`, `WorkspaceRegistryLike`, `workspaceAclAllows`.
 
 - [ ] **Step 1: Write the failing test**
@@ -149,13 +151,7 @@ export interface WorkspaceDefinition {
 }
 
 export type WorkspaceInstanceState =
-  | 'creating'
-  | 'starting'
-  | 'running'
-  | 'stopped'
-  | 'destroying'
-  | 'destroyed'
-  | 'error';
+  'creating' | 'starting' | 'running' | 'stopped' | 'destroying' | 'destroyed' | 'error';
 
 export interface WorkspaceInstance {
   id: string;
@@ -256,15 +252,25 @@ export interface WorkspaceFs {
   rename(from: string, to: string): Promise<void>;
   delete(path: string): Promise<void>;
   revision?(path: string): Promise<string>;
-  conditionalWrite?(path: string, data: Buffer | string, revision: string): Promise<WorkspaceWriteResult>;
+  conditionalWrite?(
+    path: string,
+    data: Buffer | string,
+    revision: string,
+  ): Promise<WorkspaceWriteResult>;
 }
 
 export interface WorkspaceExec {
   exec(command: string, opts?: WorkspaceExecOpts): Promise<WorkspaceExecResult>;
   start?(command: string, opts?: WorkspaceExecOpts): Promise<ProcessHandle>;
-  readOutput?(processId: string, opts?: { bytes?: number; from?: number }): Promise<WorkspaceOutputChunk>;
+  readOutput?(
+    processId: string,
+    opts?: { bytes?: number; from?: number },
+  ): Promise<WorkspaceOutputChunk>;
   writeInput?(processId: string, data: string, eof?: boolean): Promise<void>;
-  stop?(processId: string, opts?: { signal?: 'SIGTERM' | 'SIGKILL'; graceMs?: number }): Promise<void>;
+  stop?(
+    processId: string,
+    opts?: { signal?: 'SIGTERM' | 'SIGKILL'; graceMs?: number },
+  ): Promise<void>;
   list?(): Promise<ProcessHandle[]>;
   delete?(processId: string): Promise<void>;
 }
@@ -312,7 +318,10 @@ export interface WorkspaceRegistryLike {
   resolve(participant: ParticipantConfig, requested?: string): Promise<WorkspaceSession>;
   describeDefault(participant: ParticipantConfig): Promise<WorkspaceDefaultDescription>;
   listDefinitions(participant: ParticipantConfig): Promise<WorkspaceDefinition[]>;
-  getDefinition(id: string, participant: ParticipantConfig): Promise<WorkspaceDefinition | undefined>;
+  getDefinition(
+    id: string,
+    participant: ParticipantConfig,
+  ): Promise<WorkspaceDefinition | undefined>;
   listInstances(definitionId: string, participant: ParticipantConfig): Promise<WorkspaceInstance[]>;
   createInstance(
     definitionId: string,
@@ -322,7 +331,10 @@ export interface WorkspaceRegistryLike {
   destroyInstance(instanceId: string, participant: ParticipantConfig): Promise<void>;
   startInstance(instanceId: string, participant: ParticipantConfig): Promise<WorkspaceInstance>;
   stopInstance(instanceId: string, participant: ParticipantConfig): Promise<WorkspaceInstance>;
-  createDefinition(definition: WorkspaceDefinition, participant: ParticipantConfig): Promise<WorkspaceDefinition>;
+  createDefinition(
+    definition: WorkspaceDefinition,
+    participant: ParticipantConfig,
+  ): Promise<WorkspaceDefinition>;
   modifyDefinition(
     id: string,
     patch: Partial<WorkspaceDefinition>,
@@ -420,10 +432,12 @@ git commit -m "feat(types): add workspace model and ACL helper"
 ### Task 2: Workspace definition store
 
 **Files:**
+
 - Create: `packages/core/src/workspace/WorkspaceDefinitionStore.ts`, `packages/core/src/workspace/errors.ts`
 - Test: `packages/core/src/workspace/WorkspaceDefinitionStore.test.ts`
 
 **Interfaces:**
+
 - Consumes: `WorkspaceDefinition` from `@legion-collective/types`.
 - Produces: `WorkspaceDefinitionStore` with `list()`, `read(id)`, `save(definition)`, `delete(id)`; `validateWorkspaceDefinition(definition)`; error classes `WorkspaceNotFoundError`, `WorkspaceCapabilityError`, `WorkspaceForbiddenError`, `WorkspaceValidationError`, `WorkspaceConflictError`.
 
@@ -640,9 +654,7 @@ export class WorkspaceDefinitionStore {
       throw new WorkspaceValidationError(`Invalid JSON in workspace definition ${id}`);
     }
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      throw new WorkspaceValidationError(
-        `Workspace definition ${id} must be a JSON object`,
-      );
+      throw new WorkspaceValidationError(`Workspace definition ${id} must be a JSON object`);
     }
     const definition = parsed as WorkspaceDefinition;
     validateWorkspaceDefinition(definition);
@@ -652,11 +664,7 @@ export class WorkspaceDefinitionStore {
   async save(definition: WorkspaceDefinition): Promise<void> {
     validateWorkspaceDefinition(definition);
     await mkdir(this.dir, { recursive: true });
-    await writeFile(
-      this.file(definition.id),
-      `${JSON.stringify(definition, null, 2)}\n`,
-      'utf8',
-    );
+    await writeFile(this.file(definition.id), `${JSON.stringify(definition, null, 2)}\n`, 'utf8');
   }
 
   async delete(id: string): Promise<void> {
@@ -682,10 +690,12 @@ git commit -m "feat(core): add workspace definition store"
 ### Task 3: Workspace instance store
 
 **Files:**
+
 - Create: `packages/core/src/workspace/WorkspaceInstanceStore.ts`
 - Test: `packages/core/src/workspace/WorkspaceInstanceStore.test.ts`
 
 **Interfaces:**
+
 - Consumes: `Storage` from `../storage/Storage.js`, `WorkspaceInstance` from types.
 - Produces: `WorkspaceInstanceStore` with `list()`, `get(id)`, `save(instance)`, `delete(id)`.
 
@@ -778,10 +788,12 @@ git commit -m "feat(core): add storage-backed workspace instance store"
 ### Task 4: Local filesystem session
 
 **Files:**
+
 - Create: `packages/core/src/workspace/providers/LocalWorkspaceProvider.ts`
 - Test: `packages/core/src/workspace/providers/LocalWorkspaceProvider.test.ts`
 
 **Interfaces:**
+
 - Consumes: `WorkspaceProvider`, `WorkspaceSession`, `WorkspaceFs`, `WorkspaceInstance`, `WorkspaceDefinition` from types; `WorkspaceCapabilityError`, `WorkspaceConflictError` from `../errors.js`.
 - Produces: `LocalWorkspaceProvider` (constructor `(name: string, deps: { collectiveRoot: string; processManager?: ProcessManager })`), `LocalWorkspaceSession` (constructor `(instanceId: string, rootPath: string, processManager?: ProcessManager)`).
 
@@ -840,9 +852,7 @@ describe('LocalWorkspaceProvider', () => {
       defaultProvider: 'local',
     };
     const refs = await provider.list(definition);
-    expect(refs).toEqual([
-      { state: 'running', providerState: { path: join(root, 'team') } },
-    ]);
+    expect(refs).toEqual([{ state: 'running', providerState: { path: join(root, 'team') } }]);
   });
 
   it('reads, writes, lists, and deletes workspace-relative paths', async () => {
@@ -868,9 +878,11 @@ describe('LocalWorkspaceProvider', () => {
     const revision = await session.fs.revision!('note.txt');
     await session.fs.conditionalWrite!('note.txt', 'two', revision);
     expect(await readFile(join(root, 'note.txt'), 'utf8')).toBe('two');
-    await expect(session.fs.conditionalWrite!('note.txt', 'three', revision)).rejects.toMatchObject({
-      code: 'conflict',
-    });
+    await expect(session.fs.conditionalWrite!('note.txt', 'three', revision)).rejects.toMatchObject(
+      {
+        code: 'conflict',
+      },
+    );
   });
 });
 ```
@@ -884,7 +896,17 @@ Expected: FAIL — module not found.
 
 ```ts
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  rmdir,
+  stat,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
 import type {
   ProviderInstanceRef,
@@ -1163,11 +1185,13 @@ git commit -m "feat(core): add local workspace provider and fs session"
 ### Task 5: Local exec session and process workspace IDs
 
 **Files:**
+
 - Modify: `packages/types/src/process.ts`
 - Modify: `packages/core/src/process/ProcessManager.ts`
 - Test: `packages/core/src/workspace/providers/LocalWorkspaceExec.test.ts`
 
 **Interfaces:**
+
 - Consumes: `ProcessManager`, `MemoryStorage`, `LocalWorkspaceProvider`.
 - Produces: `ProcessMeta.workspaceId?`, `ProcessHandle.workspaceId?`, `SpawnConfig.workspaceId?`; local `WorkspaceExec` operations.
 
@@ -1327,10 +1351,12 @@ git commit -m "feat(core): route local exec through workspace sessions"
 ### Task 6: In-memory provider for ephemeral lifecycle tests
 
 **Files:**
+
 - Create: `packages/core/src/workspace/providers/InMemoryWorkspaceProvider.ts`
 - Test: `packages/core/src/workspace/providers/InMemoryWorkspaceProvider.test.ts`
 
 **Interfaces:**
+
 - Consumes: `WorkspaceProvider`, `WorkspaceDefinition`, `WorkspaceInstance`, `WorkspaceSession`, `WorkspaceFs`, `WorkspaceExec`.
 - Produces: `InMemoryWorkspaceProvider` with full create/destroy/start/stop capabilities.
 
@@ -1572,10 +1598,12 @@ git commit -m "feat(core): add in-memory workspace provider for ephemeral lifecy
 ### Task 7: Workspace registry resolution and ACL
 
 **Files:**
+
 - Create: `packages/core/src/workspace/WorkspaceRegistry.ts`
 - Test: `packages/core/src/workspace/WorkspaceRegistry.test.ts`
 
 **Interfaces:**
+
 - Consumes: `WorkspaceDefinitionStore`, `WorkspaceInstanceStore`, `WorkspaceProvider`, `EventBus`, `workspaceAclAllows`.
 - Produces: `WorkspaceRegistry` with `load()`, `registerProvider()`, `listDefinitions()`, `getDefinition()`, `listInstances()`, `resolve()`, `describeDefault()`, `reconcile()`, `close()`.
 
@@ -1870,9 +1898,7 @@ export class WorkspaceRegistry {
   }
 
   private instanceFor(definitionId: string): WorkspaceInstance | undefined {
-    return [...this.instances.values()].find(
-      (instance) => instance.definitionId === definitionId,
-    );
+    return [...this.instances.values()].find((instance) => instance.definitionId === definitionId);
   }
 
   private async open(instance: WorkspaceInstance): Promise<WorkspaceSession> {
@@ -1912,15 +1938,10 @@ export class WorkspaceRegistry {
       });
       return;
     }
-    throw new WorkspaceCapabilityError(
-      `Workspace instance '${instance.id}' is ${instance.state}`,
-    );
+    throw new WorkspaceCapabilityError(`Workspace instance '${instance.id}' is ${instance.state}`);
   }
 
-  async resolve(
-    participant: ParticipantConfig,
-    requested?: string,
-  ): Promise<WorkspaceSession> {
+  async resolve(participant: ParticipantConfig, requested?: string): Promise<WorkspaceSession> {
     const instance = await this.selectInstance(participant, requested);
     const definition = this.definitionFor(instance);
     if (!definition) throw new WorkspaceNotFoundError(requested ?? instance.id);
@@ -2017,10 +2038,12 @@ git commit -m "feat(core): add workspace registry resolution and ACL"
 ### Task 8: Workspace registry lifecycle
 
 **Files:**
+
 - Modify: `packages/core/src/workspace/WorkspaceRegistry.ts`
 - Test: `packages/core/src/workspace/WorkspaceRegistry.lifecycle.test.ts`
 
 **Interfaces:**
+
 - Consumes: `validateWorkspaceDefinition`, `WorkspaceForbiddenError`, `WorkspaceValidationError`, `createId`, `workspaceAclAllows`.
 - Produces: `createDefinition`, `modifyDefinition`, `deleteDefinition`, `createInstance`, `destroyInstance`, `startInstance`, `stopInstance`; `WorkspaceRegistry implements WorkspaceRegistryLike`.
 
@@ -2119,7 +2142,10 @@ describe('WorkspaceRegistry lifecycle', () => {
   });
 
   it('requires manage rights for instance creation', async () => {
-    await registry.createDefinition(ephemeral({ manage: { participants: ['bob'] } }), participant());
+    await registry.createDefinition(
+      ephemeral({ manage: { participants: ['bob'] } }),
+      participant(),
+    );
     await expect(registry.createInstance('sandbox', participant())).rejects.toMatchObject({
       code: 'workspace_forbidden',
     });
@@ -2429,11 +2455,13 @@ git commit -m "feat(core): add workspace definition and instance lifecycle"
 ### Task 9: Runtime wiring and ToolContext
 
 **Files:**
+
 - Create: `packages/core/src/workspace/createWorkspaceRegistry.ts`, `packages/core/src/workspace/index.ts`
 - Modify: `packages/core/src/tools/Tool.ts`, `packages/core/src/index.ts`, `packages/runtime/src/LegionProcess.ts`
 - Test: `packages/core/src/workspace/createWorkspaceRegistry.test.ts`
 
 **Interfaces:**
+
 - Consumes: `WorkspaceDefinitionStore`, `WorkspaceInstanceStore`, `LocalWorkspaceProvider`, `InMemoryWorkspaceProvider`, `Storage`, `ProcessManager`.
 - Produces: `createWorkspaceRegistry(options)`; `ToolContext.collectiveRoot`, `ToolContext.workspace`, `ToolContext.resolveWorkspace`, `ToolContext.workspaceRegistry`.
 
@@ -2635,18 +2663,25 @@ git commit -m "feat(core,runtime): wire workspace registry into tool contexts"
 ### Task 9b: Per-call workspace authorization scopes
 
 **Files:**
+
 - Create: `packages/runtime/src/server/workspace-auth.ts`
 - Modify: `packages/runtime/src/LegionProcess.ts`
 - Test: `packages/runtime/src/server/workspace-auth.test.ts`
 
 **Interfaces:**
+
 - Consumes: `Collective`, `AuthEngine`, `WorkspaceRegistryLike`, `WorkspaceSession`.
 - Produces: `authorizeWorkspaceTool(deps, participantId, toolName, args)`; connector `authorize` resolves the selected workspace before evaluating `pathPrefix` scopes.
 
 - [ ] **Step 1: Write the failing test**
 
 ```ts
-import type { AuthEngine, Collective, WorkspaceRegistryLike, WorkspaceSession } from '@legion-collective/core';
+import type {
+  AuthEngine,
+  Collective,
+  WorkspaceRegistryLike,
+  WorkspaceSession,
+} from '@legion-collective/core';
 import { authorizeWorkspaceTool } from './workspace-auth.js';
 
 const session = (rootPath: string): WorkspaceSession => ({
@@ -2665,13 +2700,20 @@ describe('authorizeWorkspaceTool', () => {
   it('evaluates scopes against the selected workspace root', async () => {
     const seen: string[] = [];
     const authEngine = {
-      authorize: (_id: string, _tool: string, _args: unknown, _policies: unknown, ctx: { workspaceRoot: string }) => {
+      authorize: (
+        _id: string,
+        _tool: string,
+        _args: unknown,
+        _policies: unknown,
+        ctx: { workspaceRoot: string },
+      ) => {
         seen.push(ctx.workspaceRoot);
         return { authorized: true, reason: 'auto' as const };
       },
     } as unknown as AuthEngine;
     const registry = {
-      resolve: async (_p: unknown, requested?: string) => session(requested === 'team' ? '/team' : '/default'),
+      resolve: async (_p: unknown, requested?: string) =>
+        session(requested === 'team' ? '/team' : '/default'),
     } as unknown as WorkspaceRegistryLike;
 
     const result = await authorizeWorkspaceTool(
@@ -2689,7 +2731,9 @@ describe('authorizeWorkspaceTool', () => {
     const authEngine = { authorize: () => ({ authorized: true }) } as unknown as AuthEngine;
     const registry = {
       resolve: async () => {
-        throw Object.assign(new Error('Workspace not found: team'), { code: 'workspace_not_found' });
+        throw Object.assign(new Error('Workspace not found: team'), {
+          code: 'workspace_not_found',
+        });
       },
     } as unknown as WorkspaceRegistryLike;
     const result = await authorizeWorkspaceTool(
@@ -2756,13 +2800,9 @@ export async function authorizeWorkspaceTool(
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 
-  const result = deps.authEngine.authorize(
-    participantId,
-    toolName,
-    args,
-    participant.tools,
-    { workspaceRoot: session.rootPath },
-  );
+  const result = deps.authEngine.authorize(participantId, toolName, args, participant.tools, {
+    workspaceRoot: session.rootPath,
+  });
   if (result.authorized) {
     return {
       ok: true,
@@ -2844,11 +2884,13 @@ git commit -m "feat(runtime): resolve per-call workspace roots for argument scop
 ### Task 10: Route file tools through workspace sessions
 
 **Files:**
+
 - Create: `packages/core/src/tools/session.ts`
 - Modify: `packages/core/src/tools/file-tools.ts`
 - Test: `packages/core/src/tools/file-tools.workspace.test.ts`
 
 **Interfaces:**
+
 - Consumes: `WorkspaceSession`, `LocalWorkspaceSession`, `ToolContext.resolveWorkspace`.
 - Produces: `sessionFor(context, workspace?)`; file tools accept an optional `workspace` argument and use `session.fs`.
 
@@ -3369,10 +3411,12 @@ git commit -m "feat(core): route file tools through workspace sessions"
 ### Task 11: Route process tools through workspace sessions
 
 **Files:**
+
 - Modify: `packages/core/src/process/process-tools.ts`
 - Test: `packages/core/src/process/process-tools.workspace.test.ts`
 
 **Interfaces:**
+
 - Consumes: `sessionFor`, `WorkspaceSession`, `ProcessManager`.
 - Produces: `execute_command` and `start_process` accept `workspace`; handle tools resolve `handle.workspaceId` and check access through `sessionFor`.
 
@@ -3676,10 +3720,12 @@ git commit -m "feat(core): route process tools through workspace sessions"
 ### Task 12: Workspace discovery, lifecycle, and definition tools
 
 **Files:**
+
 - Create: `packages/core/src/workspace/workspace-tools.ts`
 - Test: `packages/core/src/workspace/workspace-tools.test.ts`
 
 **Interfaces:**
+
 - Consumes: `WorkspaceRegistryLike`, `ToolContext`.
 - Produces: `workspaceTools: Tool[]` containing `list_workspaces`, `get_workspace`, `create_workspace_instance`, `destroy_workspace_instance`, `start_workspace_instance`, `stop_workspace_instance`, `create_workspace_definition`, `modify_workspace_definition`, `delete_workspace_definition`.
 
@@ -3771,7 +3817,11 @@ Expected: FAIL — module not found.
 - [ ] **Step 3: Implement the tools**
 
 ```ts
-import type { ToolResult, WorkspaceDefinition, WorkspaceRegistryLike } from '@legion-collective/types';
+import type {
+  ToolResult,
+  WorkspaceDefinition,
+  WorkspaceRegistryLike,
+} from '@legion-collective/types';
 import type { Tool, ToolContext } from '../tools/Tool.js';
 
 function registry(context: ToolContext): WorkspaceRegistryLike {
@@ -3787,7 +3837,8 @@ function toolError(err: unknown): ToolResult {
 
 export const listWorkspacesTool: Tool = {
   name: 'list_workspaces',
-  description: 'List workspace definitions and instances visible to the caller, plus the resolved default workspace.',
+  description:
+    'List workspace definitions and instances visible to the caller, plus the resolved default workspace.',
   parameters: { type: 'object', properties: {} },
   async execute(_args, context): Promise<ToolResult> {
     try {
@@ -3809,7 +3860,11 @@ export const listWorkspacesTool: Tool = {
       }
       return {
         status: 'success',
-        data: { workspaces, default: defaultWorkspace ?? null, ...(defaultError ? { defaultError } : {}) },
+        data: {
+          workspaces,
+          default: defaultWorkspace ?? null,
+          ...(defaultError ? { defaultError } : {}),
+        },
       };
     } catch (err) {
       return toolError(err);
@@ -3829,7 +3884,10 @@ export const getWorkspaceTool: Tool = {
     try {
       const reg = registry(context);
       const definition = await reg.getDefinition((args as { id: string }).id, context.participant);
-      if (!definition) throw Object.assign(new Error(`Workspace not found: ${(args as { id: string }).id}`), { code: 'workspace_not_found' });
+      if (!definition)
+        throw Object.assign(new Error(`Workspace not found: ${(args as { id: string }).id}`), {
+          code: 'workspace_not_found',
+        });
       return {
         status: 'success',
         data: {
@@ -3846,7 +3904,11 @@ export const getWorkspaceTool: Tool = {
 function instanceTool(
   name: string,
   description: string,
-  run: (reg: WorkspaceRegistryLike, args: Record<string, unknown>, context: ToolContext) => Promise<unknown>,
+  run: (
+    reg: WorkspaceRegistryLike,
+    args: Record<string, unknown>,
+    context: ToolContext,
+  ) => Promise<unknown>,
 ): Tool {
   return {
     name,
@@ -3862,7 +3924,10 @@ function instanceTool(
     },
     async execute(args, context): Promise<ToolResult> {
       try {
-        return { status: 'success', data: await run(registry(context), args as Record<string, unknown>, context) };
+        return {
+          status: 'success',
+          data: await run(registry(context), args as Record<string, unknown>, context),
+        };
       } catch (err) {
         return toolError(err);
       }
@@ -3912,7 +3977,10 @@ export const createWorkspaceDefinitionTool: Tool = {
   async execute(args, context): Promise<ToolResult> {
     try {
       const definition = (args as { definition: WorkspaceDefinition }).definition;
-      return { status: 'success', data: await registry(context).createDefinition(definition, context.participant) };
+      return {
+        status: 'success',
+        data: await registry(context).createDefinition(definition, context.participant),
+      };
     } catch (err) {
       return toolError(err);
     }
@@ -3930,7 +3998,10 @@ export const modifyWorkspaceDefinitionTool: Tool = {
   async execute(args, context): Promise<ToolResult> {
     try {
       const { id, patch } = args as { id: string; patch: Partial<WorkspaceDefinition> };
-      return { status: 'success', data: await registry(context).modifyDefinition(id, patch, context.participant) };
+      return {
+        status: 'success',
+        data: await registry(context).modifyDefinition(id, patch, context.participant),
+      };
     } catch (err) {
       return toolError(err);
     }
@@ -3996,11 +4067,13 @@ git commit -m "feat(core): add workspace discovery, lifecycle, and definition to
 ### Task 13: Web file browser workspace selector
 
 **Files:**
+
 - Modify: `packages/web/src/composables/useWorkspaceFiles.ts`
 - Modify: `packages/web/src/views/FilesView.vue`
 - Test: `packages/web/src/views/FilesView.test.ts`
 
 **Interfaces:**
+
 - Consumes: `list_workspaces` tool output.
 - Produces: `workspace`, `workspaces`, `setWorkspace`, `loadWorkspaces` from `useWorkspaceFiles`; every file tool call includes `workspace` when selected.
 
@@ -4158,10 +4231,12 @@ git commit -m "feat(web): add workspace selector to the file browser"
 ### Task 14: Web workspaces view, route, and navigation
 
 **Files:**
+
 - Create: `packages/web/src/views/WorkspacesView.vue`, `packages/web/src/views/WorkspacesView.test.ts`
 - Modify: `packages/web/src/router/index.ts`, `packages/web/src/shell/AppShell.vue`
 
 **Interfaces:**
+
 - Consumes: `list_workspaces`, `create_workspace_instance`, `destroy_workspace_instance`, `start_workspace_instance`, `stop_workspace_instance`, `create_workspace_definition`, `modify_workspace_definition`, `delete_workspace_definition`.
 - Produces: `/workspaces` route and nav link.
 
@@ -4298,9 +4373,7 @@ onMounted(load);
 
     <div v-for="entry in entries" :key="entry.definition.id" class="mt-4 border-t border-line pt-3">
       <h2 class="font-medium" data-test="definition-name">{{ entry.definition.name }}</h2>
-      <p class="text-xs text-muted">
-        {{ entry.definition.id }} · {{ entry.definition.lifecycle }}
-      </p>
+      <p class="text-xs text-muted">{{ entry.definition.id }} · {{ entry.definition.lifecycle }}</p>
       <ul class="mt-2 space-y-1">
         <li v-for="instance in entry.instances" :key="instance.id" class="flex items-center gap-2">
           <span data-test="instance-id">{{ instance.id }}</span>
@@ -4406,11 +4479,13 @@ git commit -m "feat(web): add workspaces view and navigation"
 ### Task 15: Compatibility aliases and final verification
 
 **Files:**
+
 - Modify: `packages/core/src/tools/Tool.ts` (already adds `collectiveRoot`; keep alias)
 - Modify: `packages/runtime/src/LegionProcess.ts` (set `collectiveRoot` alongside `collectiveWorkspaceRoot`)
 - Test: `packages/core/src/collective/workspace-root.test.ts` (add an alias assertion)
 
 **Interfaces:**
+
 - Produces: `collectiveRoot` on `ToolContext` with `collectiveWorkspaceRoot` retained; `WorkspaceConfig` alias retained.
 
 - [ ] **Step 1: Add a compatibility assertion**
@@ -4419,9 +4494,9 @@ In `packages/core/src/collective/workspace-root.test.ts`, add:
 
 ```ts
 it('keeps the collectiveWorkspaceRoot alias behaviour', () => {
-  expect(
-    resolveParticipantWorkspaceRoot({ workspaceRoot: 'a' }, undefined, '/launch'),
-  ).toBe('/launch/a');
+  expect(resolveParticipantWorkspaceRoot({ workspaceRoot: 'a' }, undefined, '/launch')).toBe(
+    '/launch/a',
+  );
 });
 ```
 
@@ -4486,4 +4561,3 @@ git commit -m "chore: workspace compatibility aliases and verification"
 - `WorkspaceRegistry.createInstanceInternal` takes `creatorId: string`; public `createInstance` passes `participant.id`.
 
 **Placeholder scan:** no TBD/TODO; every step has concrete code or an exact command.
-

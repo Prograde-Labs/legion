@@ -58,14 +58,14 @@ filesystem as one provider among several.
 
 ## 4. Concepts and terminology
 
-| Term | Meaning |
-| --- | --- |
-| **Collective** | The Legion process and its launch root. `.legion/` storage is anchored here. |
-| **Collective root** | The resolved launch directory (`LEGION_WORKSPACE` > CLI arg > `cwd`). |
-| **Workspace definition** | A provider-neutral template: id, name, lifecycle kind, common spec, per-provider overrides, and ACL. Stored as JSON. |
-| **Workspace instance** | A concrete realization of a definition on one provider: auto ID, optional label, state, creator. Transient; stored through the storage backend. |
-| **Workspace provider** | A backend that realizes definitions into instances and opens sessions: built-in `local`, `ssh`, `docker`; pluggable modules for cloud. |
-| **Workspace session** | An active handle to an instance exposing filesystem, exec, and normalized process operations. |
+| Term                     | Meaning                                                                                                                                         |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Collective**           | The Legion process and its launch root. `.legion/` storage is anchored here.                                                                    |
+| **Collective root**      | The resolved launch directory (`LEGION_WORKSPACE` > CLI arg > `cwd`).                                                                           |
+| **Workspace definition** | A provider-neutral template: id, name, lifecycle kind, common spec, per-provider overrides, and ACL. Stored as JSON.                            |
+| **Workspace instance**   | A concrete realization of a definition on one provider: auto ID, optional label, state, creator. Transient; stored through the storage backend. |
+| **Workspace provider**   | A backend that realizes definitions into instances and opens sessions: built-in `local`, `ssh`, `docker`; pluggable modules for cloud.          |
+| **Workspace session**    | An active handle to an instance exposing filesystem, exec, and normalized process operations.                                                   |
 
 Renames:
 
@@ -85,7 +85,7 @@ Stored as JSON at `.legion/workspaces/definitions/<id>.json`.
 
 ```ts
 interface WorkspaceDefinition {
-  id: string;                    // ^[A-Za-z0-9][A-Za-z0-9_-]*$
+  id: string; // ^[A-Za-z0-9][A-Za-z0-9_-]*$
   name: string;
   description?: string;
   /** persistent = exactly one always-existing instance; ephemeral = 0+ on demand. */
@@ -122,13 +122,13 @@ interface WorkspaceSpec {
 }
 
 interface WorkspaceProviderOverride {
-  spec?: Partial<WorkspaceSpec>;   // merged over the common spec
+  spec?: Partial<WorkspaceSpec>; // merged over the common spec
   config?: Record<string, unknown>; // provider-specific options
 }
 
 interface WorkspaceAcl {
-  participants?: string[];       // participant ids
-  groups?: string[];             // participant group tags
+  participants?: string[]; // participant ids
+  groups?: string[]; // participant group tags
 }
 ```
 
@@ -153,12 +153,11 @@ Stored through the `Storage` abstraction under `workspaces/instances/<id>`.
 
 ```ts
 interface WorkspaceInstance {
-  id: string;                    // auto-generated
+  id: string; // auto-generated
   definitionId: string;
-  provider: string;              // provider name from config
-  label?: string;                // unique per definition
-  state: 'creating' | 'starting' | 'running' | 'stopped'
-       | 'destroying' | 'destroyed' | 'error';
+  provider: string; // provider name from config
+  label?: string; // unique per definition
+  state: 'creating' | 'starting' | 'running' | 'stopped' | 'destroying' | 'destroyed' | 'error';
   creatorId: string;
   createdAt: string;
   updatedAt: string;
@@ -176,9 +175,9 @@ In `CollectiveConfig.workspaceProviders`, shaped like `mcpServers`:
 
 ```ts
 interface WorkspaceProviderConfig {
-  name: string;        // unique provider name, e.g. "local", "docker-prod"
-  kind: string;        // built-in kind or module id
-  module?: string;     // pluggable module spec (like middlewareModules)
+  name: string; // unique provider name, e.g. "local", "docker-prod"
+  kind: string; // built-in kind or module id
+  module?: string; // pluggable module spec (like middlewareModules)
   enabled?: boolean;
   options?: Record<string, unknown>;
 }
@@ -226,14 +225,14 @@ interface WorkspaceProvider {
 }
 
 interface WorkspaceProviderCapabilities {
-  static: boolean;          // fixed set; cannot create/destroy
+  static: boolean; // fixed set; cannot create/destroy
   create: boolean;
   destroy: boolean;
   start: boolean;
   stop: boolean;
   fs: boolean;
   exec: boolean;
-  interactive: boolean;     // long-running process handles
+  interactive: boolean; // long-running process handles
   tty: boolean;
 }
 ```
@@ -245,10 +244,10 @@ instance's state; otherwise the operation is a `destroy`. There is no separate
 Built-in capability profiles:
 
 | Provider | static | create | destroy | start | stop | interactive | tty |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `local` | yes | no | no | no | no | yes | yes |
-| `ssh` | yes | no | no | yes | yes | yes | no |
-| `docker` | no | yes | yes | yes | yes | yes | yes |
+| -------- | ------ | ------ | ------- | ----- | ---- | ----------- | --- |
+| `local`  | yes    | no     | no      | no    | no   | yes         | yes |
+| `ssh`    | yes    | no     | no      | yes   | yes  | yes         | no  |
+| `docker` | no     | yes    | yes     | yes   | yes  | yes         | yes |
 
 Local instances always exist and are always running. SSH instances exist but may be
 started/stopped. Container instances can be fully managed.
@@ -512,23 +511,23 @@ Required gate before claiming done: `npm run format:check` → `npm run typechec
 
 ## 18. Decisions recorded
 
-| Decision | Choice |
-| --- | --- |
-| Participant ↔ workspace | Named resources; optional per-call `workspace` argument; default resolution |
-| Lifecycle ownership | Provider-dependent: static sets or dynamic create/destroy |
-| Operation surface | Files + exec + lifecycle |
-| Taxonomy | Definition (template) + provider + instance |
-| ACL location | On the definition; participants/groups; absent = open |
-| Rights | `access` (use) and `manage` (lifecycle) |
-| Legacy paths | Map to implicit local sessions; no migration |
-| Instance sharing | Shared, explicitly named instances |
-| Provider registration | Built-in local/ssh/docker + pluggable modules |
-| Process semantics | Normalized, capability-gated |
-| Addressing | Instance IDs; definition alias when unambiguous |
-| Instance identity | Auto ID + optional label; creator recorded |
-| Persistence | Definitions JSON; instances via Storage backend; providers in config |
-| Default workspace | `defaultWorkspace` → legacy participant root → legacy collective root → collective local |
-| Web file manager | Unified with the workspace session in v1 |
-| Naming | `WorkspaceConfig` → `CollectiveConfig`; new Workspace owns the word |
-| Operator handling | None; all participants equal |
-| Implementation | Approach A: uniform `WorkspaceSession` + provider registry, sidecar-ready |
+| Decision                | Choice                                                                                   |
+| ----------------------- | ---------------------------------------------------------------------------------------- |
+| Participant ↔ workspace | Named resources; optional per-call `workspace` argument; default resolution              |
+| Lifecycle ownership     | Provider-dependent: static sets or dynamic create/destroy                                |
+| Operation surface       | Files + exec + lifecycle                                                                 |
+| Taxonomy                | Definition (template) + provider + instance                                              |
+| ACL location            | On the definition; participants/groups; absent = open                                    |
+| Rights                  | `access` (use) and `manage` (lifecycle)                                                  |
+| Legacy paths            | Map to implicit local sessions; no migration                                             |
+| Instance sharing        | Shared, explicitly named instances                                                       |
+| Provider registration   | Built-in local/ssh/docker + pluggable modules                                            |
+| Process semantics       | Normalized, capability-gated                                                             |
+| Addressing              | Instance IDs; definition alias when unambiguous                                          |
+| Instance identity       | Auto ID + optional label; creator recorded                                               |
+| Persistence             | Definitions JSON; instances via Storage backend; providers in config                     |
+| Default workspace       | `defaultWorkspace` → legacy participant root → legacy collective root → collective local |
+| Web file manager        | Unified with the workspace session in v1                                                 |
+| Naming                  | `WorkspaceConfig` → `CollectiveConfig`; new Workspace owns the word                      |
+| Operator handling       | None; all participants equal                                                             |
+| Implementation          | Approach A: uniform `WorkspaceSession` + provider registry, sidecar-ready                |
