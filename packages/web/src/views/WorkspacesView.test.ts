@@ -80,6 +80,23 @@ it('rejects invalid definition JSON without calling the tool', async () => {
   );
 });
 
+it('creates a definition from valid JSON', async () => {
+  const previous = mocks.execute.getMockImplementation()!;
+  const definition = { id: 'team', name: 'Team', lifecycle: 'persistent' };
+  mocks.execute.mockImplementation((name: string) =>
+    name === 'create_workspace_definition' ? Promise.resolve({ id: 'team' }) : previous(name),
+  );
+  const wrapper = mount(WorkspacesView);
+  await flushPromises();
+  await wrapper.get('[data-test="definition-json"]').setValue(JSON.stringify(definition));
+  await wrapper
+    .findAll('button')
+    .find((button) => button.text() === 'Save definition')!
+    .trigger('click');
+  await flushPromises();
+  expect(mocks.execute).toHaveBeenCalledWith('create_workspace_definition', { definition });
+});
+
 it('shows the default workspace error when present', async () => {
   const previous = mocks.execute.getMockImplementation()!;
   mocks.execute.mockImplementation((name: string) =>
