@@ -39,6 +39,28 @@ Workspace config lives at `.legion/config.json`:
 }
 ```
 
+Storage defaults to files under `.legion/`. To run against SQLite, opt in with:
+
+```json
+{
+  "version": "2",
+  "storage": {
+    "backend": "sql",
+    "sql": {
+      "client": "better-sqlite3",
+      "connection": { "filename": ".legion/legion.sqlite3" },
+      "migrations": { "auto": true }
+    }
+  }
+}
+```
+
+Startup and both `db` commands add the database and its SQLite sidecars to
+`.legion/.gitignore` when the database lives under `.legion/`. For a database
+elsewhere, manage its ignore entries yourself. Run `legion db migrate` to apply
+migrations manually, and `legion db import` once to copy an existing file-backed
+workspace into SQL. `legion db import --force` replaces a non-empty database.
+
 Providers are system-wide. Configure one with the operator's `save_provider` tool, which writes
 `~/.config/legion/providers/<name>.json`. Keep API keys out of workspace files. For example,
 these tool arguments configure retries for a local provider:
@@ -71,6 +93,7 @@ Each participant may set an optional `workspaceRoot` — a default base director
 | --------------------------- | ------------------------------------------------------------------------------------------------- |
 | `LEGION_WORKSPACE`          | Override the workspace root directory                                                             |
 | `LEGION_BOOTSTRAP_PASSWORD` | Set a deterministic password for the bootstrap operator (useful for Docker/scripted provisioning) |
+| `LEGION_DATABASE_URL`       | Overrides `storage.sql.connection` when using the SQL backend.                                    |
 
 ### Docker
 

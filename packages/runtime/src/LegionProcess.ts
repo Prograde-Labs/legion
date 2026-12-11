@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ToolPolicy } from '@legion-collective/types';
 import {
@@ -10,7 +9,7 @@ import {
   resolveParticipantWorkspaceRoot,
   ConversationThread,
   EventBus,
-  FileConversationStore,
+  createBackend,
   FileCredentialStore,
   FileSecretStore,
   FileStorage,
@@ -58,12 +57,6 @@ import {
   // MCP
   loadMCPSources,
   type ToolSource,
-  // Environment
-  deepMerge,
-  mergeEnvironmentConfig,
-  validateEnvironmentConfig,
-  resolveEnvironment,
-  validateEnvironmentAllowList,
   // Types
   type WorkspaceConfig,
   type ToolContext,
@@ -72,19 +65,30 @@ import {
   type ConnectorRuntimeDeps,
   type SecretStore,
   type MiddlewareLogger,
+  type ConversationStore,
+  type StorageBackend,
+  type Storage,
   BOOTSTRAP_OPERATOR_ID,
 } from '@legion-collective/core';
 import type {
   ConnectorConfig,
-  EnvironmentConfig,
-  LocalConfig,
   MCPServerConfig,
   ParticipantConfig,
   RoutingConfig,
   StreamChunk,
-  SystemConfig,
   MiddlewareDiagnostic,
 } from '@legion-collective/types';
+import {
+  deepMerge,
+  ensureGitignored,
+  loadEffectiveWorkspaceConfig,
+  loadLocalConfig,
+  loadMergedConfig,
+  type LoadedConfig,
+  loadSystemConfig,
+  loadWorkspaceConfig,
+  writeJsonFile,
+} from './config.js';
 import { WebConnector } from './server/WebConnector.js';
 import { createRuntimeTools } from './server/runtime-tools.js';
 
@@ -99,11 +103,12 @@ export class LegionProcess {
   private constructor(
     readonly router: MessageRouter,
     readonly collective: Collective,
-    readonly store: FileConversationStore,
+    readonly store: ConversationStore,
     readonly credentials: FileCredentialStore,
     readonly services: ServiceManager,
     readonly connectors: ConnectorRegistry,
     readonly eventBus: EventBus,
+    private readonly backend: StorageBackend,
     readonly skillRegistry: SkillRegistry,
     readonly toolRegistry: ToolRegistry,
     readonly middlewareRegistry: MiddlewareRegistry,
@@ -122,39 +127,61 @@ export class LegionProcess {
    */
   static async start(workspaceRoot: string, options: StartOptions = {}): Promise<LegionProcess> {
     // ── Step 1: Read system, workspace, and workspace-local config ───────────
-    const systemConfigDir = join(homedir(), '.config', 'legion');
-    const systemConfig = await loadSystemConfig();
-    const workspaceConfig = await loadWorkspaceConfig(workspaceRoot);
-    const allowedEnvironments = validateEnvironmentAllowList(workspaceConfig.environments);
-    const environment = resolveEnvironment(
-      options.environment === undefined ? process.env.LEGION_ENV : options.environment,
-      allowedEnvironments,
-    );
-    const localConfig = await loadLocalConfig(workspaceRoot);
-    const { routing: localRouting, ...localWorkspaceConfig } = localConfig;
-    const envConfig = environment
-      ? await loadEnvironmentConfig(workspaceRoot, environment)
-      : undefined;
-    const baseWithEnv = envConfig
-      ? mergeEnvironmentConfig(workspaceConfig, envConfig)
-      : workspaceConfig;
-    const mergedConfig = deepMerge(baseWithEnv, localWorkspaceConfig) as WorkspaceConfig;
-    const workspaceRouting = deepMerge(
-      envConfig?.routing ?? {},
-      localRouting ?? {},
-    ) as RoutingConfig;
-    const legionRoot = join(workspaceRoot, '.legion');
+    const loaded = await loadMergedConfig(workspaceRoot, options.environment);
+    const { legionRoot } = loaded;
     await ensureGitignored(legionRoot, 'config.local.json');
 
-    // ── Step 2: Load collective; seed bootstrap operator if empty ────────────
-    const storage = new FileStorage(legionRoot);
+    // ── Step 2–3: Create event bus + backend; load collective and stores ────
+    const eventBus = new EventBus();
+    const fileStorage = new FileStorage(legionRoot);
+    const backend = await createBackend({
+      config: loaded.config.storage,
+      workspaceRoot,
+      legionRoot,
+      eventBus,
+      fileStorage,
+    });
+    try {
+      return await this.startWithBackend(
+        workspaceRoot,
+        options,
+        loaded,
+        backend,
+        eventBus,
+        fileStorage,
+      );
+    } catch (error) {
+      await backend.close();
+      throw error;
+    }
+  }
+
+  private static async startWithBackend(
+    workspaceRoot: string,
+    options: StartOptions,
+    loaded: LoadedConfig,
+    backend: StorageBackend,
+    eventBus: EventBus,
+    fileStorage: FileStorage,
+  ): Promise<LegionProcess> {
+    const {
+      system: systemConfig,
+      config: mergedConfig,
+      legionRoot,
+      environment,
+      allowedEnvironments,
+      routing: workspaceRouting,
+    } = loaded;
+    const systemConfigDir = join(homedir(), '.config', 'legion');
+    const storage = backend.storage;
+
     const collective = await Collective.load(storage, { environment });
-    const credentials = new FileCredentialStore(storage);
+    const credentials = new FileCredentialStore(fileStorage);
     let secrets: FileSecretStore | undefined;
     const secretsKey = process.env.LEGION_SECRETS_KEY;
     if (secretsKey) {
       try {
-        secrets = new FileSecretStore(storage.scope('secrets'), secretsKey);
+        secrets = new FileSecretStore(fileStorage.scope('secrets'), secretsKey);
       } catch (err) {
         console.warn(
           `[legion] secret store unavailable: ${err instanceof Error ? err.message : String(err)}`,
@@ -167,7 +194,7 @@ export class LegionProcess {
       );
     }
     const seeded = await collective.seedDefaultsIfEmpty();
-    if (seeded.length > 0) {
+    if (seeded.length > 0 && (await credentials.getCredential(BOOTSTRAP_OPERATOR_ID)) === null) {
       const password = process.env.LEGION_BOOTSTRAP_PASSWORD ?? randomUUID();
       await credentials.setCredential(BOOTSTRAP_OPERATOR_ID, password);
       console.log(
@@ -183,10 +210,7 @@ export class LegionProcess {
       );
     }
     await ensureBootstrapRuntimeToolPolicies(collective);
-
-    // ── Step 3: Initialise event bus, ConversationStore, and CredentialStore ─
-    const eventBus = new EventBus();
-    const store = new FileConversationStore(storage, eventBus);
+    const store = backend.conversationStore;
 
     // ── Step 4: Register runtime factories ───────────────────────────────────
     const connectorRegistry = new ConnectorRegistry();
@@ -250,7 +274,7 @@ export class LegionProcess {
           secrets,
           signal,
           environment,
-          allowedEnvironments: workspaceConfig.environments,
+          allowedEnvironments,
         }),
     });
     const middlewareLifecycle = new MiddlewareLifecycle(middlewareRunner, eventBus);
@@ -430,7 +454,7 @@ export class LegionProcess {
       secrets,
       credentials,
       environment,
-      allowedEnvironments: workspaceConfig.environments,
+      allowedEnvironments,
     });
 
     const connectorTools = new Map<string, string[]>();
@@ -472,6 +496,7 @@ export class LegionProcess {
       serviceManager,
       connectorRegistry,
       eventBus,
+      backend,
       skillRegistry,
       toolRegistry,
       middlewareRegistry,
@@ -511,6 +536,7 @@ export class LegionProcess {
         // Best-effort.
       }
     }
+    await this.backend.close();
   }
 }
 
@@ -816,12 +842,12 @@ interface MiddlewareToolContextDeps {
   toolRegistry: ToolRegistry;
   config: WorkspaceConfig;
   eventBus: EventBus;
-  storage: FileStorage;
+  storage: Storage;
   collectiveWorkspaceRoot: string;
   authEngine: AuthEngine;
   pendingApprovalRegistry: PendingApprovalRegistry;
   messageRouter: MessageRouter;
-  conversationStore: FileConversationStore;
+  conversationStore: ConversationStore;
   middlewareValidator: MiddlewareRegistry;
   secrets?: SecretStore;
   signal: AbortSignal;
@@ -892,110 +918,16 @@ function safeMiddlewareLogFields(
   );
 }
 
-/** Read and parse `~/.config/legion/config.json`. Returns empty config on errors. */
-async function loadSystemConfig(): Promise<SystemConfig> {
-  const configPath = join(homedir(), '.config', 'legion', 'config.json');
-  try {
-    const raw = await readFile(configPath, 'utf-8');
-    return JSON.parse(raw) as SystemConfig;
-  } catch {
-    return {};
-  }
-}
-
-/** Read and parse `.legion/config.json`. Returns a default config if the file is absent. */
-async function loadWorkspaceConfig(workspaceRoot: string): Promise<WorkspaceConfig> {
-  const configPath = join(workspaceRoot, '.legion', 'config.json');
-  try {
-    const raw = await readFile(configPath, 'utf-8');
-    return JSON.parse(raw) as WorkspaceConfig;
-  } catch {
-    return { version: '2' };
-  }
-}
-
-/** Read and parse `.legion/config.local.json`. Returns empty config on errors. */
-async function loadLocalConfig(workspaceRoot: string): Promise<LocalConfig> {
-  const configPath = join(workspaceRoot, '.legion', 'config.local.json');
-  try {
-    const raw = await readFile(configPath, 'utf-8');
-    return JSON.parse(raw) as LocalConfig;
-  } catch {
-    return {};
-  }
-}
-
-async function loadEnvironmentConfig(
-  workspaceRoot: string,
-  environment: string,
-): Promise<EnvironmentConfig | undefined> {
-  const configPath = join(workspaceRoot, '.legion', `config.${environment}.json`);
-  let raw: string;
-  try {
-    raw = await readFile(configPath, 'utf-8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw new Error(
-      `Failed to read environment config ${configPath}: ${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
-  try {
-    return validateEnvironmentConfig(JSON.parse(raw), configPath);
-  } catch (err) {
-    throw new Error(
-      `Invalid environment config ${configPath}: ${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
-}
-
-async function loadEffectiveWorkspaceConfig(
-  workspaceRoot: string,
-  environment: string | null,
-): Promise<{ config: WorkspaceConfig; routing: RoutingConfig }> {
-  const base = await loadWorkspaceConfig(workspaceRoot);
-  const local = await loadLocalConfig(workspaceRoot);
-  const { routing: localRouting, ...localWorkspaceConfig } = local;
-  const envConfig = environment
-    ? await loadEnvironmentConfig(workspaceRoot, environment)
-    : undefined;
-  const baseWithEnv = envConfig ? mergeEnvironmentConfig(base, envConfig) : base;
-  const config = deepMerge(baseWithEnv, localWorkspaceConfig) as WorkspaceConfig;
-  const routing = deepMerge(envConfig?.routing ?? {}, localRouting ?? {}) as RoutingConfig;
-  return { config, routing };
-}
-
-async function writeJsonFile(filePath: string, data: unknown): Promise<void> {
-  await mkdir(dirname(filePath), { recursive: true });
-  await writeFile(filePath, `${JSON.stringify(data, null, 2)}\n`, 'utf-8');
-}
-
-async function ensureGitignored(legionRoot: string, filename: string): Promise<void> {
-  await mkdir(legionRoot, { recursive: true });
-  const gitignorePath = join(legionRoot, '.gitignore');
-  let existing = '';
-  try {
-    existing = await readFile(gitignorePath, 'utf-8');
-  } catch {
-    // Missing or unreadable .gitignore gets appended to with required local ignore.
-  }
-
-  const lines = existing.split(/\r?\n/).map((line) => line.trim());
-  if (lines.includes(filename)) return;
-
-  const prefix = existing.length === 0 || existing.endsWith('\n') ? existing : `${existing}\n`;
-  await writeFile(gitignorePath, `${prefix}${filename}\n`, 'utf-8');
-}
-
 interface ConnectorContextDeps {
   router: MessageRouter;
   toolRegistry: ToolRegistry;
   authEngine: AuthEngine;
   connectorRegistry: ConnectorRegistry;
   collective: Collective;
-  store: FileConversationStore;
+  store: ConversationStore;
   pendingApprovalRegistry: PendingApprovalRegistry;
   eventBus: EventBus;
-  storage: FileStorage;
+  storage: Storage;
   config: WorkspaceConfig;
   workspaceRoot: string;
   serviceManager: ServiceManager;

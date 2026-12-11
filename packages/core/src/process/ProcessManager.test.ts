@@ -3,6 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { FileStorage } from '../storage/FileStorage.js';
+import { createDatabase } from '../storage/sql/Database.js';
+import { runMigrations } from '../storage/sql/Migrations.js';
+import { SqlStorage } from '../storage/sql/SqlStorage.js';
 import { writeMeta } from './process-storage.js';
 import { readMeta } from './process-storage.js';
 import { ProcessManager } from './ProcessManager.js';
@@ -625,6 +628,29 @@ describe('ProcessManager.readOutput', () => {
 // ── delete ────────────────────────────────────────────────────────────────────
 
 describe('ProcessManager.delete', () => {
+  it('removes SQL metadata and file output before restart', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'legion-pm-sql-'));
+    const { db } = await createDatabase({ backend: 'sql' }, dir);
+    try {
+      await runMigrations(db);
+      const storage = new SqlStorage(db);
+      const options = { workspaceRoot: dir, storage };
+      const manager = new ProcessManager(options);
+      await storage.writeJson('processes/test/meta.json', { id: 'test', status: 'exited' });
+      const logDir = join(dir, '.legion/processes/test');
+      await mkdir(logDir, { recursive: true });
+      await writeFile(join(logDir, 'output.log'), 'log');
+      await manager.delete('test');
+      expect(await storage.exists('processes/test/meta.json')).toBe(false);
+      expect(await new FileStorage(logDir).exists('output.log')).toBe(false);
+      const restarted = new ProcessManager(options);
+      await restarted.reconcileOnStartup();
+      expect(await restarted.inspect('test')).toBeUndefined();
+    } finally {
+      await db.destroy();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
   it('removes dead process from live map and storage', async () => {
     const { manager, child, dir } = await makeManager();
     const handle = await manager.start({ command: 'echo' }, 'user-1');

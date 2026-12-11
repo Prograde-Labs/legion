@@ -60,7 +60,7 @@ interface ParsedTimestamp {
   fraction: string;
 }
 
-function timestampIsAtOrAfter(value: string, minimum: string): boolean {
+export function timestampIsAtOrAfter(value: string, minimum: string): boolean {
   const timestamp = parseIsoTimestamp(value);
   const minimumTimestamp = parseIsoTimestamp(minimum);
   if (!timestamp || !minimumTimestamp) return false;
@@ -99,6 +99,12 @@ function parseIsoTimestamp(value: string): ParsedTimestamp | undefined {
     wholeSeconds: local.getTime() / 1000 - offsetMinutes * 60,
     fraction: match[7] ?? '',
   };
+}
+
+export function parseConversationTimestampMs(value: string): number | undefined {
+  const parsed = parseIsoTimestamp(value);
+  if (!parsed) return undefined;
+  return parsed.wholeSeconds * 1000 + Number(parsed.fraction.slice(0, 3).padEnd(3, '0'));
 }
 
 export function getConversationParticipants(conversation: ConversationFilterInput): string[] {

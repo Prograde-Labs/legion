@@ -6,6 +6,7 @@ export default defineConfig({
     include: ['packages/**/src/**/*.test.ts', 'packages/**/src/**/*.integration.test.ts'],
     exclude: ['packages/web/**'],
     environment: 'node',
+    setupFiles: ['./scripts/vitest-setup.ts'],
     coverage: {
       provider: 'v8',
       include: ['packages/**/src/**/*.ts'],

@@ -48,8 +48,15 @@ export interface ConnectorConfig {
   options?: Record<string, unknown>;
 }
 
+export interface SqlStorageConfig {
+  client?: 'better-sqlite3' | 'sqlite3' | 'pg' | 'mysql2';
+  connection?: string | { filename?: string; [key: string]: unknown };
+  migrations?: { auto?: boolean };
+}
+
 export interface StorageConfig {
-  backend?: 'file' | 'memory';
+  backend?: 'file' | 'memory' | 'sql';
+  sql?: SqlStorageConfig;
 }
 
 export interface ProviderRetryConfig {
