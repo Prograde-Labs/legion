@@ -89,6 +89,7 @@ export class ProcessManager {
       status: meta.status,
       exitCode: meta.exitCode,
       exitedAt: meta.exitedAt,
+      workspaceId: meta.workspaceId,
     };
   }
 
@@ -135,6 +136,7 @@ export class ProcessManager {
       status: 'starting',
       exitCode: null,
       exitedAt: null,
+      workspaceId: config.workspaceId,
     };
 
     // Persist initial meta (status: starting)
