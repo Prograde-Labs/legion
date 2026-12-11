@@ -1,18 +1,27 @@
 import { isAbsolute, resolve } from 'node:path';
 import type {
+  CreateOpts,
   ParticipantConfig,
+  ProviderInstanceRef,
   WorkspaceDefaultDescription,
   WorkspaceDefinition,
   WorkspaceInstance,
   WorkspaceProvider,
+  WorkspaceRegistryLike,
   WorkspaceSession,
 } from '@legion-collective/types';
 import { workspaceAclAllows } from '@legion-collective/types';
 import type { EventBus } from '../events/EventBus.js';
 import { createId, nowIso } from '../util/ids.js';
 import type { WorkspaceDefinitionStore } from './WorkspaceDefinitionStore.js';
+import { validateWorkspaceDefinition } from './WorkspaceDefinitionStore.js';
 import type { WorkspaceInstanceStore } from './WorkspaceInstanceStore.js';
-import { WorkspaceCapabilityError, WorkspaceNotFoundError } from './errors.js';
+import {
+  WorkspaceCapabilityError,
+  WorkspaceForbiddenError,
+  WorkspaceNotFoundError,
+  WorkspaceValidationError,
+} from './errors.js';
 
 export interface WorkspaceRegistryDeps {
   collectiveRoot: string;
@@ -26,7 +35,7 @@ export interface WorkspaceRegistryDeps {
 const COLLECTIVE_DEFINITION_ID = 'collective';
 const COLLECTIVE_INSTANCE_ID = 'collective-local';
 
-export class WorkspaceRegistry {
+export class WorkspaceRegistry implements WorkspaceRegistryLike {
   private readonly definitions = new Map<string, WorkspaceDefinition>();
   private readonly instances = new Map<string, WorkspaceInstance>();
   private readonly providers: Map<string, WorkspaceProvider>;
@@ -79,33 +88,17 @@ export class WorkspaceRegistry {
 
   /**
    * Persistent definitions own exactly one instance. When a definition was
-   * saved outside the registry (or predates it), adopt the instance its static
-   * provider already enumerates so resolution can find it.
+   * saved outside the registry (or predates it), create or adopt that single
+   * instance so resolution can find it. Static providers enumerate an existing
+   * instance; create-capable providers provision a new one. Failures (e.g. an
+   * unregistered provider) leave the definition without an instance.
    */
   private async adoptStaticInstances(): Promise<void> {
     for (const definition of this.definitions.values()) {
-      if (definition.lifecycle !== 'persistent') continue;
       if (definition.id === COLLECTIVE_DEFINITION_ID) continue;
+      if (definition.lifecycle !== 'persistent') continue;
       if (this.instanceFor(definition.id)) continue;
-      const provider = this.providers.get(definition.defaultProvider);
-      if (!provider || !provider.capabilities.static || !provider.list) continue;
-      const refs = await provider.list(definition);
-      if (refs.length === 0) continue;
-      const ref = refs[0];
-      const now = nowIso();
-      const instance: WorkspaceInstance = {
-        id: createId('ws'),
-        definitionId: definition.id,
-        provider: definition.defaultProvider,
-        label: ref.label,
-        state: ref.state ?? 'running',
-        creatorId: 'system',
-        createdAt: now,
-        updatedAt: now,
-        providerState: ref.providerState,
-      };
-      await this.deps.instances.save(instance);
-      this.instances.set(instance.id, instance);
+      await this.createInstanceInternal(definition, 'system').catch(() => undefined);
     }
   }
 
@@ -305,6 +298,268 @@ export class WorkspaceRegistry {
       rootPath: session.rootPath,
       legacy: !instance,
     };
+  }
+
+  async createDefinition(
+    definition: WorkspaceDefinition,
+    participant: ParticipantConfig,
+  ): Promise<WorkspaceDefinition> {
+    if (definition.id === COLLECTIVE_DEFINITION_ID) {
+      throw new WorkspaceValidationError(`'${COLLECTIVE_DEFINITION_ID}' is reserved`);
+    }
+    validateWorkspaceDefinition(definition);
+    if (definition.lifecycle === 'ephemeral') {
+      const hasCreate = Object.keys(definition.providers).some(
+        (name) => this.providers.get(name)?.capabilities.create,
+      );
+      if (!hasCreate) {
+        throw new WorkspaceCapabilityError(
+          'ephemeral definitions require a provider with create capability',
+        );
+      }
+    }
+    await this.deps.definitions.save(definition);
+    this.definitions.set(definition.id, definition);
+    if (definition.lifecycle === 'persistent') {
+      await this.createInstanceInternal(definition, participant.id);
+    }
+    this.deps.eventBus?.emit('workspace:definition-changed', {
+      definitionId: definition.id,
+    });
+    return definition;
+  }
+
+  async modifyDefinition(
+    id: string,
+    patch: Partial<WorkspaceDefinition>,
+    participant: ParticipantConfig,
+  ): Promise<WorkspaceDefinition> {
+    const definition = this.definitions.get(id);
+    if (!this.visible(definition, participant)) throw new WorkspaceNotFoundError(id);
+    if (id === COLLECTIVE_DEFINITION_ID) {
+      throw new WorkspaceValidationError(`'${COLLECTIVE_DEFINITION_ID}' is reserved`);
+    }
+    if (!workspaceAclAllows(definition.manage, participant)) {
+      throw new WorkspaceForbiddenError(
+        `Participant '${participant.id}' cannot manage workspace '${id}'`,
+      );
+    }
+    const next = { ...definition, ...patch, id: definition.id };
+    validateWorkspaceDefinition(next);
+    await this.deps.definitions.save(next);
+    this.definitions.set(id, next);
+    this.deps.eventBus?.emit('workspace:definition-changed', { definitionId: id });
+    return next;
+  }
+
+  async deleteDefinition(id: string, participant: ParticipantConfig): Promise<void> {
+    const definition = this.definitions.get(id);
+    if (!this.visible(definition, participant)) throw new WorkspaceNotFoundError(id);
+    if (id === COLLECTIVE_DEFINITION_ID) {
+      throw new WorkspaceValidationError(`'${COLLECTIVE_DEFINITION_ID}' is reserved`);
+    }
+    if (!workspaceAclAllows(definition.manage, participant)) {
+      throw new WorkspaceForbiddenError(
+        `Participant '${participant.id}' cannot manage workspace '${id}'`,
+      );
+    }
+    for (const instance of [...this.instances.values()]) {
+      if (instance.definitionId !== id) continue;
+      const provider = this.providers.get(instance.provider);
+      if (provider?.capabilities.destroy) {
+        await provider.destroy?.(instance).catch(() => undefined);
+      }
+      this.instances.delete(instance.id);
+      this.sessions.delete(instance.id);
+      this.deps.eventBus?.emit('workspace:instance-destroyed', {
+        definitionId: id,
+        instanceId: instance.id,
+        state: 'destroyed',
+      });
+    }
+    await this.deps.definitions.delete(id);
+    this.definitions.delete(id);
+    this.deps.eventBus?.emit('workspace:definition-changed', { definitionId: id });
+  }
+
+  async createInstance(
+    definitionId: string,
+    participant: ParticipantConfig,
+    opts?: { provider?: string; label?: string },
+  ): Promise<WorkspaceInstance> {
+    const definition = this.definitions.get(definitionId);
+    if (!this.visible(definition, participant)) {
+      throw new WorkspaceNotFoundError(definitionId);
+    }
+    if (!workspaceAclAllows(definition.manage, participant)) {
+      throw new WorkspaceForbiddenError(
+        `Participant '${participant.id}' cannot manage workspace '${definitionId}'`,
+      );
+    }
+    return this.createInstanceInternal(definition, participant.id, opts);
+  }
+
+  private async createInstanceInternal(
+    definition: WorkspaceDefinition,
+    creatorId: string,
+    opts?: { provider?: string; label?: string },
+  ): Promise<WorkspaceInstance> {
+    const providerName = opts?.provider ?? definition.defaultProvider;
+    if (!(providerName in definition.providers)) {
+      throw new WorkspaceValidationError(
+        `Provider '${providerName}' is not declared in workspace '${definition.id}'`,
+      );
+    }
+    const provider = this.providers.get(providerName);
+    if (!provider) {
+      throw new WorkspaceCapabilityError(`Provider '${providerName}' is not registered`);
+    }
+    if (definition.lifecycle === 'persistent' && this.instanceFor(definition.id)) {
+      throw new WorkspaceCapabilityError(
+        `Persistent definition '${definition.id}' already has an instance`,
+      );
+    }
+
+    let ref: ProviderInstanceRef;
+    if (provider.capabilities.create) {
+      const createOpts: CreateOpts = { creatorId, label: opts?.label };
+      ref = await provider.create!(definition, createOpts);
+    } else if (provider.capabilities.static) {
+      const refs = (await provider.list?.(definition)) ?? [];
+      if (refs.length === 0) {
+        throw new WorkspaceCapabilityError(`Provider '${providerName}' returned no instance`);
+      }
+      ref = refs[0];
+    } else {
+      throw new WorkspaceCapabilityError(`Provider '${providerName}' cannot create instances`);
+    }
+
+    const now = nowIso();
+    const instance: WorkspaceInstance = {
+      id: createId('ws'),
+      definitionId: definition.id,
+      provider: providerName,
+      label: opts?.label ?? ref.label,
+      state: ref.state ?? (provider.capabilities.static ? 'running' : 'stopped'),
+      creatorId,
+      createdAt: now,
+      updatedAt: now,
+      providerState: ref.providerState,
+    };
+    await this.deps.instances.save(instance);
+    this.instances.set(instance.id, instance);
+    this.deps.eventBus?.emit('workspace:instance-created', {
+      definitionId: definition.id,
+      instanceId: instance.id,
+      state: instance.state,
+    });
+    return instance;
+  }
+
+  async destroyInstance(instanceId: string, participant: ParticipantConfig): Promise<void> {
+    const instance = this.instances.get(instanceId);
+    if (!instance) throw new WorkspaceNotFoundError(instanceId);
+    const definition = this.definitionFor(instance);
+    if (!this.visible(definition, participant)) throw new WorkspaceNotFoundError(instanceId);
+    if (!workspaceAclAllows(definition.manage, participant)) {
+      throw new WorkspaceForbiddenError(
+        `Participant '${participant.id}' cannot manage workspace '${definition.id}'`,
+      );
+    }
+    const provider = this.providers.get(instance.provider);
+    if (!provider) {
+      throw new WorkspaceCapabilityError(`Provider '${instance.provider}' is not registered`);
+    }
+    if (provider.capabilities.destroy) {
+      try {
+        await provider.destroy?.(instance);
+      } catch (err) {
+        this.emitInstanceError(definition, instance, err);
+        throw err;
+      }
+    } else if (!provider.capabilities.static) {
+      throw new WorkspaceCapabilityError(
+        `Provider '${instance.provider}' cannot destroy instances`,
+      );
+    }
+    instance.state = 'destroyed';
+    instance.updatedAt = nowIso();
+    await this.deps.instances.delete(instanceId);
+    this.instances.delete(instanceId);
+    this.sessions.delete(instanceId);
+    this.deps.eventBus?.emit('workspace:instance-destroyed', {
+      definitionId: definition.id,
+      instanceId,
+      state: 'destroyed',
+    });
+  }
+
+  async startInstance(
+    instanceId: string,
+    participant: ParticipantConfig,
+  ): Promise<WorkspaceInstance> {
+    return this.lifecycle(instanceId, participant, 'start');
+  }
+
+  async stopInstance(
+    instanceId: string,
+    participant: ParticipantConfig,
+  ): Promise<WorkspaceInstance> {
+    return this.lifecycle(instanceId, participant, 'stop');
+  }
+
+  private async lifecycle(
+    instanceId: string,
+    participant: ParticipantConfig,
+    verb: 'start' | 'stop',
+  ): Promise<WorkspaceInstance> {
+    const instance = this.instances.get(instanceId);
+    if (!instance) throw new WorkspaceNotFoundError(instanceId);
+    const definition = this.definitionFor(instance);
+    if (!this.visible(definition, participant)) throw new WorkspaceNotFoundError(instanceId);
+    if (!workspaceAclAllows(definition.manage, participant)) {
+      throw new WorkspaceForbiddenError(
+        `Participant '${participant.id}' cannot manage workspace '${definition.id}'`,
+      );
+    }
+    const provider = this.providers.get(instance.provider);
+    if (!provider) {
+      throw new WorkspaceCapabilityError(`Provider '${instance.provider}' is not registered`);
+    }
+    if (!provider.capabilities[verb]) {
+      throw new WorkspaceCapabilityError(
+        `Provider '${instance.provider}' cannot ${verb} instances`,
+      );
+    }
+    try {
+      await provider[verb]?.(instance);
+    } catch (err) {
+      this.emitInstanceError(definition, instance, err);
+      throw err;
+    }
+    instance.state = verb === 'start' ? 'running' : 'stopped';
+    instance.error = undefined;
+    instance.updatedAt = nowIso();
+    await this.deps.instances.save(instance);
+    this.sessions.delete(instanceId);
+    this.deps.eventBus?.emit(
+      verb === 'start' ? 'workspace:instance-started' : 'workspace:instance-stopped',
+      { definitionId: definition.id, instanceId, state: instance.state },
+    );
+    return instance;
+  }
+
+  private emitInstanceError(
+    definition: WorkspaceDefinition,
+    instance: WorkspaceInstance,
+    err: unknown,
+  ): void {
+    this.deps.eventBus?.emit('workspace:instance-error', {
+      definitionId: definition.id,
+      instanceId: instance.id,
+      state: instance.state,
+      error: err instanceof Error ? err.message : String(err),
+    });
   }
 
   async close(): Promise<void> {
