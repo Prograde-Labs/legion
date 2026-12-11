@@ -10,6 +10,9 @@ const auth = useAuth();
 const files = useWorkspaceFiles();
 const {
   access,
+  workspace,
+  workspaces,
+  setWorkspace,
   rootId,
   directory,
   editor,
@@ -278,6 +281,20 @@ function confirm() {
                   placeholder="Filter visible tree…"
                   aria-label="Filter tree"
                 />
+              </label>
+              <label class="text-xs text-muted">
+                Workspace
+                <select
+                  data-test="workspace-select"
+                  class="ml-2 rounded border border-line bg-surface px-2 py-1 text-sm"
+                  :value="workspace ?? ''"
+                  @change="setWorkspace(($event.target as HTMLSelectElement).value || undefined)"
+                >
+                  <option value="">Default</option>
+                  <option v-for="option in workspaces" :key="option.id" :value="option.id">
+                    {{ option.name }}
+                  </option>
+                </select>
               </label>
               <div
                 v-if="files.canMutate('file_write') || files.canMutate('file_mkdir')"
