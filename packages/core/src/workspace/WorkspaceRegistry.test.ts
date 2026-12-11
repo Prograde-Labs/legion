@@ -1,0 +1,133 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { ParticipantConfig, WorkspaceDefinition } from '@legion-collective/types';
+import { MemoryStorage } from '../storage/MemoryStorage.js';
+import { WorkspaceDefinitionStore } from './WorkspaceDefinitionStore.js';
+import { WorkspaceInstanceStore } from './WorkspaceInstanceStore.js';
+import { LocalWorkspaceProvider } from './providers/LocalWorkspaceProvider.js';
+import { WorkspaceRegistry } from './WorkspaceRegistry.js';
+
+const participant = (overrides: Partial<ParticipantConfig> = {}): ParticipantConfig =>
+  ({
+    id: 'alice',
+    name: 'Alice',
+    type: 'user',
+    tools: {},
+    groups: ['eng'],
+    ...overrides,
+  }) as ParticipantConfig;
+
+describe('WorkspaceRegistry resolution', () => {
+  let root: string;
+  let registry: WorkspaceRegistry;
+  let definitions: WorkspaceDefinitionStore;
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'legion-registry-'));
+    definitions = new WorkspaceDefinitionStore(root);
+    registry = new WorkspaceRegistry({
+      collectiveRoot: root,
+      definitions,
+      instances: new WorkspaceInstanceStore(new MemoryStorage()),
+      providers: new Map(),
+    });
+    registry.registerProvider(new LocalWorkspaceProvider('local', { collectiveRoot: root }));
+    await registry.load();
+  });
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it('falls back to the collective local session', async () => {
+    const session = await registry.resolve(participant());
+    expect(session.instanceId).toBe('collective-local');
+    expect(session.rootPath).toBe(root);
+  });
+
+  it('resolves a legacy participant workspaceRoot to a transient local session', async () => {
+    const session = await registry.resolve(participant({ workspaceRoot: 'projects/a' }));
+    expect(session.instanceId).toBe(`legacy:${join(root, 'projects/a')}`);
+    expect(session.rootPath).toBe(join(root, 'projects/a'));
+  });
+
+  it('resolves a legacy collective workspaceRoot when the participant has none', async () => {
+    const legacy = new WorkspaceRegistry({
+      collectiveRoot: root,
+      definitions,
+      instances: new WorkspaceInstanceStore(new MemoryStorage()),
+      providers: new Map(),
+      legacyWorkspaceRoot: 'shared',
+    });
+    legacy.registerProvider(new LocalWorkspaceProvider('local', { collectiveRoot: root }));
+    await legacy.load();
+    const session = await legacy.resolve(participant());
+    expect(session.rootPath).toBe(join(root, 'shared'));
+  });
+
+  it('treats an inaccessible explicit default as not found, not as a fallback', async () => {
+    const definition: WorkspaceDefinition = {
+      id: 'team',
+      name: 'Team',
+      lifecycle: 'persistent',
+      spec: { path: 'team' },
+      providers: { local: {} },
+      defaultProvider: 'local',
+      access: { participants: ['bob'] },
+    };
+    await definitions.save(definition);
+    await registry.load();
+    const instance = (await registry.listInstances('team', participant({ id: 'bob' })))[0];
+    await expect(
+      registry.resolve(participant({ defaultWorkspace: instance.id })),
+    ).rejects.toMatchObject({ code: 'workspace_not_found' });
+  });
+
+  it('resolves a definition alias when it has exactly one accessible instance', async () => {
+    const definition: WorkspaceDefinition = {
+      id: 'team',
+      name: 'Team',
+      lifecycle: 'persistent',
+      spec: { path: 'team' },
+      providers: { local: {} },
+      defaultProvider: 'local',
+    };
+    await definitions.save(definition);
+    await registry.load();
+    const session = await registry.resolve(participant(), 'team');
+    expect(session.rootPath).toBe(join(root, 'team'));
+  });
+
+  it('matches a group ACL', async () => {
+    const definition: WorkspaceDefinition = {
+      id: 'team',
+      name: 'Team',
+      lifecycle: 'persistent',
+      spec: { path: 'team' },
+      providers: { local: {} },
+      defaultProvider: 'local',
+      access: { groups: ['eng'] },
+    };
+    await definitions.save(definition);
+    await registry.load();
+    await expect(registry.resolve(participant(), 'team')).resolves.toBeDefined();
+  });
+
+  it('hides a workspace from a participant outside its ACL', async () => {
+    const definition: WorkspaceDefinition = {
+      id: 'team',
+      name: 'Team',
+      lifecycle: 'persistent',
+      spec: { path: 'team' },
+      providers: { local: {} },
+      defaultProvider: 'local',
+      access: { participants: ['bob'] },
+    };
+    await definitions.save(definition);
+    await registry.load();
+    await expect(registry.resolve(participant(), 'team')).rejects.toMatchObject({
+      code: 'workspace_not_found',
+    });
+  });
+});
