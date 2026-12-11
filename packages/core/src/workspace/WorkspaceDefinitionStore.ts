@@ -21,10 +21,10 @@ function validateAcl(value: unknown, field: string): void {
 }
 
 export function validateWorkspaceDefinition(definition: WorkspaceDefinition): void {
-  if (!ID_PATTERN.test(definition.id)) {
+  if (typeof definition.id !== 'string' || !ID_PATTERN.test(definition.id)) {
     throw new WorkspaceValidationError(`Invalid workspace definition id: ${definition.id}`);
   }
-  if (!definition.name.trim()) {
+  if (typeof definition.name !== 'string' || !definition.name.trim()) {
     throw new WorkspaceValidationError('Workspace definition name must be non-empty');
   }
   if (definition.lifecycle !== 'persistent' && definition.lifecycle !== 'ephemeral') {
@@ -36,7 +36,10 @@ export function validateWorkspaceDefinition(definition: WorkspaceDefinition): vo
   if (!definition.providers || typeof definition.providers !== 'object') {
     throw new WorkspaceValidationError('Workspace definition providers must be an object');
   }
-  if (!(definition.defaultProvider in definition.providers)) {
+  if (
+    typeof definition.defaultProvider !== 'string' ||
+    !(definition.defaultProvider in definition.providers)
+  ) {
     throw new WorkspaceValidationError(
       `defaultProvider '${definition.defaultProvider}' is not declared in providers`,
     );
@@ -102,6 +105,11 @@ export class WorkspaceDefinitionStore {
     }
     const definition = parsed as WorkspaceDefinition;
     validateWorkspaceDefinition(definition);
+    if (definition.id !== id) {
+      throw new WorkspaceValidationError(
+        `Workspace definition ${id} declares mismatched id '${definition.id}'`,
+      );
+    }
     return definition;
   }
 
