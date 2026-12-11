@@ -35,6 +35,8 @@ import {
   loadWorkspaceMiddleware,
   registerBuiltinMiddleware,
   SkillRegistry,
+  createWorkspaceRegistry,
+  type WorkspaceRegistry,
   // External connectors
   loadExternalConnectors,
   // Global tools
@@ -115,6 +117,7 @@ export class LegionProcess {
     readonly middlewareDiagnostics: readonly MiddlewareDiagnostic[],
     private readonly mcpSources: ToolSource[],
     private readonly processManager: ProcessManager,
+    private readonly workspaceRegistry: WorkspaceRegistry,
     readonly connectorContext: ConnectorContext,
     private readonly connectorTools: Map<string, string[]>,
     readonly environment: string | null,
@@ -243,6 +246,7 @@ export class LegionProcess {
     validateMiddlewareConfiguration(collective, middlewareRegistry, middlewareDiagnostics);
 
     let router!: MessageRouter;
+    let workspaceRegistry!: WorkspaceRegistry;
     const middlewareRunner = new MiddlewareRunner({
       registry: middlewareRegistry,
       authEngine,
@@ -256,6 +260,7 @@ export class LegionProcess {
       environment,
       resolveWorkspaceRoot: (participant) =>
         resolveParticipantWorkspaceRoot(participant, mergedConfig, workspaceRoot),
+      openWorkspace: (participant, id) => workspaceRegistry.resolve(participant, id),
       buildToolContext: (participant, conversation, signal) =>
         buildMiddlewareToolContext({
           participant,
@@ -266,6 +271,7 @@ export class LegionProcess {
           eventBus,
           storage,
           collectiveWorkspaceRoot: workspaceRoot,
+          workspaceRegistry,
           authEngine,
           pendingApprovalRegistry,
           messageRouter: router,
@@ -306,6 +312,15 @@ export class LegionProcess {
     // ── Step 5c: Create ProcessManager and reconcile stale processes ──────────
     const processManager = new ProcessManager({ storage, workspaceRoot });
     await processManager.reconcileOnStartup();
+
+    workspaceRegistry = await createWorkspaceRegistry({
+      collectiveRoot: workspaceRoot,
+      storage,
+      processManager,
+      providers: mergedConfig.workspaceProviders,
+      legacyWorkspaceRoot: mergedConfig.workspaceRoot,
+      eventBus,
+    });
 
     // ── Step 6: Register global tools ────────────────────────────────────────
     toolRegistry.register(communicateTool);
@@ -450,6 +465,7 @@ export class LegionProcess {
       workspaceRoot,
       serviceManager,
       processManager,
+      workspaceRegistry,
       middlewareRegistry,
       secrets,
       credentials,
@@ -503,6 +519,7 @@ export class LegionProcess {
       middlewareDiagnostics,
       mcpSources,
       processManager,
+      workspaceRegistry,
       connectorContext,
       connectorTools,
       environment,
@@ -536,6 +553,7 @@ export class LegionProcess {
         // Best-effort.
       }
     }
+    await this.workspaceRegistry.close();
     await this.backend.close();
   }
 }
@@ -844,6 +862,7 @@ interface MiddlewareToolContextDeps {
   eventBus: EventBus;
   storage: Storage;
   collectiveWorkspaceRoot: string;
+  workspaceRegistry: WorkspaceRegistry;
   authEngine: AuthEngine;
   pendingApprovalRegistry: PendingApprovalRegistry;
   messageRouter: MessageRouter;
@@ -871,7 +890,10 @@ function buildMiddlewareToolContext(deps: MiddlewareToolContextDeps): ToolContex
       deps.config,
       deps.collectiveWorkspaceRoot,
     ),
+    collectiveRoot: deps.collectiveWorkspaceRoot,
     collectiveWorkspaceRoot: deps.collectiveWorkspaceRoot,
+    workspaceRegistry: deps.workspaceRegistry,
+    resolveWorkspace: (id?: string) => deps.workspaceRegistry.resolve(deps.participant, id),
     authEngine: deps.authEngine,
     pendingApprovalRegistry: deps.pendingApprovalRegistry,
     messageRouter: deps.messageRouter,
@@ -932,6 +954,7 @@ interface ConnectorContextDeps {
   workspaceRoot: string;
   serviceManager: ServiceManager;
   processManager: ProcessManager;
+  workspaceRegistry: WorkspaceRegistry;
   middlewareRegistry: MiddlewareRegistry;
   secrets?: SecretStore;
   credentials: FileCredentialStore;
@@ -955,6 +978,7 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
     workspaceRoot,
     serviceManager,
     processManager,
+    workspaceRegistry,
     middlewareRegistry,
     secrets,
     credentials,
@@ -979,7 +1003,10 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
       eventBus,
       storage,
       workspaceRoot: effectiveRoot,
+      collectiveRoot: workspaceRoot,
       collectiveWorkspaceRoot: workspaceRoot,
+      workspaceRegistry,
+      resolveWorkspace: (id?: string) => workspaceRegistry.resolve(participant, id),
       authEngine,
       pendingApprovalRegistry,
       messageRouter: router,
