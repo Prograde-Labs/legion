@@ -1,7 +1,9 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { WorkspaceDefinition, WorkspaceInstance } from '@legion-collective/types';
+import { ProcessManager } from '../../process/ProcessManager.js';
+import { MemoryStorage } from '../../storage/MemoryStorage.js';
 import { LocalWorkspaceProvider } from './LocalWorkspaceProvider.js';
 
 describe('LocalWorkspaceProvider', () => {
@@ -81,5 +83,57 @@ describe('LocalWorkspaceProvider', () => {
         code: 'conflict',
       },
     );
+  });
+
+  it('rejects an exec cwd outside the workspace root', async () => {
+    const processManager = new ProcessManager({
+      storage: new MemoryStorage(),
+      workspaceRoot: root,
+    });
+    const execProvider = new LocalWorkspaceProvider('local', {
+      collectiveRoot: root,
+      processManager,
+    });
+    const session = await execProvider.open(instance);
+    await expect(session.exec!.exec('pwd', { cwd: '../..' })).rejects.toThrow('outside workspace');
+  });
+
+  it('applies the definition exec root as the default cwd', async () => {
+    const processManager = new ProcessManager({
+      storage: new MemoryStorage(),
+      workspaceRoot: root,
+    });
+    const execProvider = new LocalWorkspaceProvider('local', {
+      collectiveRoot: root,
+      processManager,
+    });
+    const definition: WorkspaceDefinition = {
+      id: 'team',
+      name: 'Team',
+      lifecycle: 'persistent',
+      spec: { path: 'team', root: 'sub' },
+      providers: { local: {} },
+      defaultProvider: 'local',
+    };
+    const refs = await execProvider.list(definition);
+    expect(refs).toEqual([
+      {
+        state: 'running',
+        providerState: { path: join(root, 'team'), root: 'sub' },
+      },
+    ]);
+    const target = join(root, 'team', 'sub');
+    await mkdir(target, { recursive: true });
+    const session = await execProvider.open({ ...instance, providerState: refs[0]!.providerState });
+    const result = await session.exec!.exec('pwd', { participantId: 'alice' });
+    expect(result.stdout.trim()).toBe(target);
+  });
+
+  it('allows a top-level entry whose name starts with dots', async () => {
+    const session = await provider.open(instance);
+    await session.fs.write('..cache/hit.txt', 'ok');
+    expect((await session.fs.list('.')).map((entry) => entry.name)).toContain('..cache');
+    expect((await session.fs.list('..cache')).map((entry) => entry.name)).toEqual(['hit.txt']);
+    expect((await session.fs.stat('..cache')).type).toBe('directory');
   });
 });

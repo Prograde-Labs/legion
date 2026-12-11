@@ -10,7 +10,7 @@ import {
   unlink,
   writeFile,
 } from 'node:fs/promises';
-import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import type {
   ProviderInstanceRef,
   WorkspaceDefinition,
@@ -58,16 +58,26 @@ function compareEntries(a: WorkspaceEntry, b: WorkspaceEntry): number {
   return a.name.localeCompare(b.name);
 }
 
+/**
+ * Resolve `path` against `root` and reject anything that escapes it.
+ * `rel === '..'` covers the parent directory; `rel` starting with `..` plus a
+ * separator covers deeper ancestors. A top-level entry literally named
+ * `..cache` yields `rel === '..cache'` and must be allowed.
+ */
+function resolveWithin(root: string, path: string): string {
+  const resolved = isAbsolute(path) ? normalize(path) : normalize(join(root, path));
+  const rel = relative(root, resolved);
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new WorkspaceCapabilityError(`Invalid path (outside workspace): ${path}`);
+  }
+  return resolved;
+}
+
 class LocalWorkspaceFs implements WorkspaceFs {
   constructor(private readonly root: string) {}
 
   private resolve(path: string): string {
-    const resolved = isAbsolute(path) ? normalize(path) : normalize(join(this.root, path));
-    const rel = relative(this.root, resolved);
-    if (rel.startsWith('..') || isAbsolute(rel)) {
-      throw new WorkspaceCapabilityError(`Invalid path (outside workspace): ${path}`);
-    }
-    return resolved;
+    return resolveWithin(this.root, path);
   }
 
   async list(path: string): Promise<WorkspaceEntry[]> {
@@ -146,11 +156,13 @@ class LocalWorkspaceExec implements WorkspaceExec {
     private readonly workspaceId: string,
     private readonly root: string,
     private readonly processManager: ProcessManager,
+    private readonly execRoot?: string,
   ) {}
 
   private cwd(cwd?: string): string {
-    if (!cwd) return this.root;
-    return isAbsolute(cwd) ? cwd : resolve(this.root, cwd);
+    // No explicit cwd: use the definition's exec root (relative to the
+    // workspace root) or the workspace root itself.
+    return resolveWithin(this.root, cwd ?? this.execRoot ?? '.');
   }
 
   async exec(command: string, opts?: WorkspaceExecOpts): Promise<WorkspaceExecResult> {
@@ -225,6 +237,7 @@ export class LocalWorkspaceSession implements WorkspaceSession {
     readonly instanceId: string,
     readonly rootPath: string,
     processManager?: ProcessManager,
+    execRoot?: string,
   ) {
     const hasExec = !!processManager;
     this.capabilities = {
@@ -235,7 +248,7 @@ export class LocalWorkspaceSession implements WorkspaceSession {
     };
     this.fs = new LocalWorkspaceFs(rootPath);
     this.exec = processManager
-      ? new LocalWorkspaceExec(instanceId, rootPath, processManager)
+      ? new LocalWorkspaceExec(instanceId, rootPath, processManager, execRoot)
       : undefined;
   }
 }
@@ -258,14 +271,15 @@ export class LocalWorkspaceProvider implements WorkspaceProvider {
   }
 
   async list(definition: WorkspaceDefinition): Promise<ProviderInstanceRef[]> {
-    return [{ state: 'running', providerState: { path: this.resolvePath(definition) } }];
+    const providerState: Record<string, unknown> = { path: this.resolvePath(definition) };
+    if (definition.spec.root) providerState.root = definition.spec.root;
+    return [{ state: 'running', providerState }];
   }
 
   async open(instance: WorkspaceInstance): Promise<WorkspaceSession> {
-    const path =
-      typeof instance.providerState?.path === 'string'
-        ? instance.providerState.path
-        : resolve(this.deps.collectiveRoot);
-    return new LocalWorkspaceSession(instance.id, path, this.deps.processManager);
+    const state = instance.providerState;
+    const path = typeof state?.path === 'string' ? state.path : resolve(this.deps.collectiveRoot);
+    const root = typeof state?.root === 'string' ? state.root : undefined;
+    return new LocalWorkspaceSession(instance.id, path, this.deps.processManager, root);
   }
 }
