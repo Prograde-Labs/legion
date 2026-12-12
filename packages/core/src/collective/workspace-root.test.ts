@@ -53,6 +53,12 @@ describe('resolveParticipantWorkspaceRoot', () => {
   it('falls back to the collective root', () => {
     expect(resolveParticipantWorkspaceRoot(undefined, undefined, launch)).toBe(launch);
   });
+
+  it('keeps the collectiveWorkspaceRoot alias behaviour', () => {
+    expect(resolveParticipantWorkspaceRoot({ workspaceRoot: 'a' }, undefined, '/launch')).toBe(
+      '/launch/a',
+    );
+  });
 });
 
 describe('workspaceRootError', () => {

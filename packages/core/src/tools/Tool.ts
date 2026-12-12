@@ -3,7 +3,9 @@ import type {
   JSONSchema,
   ToolResult,
   ParticipantConfig,
-  WorkspaceConfig,
+  CollectiveConfig,
+  WorkspaceRegistryLike,
+  WorkspaceSession,
   StreamChunk,
   LLMChunk,
   ConversationOrigin,
@@ -128,7 +130,7 @@ export interface ToolContext {
   participant: ParticipantConfig;
   conversationId: string;
   collective: Collective;
-  config: WorkspaceConfig;
+  config: CollectiveConfig;
   eventBus: EventBus;
   storage: Storage;
   workspaceRoot: string;
@@ -138,7 +140,15 @@ export interface ToolContext {
    * `WorkspaceConfig.workspaceRoot` default. Absent in legacy contexts means
    * `workspaceRoot` itself.
    */
+  collectiveRoot?: string;
+  /** @deprecated alias for `collectiveRoot`. */
   collectiveWorkspaceRoot?: string;
+  /** Resolved default workspace session, when the caller opened one eagerly. */
+  workspace?: WorkspaceSession;
+  /** Canonical asynchronous workspace resolver for per-call selection. */
+  resolveWorkspace?: (id?: string) => Promise<WorkspaceSession>;
+  /** Workspace registry for discovery and lifecycle tools. */
+  workspaceRegistry?: WorkspaceRegistryLike;
   communicationDepth: number;
   toolRegistry: ToolRegistryLike;
   /** Active environment label, or null when no environment is selected. */

@@ -1,6 +1,8 @@
 import { isAbsolute, resolve } from 'node:path';
-import type { SpawnConfig, ToolResult } from '@legion-collective/types';
+import type { SpawnConfig, ToolResult, WorkspaceSession } from '@legion-collective/types';
 import type { Tool, ToolContext } from '../tools/Tool.js';
+import { sessionFor } from '../tools/session.js';
+import { WorkspaceNotFoundError } from '../workspace/errors.js';
 import type { ProcessManager } from './ProcessManager.js';
 
 function pm(ctx: ToolContext): ProcessManager {
@@ -11,14 +13,53 @@ function ok(data: unknown): ToolResult {
   return { status: 'success', data };
 }
 
+/** Structured tool error; preserves a workspace error code when the cause has one. */
 function err(error: unknown): ToolResult {
-  return { status: 'error', error: String(error) };
+  const code = (error as { code?: unknown } | null)?.code;
+  return {
+    status: 'error',
+    error: String(error),
+    ...(typeof code === 'string' ? { data: { code } } : {}),
+  };
+}
+
+/** A workspace whose provider lacks the capability this tool needs. */
+function capabilityError(message: string): ToolResult {
+  return { status: 'error', error: message, data: { code: 'workspace_capability' } };
 }
 
 function resolveCwd(ctx: ToolContext, cwd: string | undefined): string {
   if (!cwd) return ctx.workspaceRoot;
   return isAbsolute(cwd) ? cwd : resolve(ctx.workspaceRoot, cwd);
 }
+
+/**
+ * Legacy hosts (and their tests) have no workspace resolver or eager session
+ * and pass no workspace id. Those calls keep using the ProcessManager directly
+ * so cwd and listing semantics stay exactly as they were before workspaces.
+ */
+function isLegacyProcessCall(ctx: ToolContext, workspace?: string): boolean {
+  return !ctx.resolveWorkspace && !ctx.workspace && workspace === undefined;
+}
+
+/**
+ * Resolve the session for a process call. On hosts without a resolver the
+ * eagerly opened session is authoritative: a matching or omitted workspace id
+ * uses it, and any other id is inaccessible. With a resolver, the resolver
+ * enforces access control.
+ */
+async function processSession(ctx: ToolContext, workspace?: string): Promise<WorkspaceSession> {
+  if (!ctx.resolveWorkspace && ctx.workspace) {
+    if (workspace === undefined || workspace === ctx.workspace.instanceId) return ctx.workspace;
+    throw new WorkspaceNotFoundError(workspace);
+  }
+  return sessionFor(ctx, workspace);
+}
+
+const workspaceParam = {
+  type: 'string',
+  description: 'Workspace instance or definition id; defaults to the participant workspace.',
+};
 
 const spawnInputSchema = {
   type: 'object',
@@ -37,6 +78,7 @@ const spawnInputSchema = {
     name: { type: 'string', description: 'Optional display name' },
     cols: { type: 'number', default: 80, description: 'PTY columns (tty mode only)' },
     rows: { type: 'number', default: 24, description: 'PTY rows (tty mode only)' },
+    workspace: workspaceParam,
   },
   required: ['command'],
 };
@@ -59,21 +101,40 @@ export const executeCommandTool: Tool = {
   async execute(args: unknown, ctx: ToolContext): Promise<ToolResult> {
     try {
       const a = args as any;
-      const result = await pm(ctx).execute(
-        {
-          command: a.command,
-          args: a.args,
-          cwd: resolveCwd(ctx, a.cwd),
-          env: a.env,
-          tty: a.tty,
-          shell: a.shell,
-          name: a.name,
-          cols: a.cols,
-          rows: a.rows,
-        },
-        ctx.participant.id,
-        { timeoutMs: a.timeoutMs },
-      );
+      if (isLegacyProcessCall(ctx, a.workspace)) {
+        const result = await pm(ctx).execute(
+          {
+            command: a.command,
+            args: a.args,
+            cwd: resolveCwd(ctx, a.cwd),
+            env: a.env,
+            tty: a.tty,
+            shell: a.shell,
+            name: a.name,
+            cols: a.cols,
+            rows: a.rows,
+          },
+          ctx.participant.id,
+          { timeoutMs: a.timeoutMs },
+        );
+        return ok(result);
+      }
+      const session = await processSession(ctx, a.workspace);
+      if (!session.exec) {
+        return capabilityError('This workspace does not support command execution.');
+      }
+      const result = await session.exec.exec(a.command, {
+        args: a.args,
+        cwd: a.cwd,
+        env: a.env,
+        tty: a.tty,
+        shell: a.shell,
+        name: a.name,
+        cols: a.cols,
+        rows: a.rows,
+        timeoutMs: a.timeoutMs,
+        participantId: ctx.participant.id,
+      });
       return ok(result);
     } catch (e) {
       return err(e);
@@ -88,11 +149,29 @@ export const startProcessTool: Tool = {
   parameters: spawnInputSchema,
   async execute(argsRaw: unknown, ctx: ToolContext): Promise<ToolResult> {
     try {
-      const args = argsRaw as Record<string, unknown> & { cwd?: string };
-      const handle = await pm(ctx).start(
-        { ...args, cwd: resolveCwd(ctx, args.cwd) } as SpawnConfig,
-        ctx.participant.id,
-      );
+      const { workspace, ...args } = argsRaw as Record<string, unknown> & { workspace?: string };
+      if (isLegacyProcessCall(ctx, workspace)) {
+        const handle = await pm(ctx).start(
+          { ...args, cwd: resolveCwd(ctx, args.cwd as string | undefined) } as SpawnConfig,
+          ctx.participant.id,
+        );
+        return ok(handle);
+      }
+      const session = await processSession(ctx, workspace);
+      if (!session.exec?.start) {
+        return capabilityError('This workspace does not support long-running processes.');
+      }
+      const handle = await session.exec.start(args.command as string, {
+        args: args.args as string[] | undefined,
+        cwd: args.cwd as string | undefined,
+        env: args.env as Record<string, string> | undefined,
+        tty: args.tty as boolean | undefined,
+        shell: args.shell as boolean | undefined,
+        name: args.name as string | undefined,
+        cols: args.cols as number | undefined,
+        rows: args.rows as number | undefined,
+        participantId: ctx.participant.id,
+      });
       return ok(handle);
     } catch (e) {
       return err(e);
@@ -113,13 +192,30 @@ export const listProcessesTool: Tool = {
       },
       limit: { type: 'number', default: 100 },
       offset: { type: 'number', default: 0 },
+      workspace: workspaceParam,
     },
   },
   async execute(args: unknown, ctx: ToolContext): Promise<ToolResult> {
     try {
       const a = args as any;
-      const handles = await pm(ctx).list({ status: a.status, limit: a.limit, offset: a.offset });
-      return ok(handles);
+      if (isLegacyProcessCall(ctx, a.workspace)) {
+        const handles = await pm(ctx).list({
+          status: a.status,
+          limit: a.limit,
+          offset: a.offset,
+        });
+        return ok(handles);
+      }
+      const session = await processSession(ctx, a.workspace);
+      let handles = session.exec?.list
+        ? await session.exec.list()
+        : (await pm(ctx).list()).filter((handle) => handle.workspaceId === session.instanceId);
+      if (a.status && a.status !== 'all') {
+        handles = handles.filter((handle) => handle.status === a.status);
+      }
+      const offset = a.offset ?? 0;
+      const limit = a.limit ?? 100;
+      return ok(handles.slice(offset, offset + limit));
     } catch (e) {
       return err(e);
     }
@@ -135,10 +231,15 @@ export const getProcessTool: Tool = {
     required: ['id'],
   },
   async execute(args: unknown, ctx: ToolContext): Promise<ToolResult> {
-    const a = args as any;
-    const handle = await pm(ctx).inspect(a.id);
-    if (!handle) return err(`Process ${a.id} not found`);
-    return ok(handle);
+    try {
+      const a = args as any;
+      const handle = await pm(ctx).inspect(a.id);
+      if (!handle) return err(`Process ${a.id} not found`);
+      if (handle.workspaceId) await processSession(ctx, handle.workspaceId);
+      return ok(handle);
+    } catch (e) {
+      return err(e);
+    }
   },
 };
 
@@ -159,7 +260,13 @@ export const readProcessOutputTool: Tool = {
   async execute(args: unknown, ctx: ToolContext): Promise<ToolResult> {
     try {
       const a = args as any;
-      const result = await pm(ctx).readOutput(a.id, { bytes: a.bytes, from: a.from });
+      const handle = await pm(ctx).inspect(a.id);
+      if (!handle) return err(`Process ${a.id} not found`);
+      const session = await processSession(ctx, handle.workspaceId);
+      if (!session.exec?.readOutput) {
+        return capabilityError('This workspace does not expose process output.');
+      }
+      const result = await session.exec.readOutput(a.id, { bytes: a.bytes, from: a.from });
       const decode = a.decode ?? 'utf8';
       return ok({
         data: decode === 'base64' ? result.data.toString('base64') : result.data.toString('utf8'),
@@ -206,11 +313,20 @@ export const writeProcessInputTool: Tool = {
         if (!a.resize || a.data !== undefined || a.eof === true) {
           return err('Provide terminal dimensions or input, not both');
         }
+        const handle = await pm(ctx).inspect(a.id);
+        if (!handle) return err(`Process ${a.id} not found`);
+        if (handle.workspaceId) await processSession(ctx, handle.workspaceId);
         pm(ctx).resize(a.id, a.resize.cols, a.resize.rows);
       } else {
         const data = a.data ?? (a.eof === true ? '' : undefined);
         if (typeof data !== 'string') return err('Provide input data, EOF, or terminal dimensions');
-        await pm(ctx).writeInput(a.id, data, a.eof);
+        const handle = await pm(ctx).inspect(a.id);
+        if (!handle) return err(`Process ${a.id} not found`);
+        const session = await processSession(ctx, handle.workspaceId);
+        if (!session.exec?.writeInput) {
+          return capabilityError('This workspace does not accept process input.');
+        }
+        await session.exec.writeInput(a.id, data, a.eof);
       }
       return ok({ ok: true });
     } catch (e) {
@@ -235,9 +351,12 @@ export const stopProcessTool: Tool = {
   async execute(args: unknown, ctx: ToolContext): Promise<ToolResult> {
     try {
       const a = args as any;
-      await pm(ctx).stop(a.id, { signal: a.signal, graceMs: a.graceMs });
-      const handle = pm(ctx).get(a.id);
-      return ok(handle);
+      const handle = await pm(ctx).inspect(a.id);
+      if (!handle) return err(`Process ${a.id} not found`);
+      const session = await processSession(ctx, handle.workspaceId);
+      if (!session.exec?.stop) return capabilityError('This workspace cannot stop processes.');
+      await session.exec.stop(a.id, { signal: a.signal, graceMs: a.graceMs });
+      return ok(pm(ctx).get(a.id) ?? (await pm(ctx).inspect(a.id)));
     } catch (e) {
       return err(e);
     }
@@ -256,7 +375,11 @@ export const deleteProcessTool: Tool = {
   async execute(args: unknown, ctx: ToolContext): Promise<ToolResult> {
     try {
       const a = args as any;
-      await pm(ctx).delete(a.id);
+      const handle = await pm(ctx).inspect(a.id);
+      if (!handle) return err(`Process ${a.id} not found`);
+      const session = await processSession(ctx, handle.workspaceId);
+      if (session.exec?.delete) await session.exec.delete(a.id);
+      else await pm(ctx).delete(a.id);
       return ok({ ok: true, id: a.id });
     } catch (e) {
       return err(e);

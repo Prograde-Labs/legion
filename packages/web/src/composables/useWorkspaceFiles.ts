@@ -22,6 +22,39 @@ export function useWorkspaceFiles() {
   const toolAccess = useToolAccess();
   const grants = ref<Record<string, string>>({});
   const access = ref<'pending' | 'failed' | 'denied' | 'ready'>('pending');
+  const workspace = ref<string>();
+  const workspaces = ref<Array<{ id: string; name: string; state?: string }>>([]);
+
+  function call<T>(tool: string, args: Record<string, unknown> = {}): Promise<T> {
+    return execute<T>(tool, {
+      ...args,
+      ...(workspace.value ? { workspace: workspace.value } : {}),
+    });
+  }
+
+  async function loadWorkspaces(): Promise<void> {
+    try {
+      const data = await execute<{
+        workspaces?: Array<{
+          definition: { id: string; name: string };
+          instances?: Array<{ id: string; state: string }>;
+        }>;
+      }>('list_workspaces');
+      const options: Array<{ id: string; name: string; state?: string }> = [];
+      for (const entry of data.workspaces ?? []) {
+        for (const instance of entry.instances ?? []) {
+          options.push({
+            id: instance.id,
+            name: `${entry.definition.name} (${instance.state})`,
+            state: instance.state,
+          });
+        }
+      }
+      workspaces.value = options;
+    } catch {
+      workspaces.value = [];
+    }
+  }
   const rootId = ref<string>();
   const directory = ref('.');
   const listings = ref(new Map<string, FileEntry[]>());
@@ -76,6 +109,13 @@ export function useWorkspaceFiles() {
     unknown.value = false;
     recovering.value = false;
     unavailable.value = false;
+  }
+  function setWorkspace(id?: string): void {
+    if (id === workspace.value) return;
+    workspace.value = id;
+    clearWorkspace();
+    access.value = 'pending';
+    void verify();
   }
   function closeSession() {
     ++accessRequest;
@@ -136,7 +176,7 @@ export function useWorkspaceFiles() {
       listingVersions.get(path) === version &&
       access.value === (bootstrap ? 'pending' : 'ready');
     try {
-      const result = await execute<Listing>('file_list', {
+      const result = await call<Listing>('file_list', {
         mode: 'guarded',
         path,
         ...(!bootstrap && rootId.value ? { rootId: rootId.value } : {}),
@@ -208,6 +248,7 @@ export function useWorkspaceFiles() {
         return;
       }
       error.value = '';
+      await loadWorkspaces();
       const before = rootId.value;
       const opened = await list('.', true);
       if (request !== accessRequest || access.value !== 'pending') return;
@@ -274,7 +315,7 @@ export function useWorkspaceFiles() {
     opening.value = true;
     error.value = '';
     try {
-      const data = await execute<Exact>('file_read', { path, mode: 'exact', rootId: originalRoot });
+      const data = await call<Exact>('file_read', { path, mode: 'exact', rootId: originalRoot });
       if (context !== epoch || request !== openRequest || !can('file_read')) return;
       if (data.rootId !== originalRoot) throw new Error('The workspace changed. Refresh Files.');
       editor.value = { ...data, path, saved: data.text };
@@ -336,7 +377,7 @@ export function useWorkspaceFiles() {
   }
   async function mutate<T>(
     tool: string,
-    args: unknown,
+    args: Record<string, unknown>,
     apply: (result: T) => Promise<void>,
     onFailure?: (code?: string) => Promise<void> | void,
   ) {
@@ -347,7 +388,7 @@ export function useWorkspaceFiles() {
     error.value = '';
     let effect: () => Promise<void>;
     try {
-      const result = await execute<T>(tool, args);
+      const result = await call<T>(tool, args);
       effect = async () => {
         try {
           await apply(result);
@@ -513,6 +554,10 @@ export function useWorkspaceFiles() {
   }
   return {
     access,
+    workspace,
+    workspaces,
+    setWorkspace,
+    loadWorkspaces,
     rootId,
     directory,
     editor,

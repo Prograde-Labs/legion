@@ -17,6 +17,7 @@ import type {
   MiddlewareCheckpoint,
   ParticipantConfig,
   ToolResult,
+  WorkspaceSession,
 } from '@legion-collective/types';
 import type { AuthEngine } from '../auth/AuthEngine.js';
 import type {
@@ -143,6 +144,8 @@ export interface MiddlewareRunnerDependencies {
   environment?: string | null;
   /** Resolves a participant's effective root for argument scopes. */
   resolveWorkspaceRoot?: (participant: ParticipantConfig) => string;
+  /** Resolves a workspace session for middleware-owned tools. */
+  openWorkspace?: (participant: ParticipantConfig, id?: string) => Promise<WorkspaceSession>;
   buildToolContext: (
     participant: ParticipantConfig,
     thread: ConversationThread,

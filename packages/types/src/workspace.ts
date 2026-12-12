@@ -1,0 +1,250 @@
+import type { ParticipantConfig } from './participant.js';
+import type { ProcessHandle } from './process.js';
+
+export interface WorkspaceSpec {
+  /** Filesystem root of the workspace (local/ssh host or remote directory). */
+  path?: string;
+  /** Default working directory for exec, relative to the workspace root. */
+  root?: string;
+  /** Image/template hint for container and VM providers. */
+  image?: string;
+  /** Commands run at create/start. */
+  setup?: string[];
+  env?: Record<string, string>;
+  resources?: { cpu?: number; memoryMb?: number; diskMb?: number };
+}
+
+export interface WorkspaceProviderOverride {
+  spec?: Partial<WorkspaceSpec>;
+  config?: Record<string, unknown>;
+}
+
+export interface WorkspaceAcl {
+  participants?: string[];
+  groups?: string[];
+}
+
+export interface WorkspaceDefinition {
+  id: string;
+  name: string;
+  description?: string;
+  lifecycle: 'persistent' | 'ephemeral';
+  spec: WorkspaceSpec;
+  providers: Record<string, WorkspaceProviderOverride>;
+  defaultProvider: string;
+  access?: WorkspaceAcl;
+  manage?: WorkspaceAcl;
+  autoStart?: boolean;
+  idleTimeoutMs?: number | null;
+  idleTeardownMs?: number | null;
+}
+
+export type WorkspaceInstanceState =
+  'creating' | 'starting' | 'running' | 'stopped' | 'destroying' | 'destroyed' | 'error';
+
+export interface WorkspaceInstance {
+  id: string;
+  definitionId: string;
+  provider: string;
+  label?: string;
+  state: WorkspaceInstanceState;
+  creatorId: string;
+  createdAt: string;
+  updatedAt: string;
+  lastUsedAt?: string;
+  error?: string;
+  providerState?: Record<string, unknown>;
+}
+
+export interface WorkspaceProviderConfig {
+  name: string;
+  kind: string;
+  module?: string;
+  enabled?: boolean;
+  options?: Record<string, unknown>;
+}
+
+export interface WorkspaceProviderCapabilities {
+  static: boolean;
+  create: boolean;
+  destroy: boolean;
+  start: boolean;
+  stop: boolean;
+  fs: boolean;
+  exec: boolean;
+  interactive: boolean;
+  tty: boolean;
+}
+
+export interface WorkspaceSessionCapabilities {
+  fs: boolean;
+  exec: boolean;
+  interactive: boolean;
+  tty: boolean;
+}
+
+export interface WorkspaceEntry {
+  name: string;
+  type: 'file' | 'directory' | 'other';
+}
+
+export interface WorkspaceStat {
+  type: 'file' | 'directory' | 'other';
+  size: number;
+  mtimeMs: number;
+}
+
+export interface WorkspaceReadResult {
+  data: Buffer;
+  totalBytes: number;
+  from: number;
+}
+
+export interface WorkspaceWriteResult {
+  created: boolean;
+}
+
+export interface WorkspaceExecOpts {
+  args?: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  timeoutMs?: number;
+  shell?: boolean;
+  tty?: boolean;
+  cols?: number;
+  rows?: number;
+  name?: string;
+  participantId?: string;
+}
+
+export interface WorkspaceExecResult {
+  processId: string;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+  timedOut: boolean;
+}
+
+export interface WorkspaceOutputChunk {
+  data: Buffer;
+  totalBytes: number;
+  from: number;
+}
+
+export interface WorkspaceFs {
+  list(path: string): Promise<WorkspaceEntry[]>;
+  read(path: string): Promise<WorkspaceReadResult>;
+  stat(path: string): Promise<WorkspaceStat>;
+  write(path: string, data: Buffer | string): Promise<WorkspaceWriteResult>;
+  mkdir(path: string): Promise<void>;
+  rename(from: string, to: string): Promise<void>;
+  delete(path: string): Promise<void>;
+  revision?(path: string): Promise<string>;
+  conditionalWrite?(
+    path: string,
+    data: Buffer | string,
+    revision: string,
+  ): Promise<WorkspaceWriteResult>;
+}
+
+export interface WorkspaceExec {
+  exec(command: string, opts?: WorkspaceExecOpts): Promise<WorkspaceExecResult>;
+  start?(command: string, opts?: WorkspaceExecOpts): Promise<ProcessHandle>;
+  readOutput?(
+    processId: string,
+    opts?: { bytes?: number; from?: number },
+  ): Promise<WorkspaceOutputChunk>;
+  writeInput?(processId: string, data: string, eof?: boolean): Promise<void>;
+  stop?(
+    processId: string,
+    opts?: { signal?: 'SIGTERM' | 'SIGKILL'; graceMs?: number },
+  ): Promise<void>;
+  list?(): Promise<ProcessHandle[]>;
+  delete?(processId: string): Promise<void>;
+}
+
+export interface WorkspaceSession {
+  readonly instanceId: string;
+  /** Root namespace for workspace-relative paths and `pathPrefix` scopes. */
+  readonly rootPath: string;
+  readonly capabilities: WorkspaceSessionCapabilities;
+  readonly fs: WorkspaceFs;
+  readonly exec?: WorkspaceExec;
+}
+
+export interface ProviderInstanceRef {
+  label?: string;
+  state?: WorkspaceInstanceState;
+  providerState?: Record<string, unknown>;
+}
+
+export interface CreateOpts {
+  creatorId: string;
+  label?: string;
+}
+
+export interface WorkspaceProvider {
+  readonly name: string;
+  readonly kind: string;
+  readonly capabilities: WorkspaceProviderCapabilities;
+  list?(definition: WorkspaceDefinition): Promise<ProviderInstanceRef[]>;
+  create?(definition: WorkspaceDefinition, opts: CreateOpts): Promise<ProviderInstanceRef>;
+  destroy?(instance: WorkspaceInstance): Promise<void>;
+  start?(instance: WorkspaceInstance): Promise<void>;
+  stop?(instance: WorkspaceInstance): Promise<void>;
+  open(instance: WorkspaceInstance): Promise<WorkspaceSession>;
+}
+
+export interface WorkspaceDefaultDescription {
+  instanceId: string;
+  definitionId?: string;
+  rootPath: string;
+  legacy: boolean;
+}
+
+export interface WorkspaceRegistryLike {
+  resolve(participant: ParticipantConfig, requested?: string): Promise<WorkspaceSession>;
+  describeDefault(participant: ParticipantConfig): Promise<WorkspaceDefaultDescription>;
+  listDefinitions(participant: ParticipantConfig): Promise<WorkspaceDefinition[]>;
+  getDefinition(
+    id: string,
+    participant: ParticipantConfig,
+  ): Promise<WorkspaceDefinition | undefined>;
+  listInstances(definitionId: string, participant: ParticipantConfig): Promise<WorkspaceInstance[]>;
+  createInstance(
+    definitionId: string,
+    participant: ParticipantConfig,
+    opts?: { provider?: string; label?: string },
+  ): Promise<WorkspaceInstance>;
+  destroyInstance(instanceId: string, participant: ParticipantConfig): Promise<void>;
+  startInstance(instanceId: string, participant: ParticipantConfig): Promise<WorkspaceInstance>;
+  stopInstance(instanceId: string, participant: ParticipantConfig): Promise<WorkspaceInstance>;
+  createDefinition(
+    definition: WorkspaceDefinition,
+    participant: ParticipantConfig,
+  ): Promise<WorkspaceDefinition>;
+  modifyDefinition(
+    id: string,
+    patch: Partial<WorkspaceDefinition>,
+    participant: ParticipantConfig,
+  ): Promise<WorkspaceDefinition>;
+  deleteDefinition(id: string, participant: ParticipantConfig): Promise<void>;
+}
+
+/**
+ * ACL rule: absent = open; `[]` = nobody; participants and groups are unioned.
+ * An empty object (`{}`) has both lists absent and is open.
+ */
+export function workspaceAclAllows(
+  acl: WorkspaceAcl | undefined,
+  participant: Pick<ParticipantConfig, 'id' | 'groups'>,
+): boolean {
+  if (!acl) return true;
+  if (acl.participants === undefined && acl.groups === undefined) return true;
+  if (acl.participants?.includes(participant.id)) return true;
+  if (acl.groups && participant.groups) {
+    return participant.groups.some((group) => acl.groups!.includes(group));
+  }
+  return false;
+}

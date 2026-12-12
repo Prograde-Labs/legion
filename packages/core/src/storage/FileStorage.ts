@@ -1,4 +1,5 @@
-import { access, lstat, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { access, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { Storage } from './Storage.js';
 import { withKeyedLock } from './keyed-lock.js';
@@ -64,7 +65,14 @@ export class FileStorage implements Storage {
   async write(key: string, value: string): Promise<void> {
     const target = await this.checkedPath(key);
     await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, value, 'utf8');
+    const temporary = `${target}.${randomBytes(8).toString('hex')}.tmp`;
+    await writeFile(temporary, value, 'utf8');
+    try {
+      await rename(temporary, target);
+    } catch (err) {
+      await rm(temporary, { force: true });
+      throw err;
+    }
   }
 
   async delete(key: string): Promise<void> {

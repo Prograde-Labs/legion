@@ -16,7 +16,7 @@ import {
   verifyStage,
 } from './workspace-path.js';
 
-const exactByteLimit = 1024 * 1024;
+export const exactByteLimit = 1024 * 1024;
 const signingKey = randomBytes(32);
 interface Observation {
   purpose: 'revision' | 'delete';
