@@ -36,6 +36,7 @@ import {
   registerBuiltinMiddleware,
   SkillRegistry,
   createWorkspaceRegistry,
+  conversationWorkspaceResolver,
   type WorkspaceRegistry,
   // External connectors
   loadExternalConnectors,
@@ -899,7 +900,10 @@ function buildMiddlewareToolContext(deps: MiddlewareToolContextDeps): ToolContex
     collectiveRoot: deps.collectiveWorkspaceRoot,
     collectiveWorkspaceRoot: deps.collectiveWorkspaceRoot,
     workspaceRegistry: deps.workspaceRegistry,
-    resolveWorkspace: (id?: string) => deps.workspaceRegistry.resolve(deps.participant, id),
+    resolveWorkspace: conversationWorkspaceResolver({
+      ...deps,
+      conversationId: deps.conversation.id,
+    }),
     authEngine: deps.authEngine,
     pendingApprovalRegistry: deps.pendingApprovalRegistry,
     messageRouter: deps.messageRouter,
@@ -1014,7 +1018,12 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
       collectiveWorkspaceRoot: workspaceRoot,
       workspaceRegistry,
       workspace,
-      resolveWorkspace: (id?: string) => workspaceRegistry.resolve(participant, id),
+      resolveWorkspace: conversationWorkspaceResolver({
+        workspaceRegistry,
+        participant,
+        conversationId,
+        conversationStore: store,
+      }),
       authEngine,
       pendingApprovalRegistry,
       messageRouter: router,
@@ -1029,12 +1038,25 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
     };
   }
 
-  async function authorize(participantId: string, toolName: string, args: unknown) {
+  async function authorize(
+    participantId: string,
+    toolName: string,
+    args: unknown,
+    conversationId?: string,
+  ) {
     return authorizeWorkspaceTool(
-      { collective, authEngine, workspaceRegistry },
+      {
+        collective,
+        authEngine,
+        workspaceRegistry,
+        conversationStore: store,
+        workspaceRoot: (participant) =>
+          resolveParticipantWorkspaceRoot(participant, config, workspaceRoot),
+      },
       participantId,
       toolName,
       args,
+      conversationId,
     );
   }
 
@@ -1078,7 +1100,7 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
     },
 
     async callTool(participantId, toolName, args, opts) {
-      const caller = await authorize(participantId, toolName, args);
+      const caller = await authorize(participantId, toolName, args, opts?.conversationId);
       if (!caller.ok) {
         return {
           result: { status: 'error', error: caller.error ?? 'Not authorized' },
@@ -1112,6 +1134,7 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
           thread,
           caller.workspace,
         ),
+        resolveWorkspace: caller.resolveWorkspace,
         cancelStream: opts?.cancelStream,
       };
       const result = await toolRegistry.execute(toolName, args, context);
@@ -1119,7 +1142,7 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
     },
 
     async streamTool(participantId, toolName, args, opts) {
-      const caller = await authorize(participantId, toolName, args);
+      const caller = await authorize(participantId, toolName, args, opts?.conversationId);
       if (!caller.ok) {
         return { gen: streamError(caller.error ?? 'Not authorized'), conversationId: '' };
       }
@@ -1142,6 +1165,7 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
           thread,
           caller.workspace,
         ),
+        resolveWorkspace: caller.resolveWorkspace,
         signal: opts?.signal,
         cancelStream: opts?.cancelStream,
       };

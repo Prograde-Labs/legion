@@ -86,6 +86,10 @@ export * from './connectors/index.js';
 export * from './process/ProcessManager.js';
 export * from './process/process-tools.js';
 export * from './workspace/index.js';
+export {
+  conversationWorkspaceResolver,
+  pinToolWorkspace,
+} from './workspace/conversation-workspace.js';
 export * from './middleware/MiddlewareRegistry.js';
 export * from './middleware/loadWorkspaceMiddleware.js';
 export * from './middleware/json.js';

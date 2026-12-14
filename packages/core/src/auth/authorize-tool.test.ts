@@ -96,4 +96,21 @@ describe('authorizeToolCall', () => {
     );
     expect(result).toEqual({ authorized: false, reason: 'requires_approval' });
   });
+
+  it('allows a participant to clear a missing workspace without opening it', async () => {
+    const result = await authorizeToolCall(
+      {
+        workspaceRoot: dir,
+        resolveWorkspace: async () => {
+          throw new Error('workspace missing');
+        },
+      },
+      new AuthEngine(),
+      'alice',
+      'set_workspace',
+      { workspace: null },
+      { set_workspace: 'auto' },
+    );
+    expect(result).toEqual({ authorized: true, reason: 'auto' });
+  });
 });

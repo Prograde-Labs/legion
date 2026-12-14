@@ -70,27 +70,36 @@ describe('SQL database and migrations', () => {
     try {
       await db.migrate.up({ migrationSource, name: '001-initial-schema' });
       const store = new SqlConversationStore(db);
-      const original = await store.create({
-        schemaVersion: '2.0',
-        activeBranchHead: 'shared',
-        messages: {
-          shared: {
-            id: 'shared',
-            conversationId: 'placeholder',
-            parentId: null,
-            senderId: 'a',
-            recipientId: 'b',
-            role: 'user',
-            status: 'active',
-            content: 'preserve me',
-            timestamp: '2026-01-01T00:00:00Z',
-          },
-        },
+      const id = 'original';
+      const timestamp = '2026-01-01T00:00:00Z';
+      await db('conversations').insert({
+        id,
+        schema_version: '2.0',
+        created_at: timestamp,
+        updated_at: timestamp,
+        updated_at_ms: Date.parse(timestamp),
+        status_effective: 'active',
+        active_branch_head: 'shared',
+      });
+      await db('messages').insert({
+        id: 'shared',
+        conversation_id: id,
+        seq: 1,
+        sender_id: 'a',
+        recipient_id: 'b',
+        role: 'user',
+        status: 'active',
+        content: 'preserve me',
+        timestamp,
+        timestamp_ms: Date.parse(timestamp),
       });
       await expect(runMigrations(db, { auto: false })).rejects.toThrow('legion db migrate');
       await runMigrations(db);
       await runMigrations(db, { auto: false });
-      expect(await store.load(original.id)).toEqual(original);
+      const original = (await store.load(id))!;
+      expect(original.messages.shared.content).toBe('preserve me');
+      expect(original.activeBranchHead).toBe('shared');
+      expect(original.workspaceByParticipant).toBeUndefined();
       await store.importConversation({
         ...original,
         id: 'second',

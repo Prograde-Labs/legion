@@ -6,8 +6,14 @@ import type {
   WorkspaceRegistryLike,
 } from '@legion-collective/types';
 import { workspaceAclAllows } from '@legion-collective/types';
+import { getConversationParticipants } from '../conversation/conversation-metadata.js';
 import type { Tool, ToolContext } from '../tools/Tool.js';
-import { WorkspaceNotFoundError } from './errors.js';
+import { conversationWorkspaceId } from './conversation-workspace.js';
+import {
+  WorkspaceForbiddenError,
+  WorkspaceNotFoundError,
+  WorkspaceValidationError,
+} from './errors.js';
 
 function registry(context: ToolContext): WorkspaceRegistryLike {
   if (!context.workspaceRegistry) throw new Error('workspace registry unavailable');
@@ -53,7 +59,10 @@ export const listWorkspacesTool: Tool = {
       let defaultWorkspace: WorkspaceDefaultDescription | undefined;
       let defaultError: string | undefined;
       try {
-        defaultWorkspace = await reg.describeDefault(context.participant);
+        defaultWorkspace = await reg.describeDefault(
+          context.participant,
+          await conversationWorkspaceId(context),
+        );
       } catch (err) {
         defaultError = err instanceof Error ? err.message : String(err);
       }
@@ -92,6 +101,66 @@ export const getWorkspaceTool: Tool = {
       return ok(
         { definition, instances },
         `${definition.name} (${definition.id}): ${instances.length} instance(s).`,
+      );
+    } catch (err) {
+      return toolError(err);
+    }
+  },
+};
+
+export const setWorkspaceTool: Tool = {
+  name: 'set_workspace',
+  description:
+    'Set your default workspace for this conversation only. Pass null to restore your configured default. An explicit workspace on a tool call still takes precedence.',
+  parameters: {
+    type: 'object',
+    properties: {
+      workspace: {
+        type: ['string', 'null'],
+        description:
+          'Workspace instance ID or unambiguous definition ID; null clears the override.',
+      },
+    },
+    required: ['workspace'],
+  },
+  async execute(args, context): Promise<ToolResult> {
+    try {
+      const workspace = (args as { workspace?: unknown } | null)?.workspace;
+      if (workspace !== null && (typeof workspace !== 'string' || !workspace.trim()))
+        throw new WorkspaceValidationError('workspace must be a non-empty instance ID or null');
+      const { conversationId, conversationStore, participant, signal } = context;
+      if (!conversationId || !conversationStore)
+        throw new WorkspaceValidationError('set_workspace requires a saved conversation');
+      const conversation = await conversationStore.load(conversationId);
+      if (!conversation || !getConversationParticipants(conversation).includes(participant.id))
+        throw new WorkspaceForbiddenError('You are not a participant in this conversation');
+
+      const instanceId =
+        workspace === null
+          ? null
+          : (await registry(context).resolve(participant, workspace)).instanceId;
+      await conversationStore.mutate(
+        conversationId,
+        (current) => {
+          if (!getConversationParticipants(current).includes(participant.id))
+            throw new WorkspaceForbiddenError('You are not a participant in this conversation');
+          const overrides = { ...current.workspaceByParticipant };
+          if (instanceId === null) delete overrides[participant.id];
+          const workspaceByParticipant =
+            instanceId === null
+              ? Object.keys(overrides).length
+                ? overrides
+                : undefined
+              : { ...overrides, [participant.id]: instanceId };
+          return { ...current, workspaceByParticipant };
+        },
+        { signal },
+      );
+      return ok(
+        { workspace: instanceId },
+        instanceId === null
+          ? 'Cleared your workspace override for this conversation.'
+          : `Your workspace for this conversation is now ${instanceId}.`,
       );
     } catch (err) {
       return toolError(err);
@@ -235,6 +304,7 @@ export const deleteWorkspaceDefinitionTool: Tool = {
 export const workspaceTools: Tool[] = [
   listWorkspacesTool,
   getWorkspaceTool,
+  setWorkspaceTool,
   createWorkspaceInstanceTool,
   destroyWorkspaceInstanceTool,
   startWorkspaceInstanceTool,

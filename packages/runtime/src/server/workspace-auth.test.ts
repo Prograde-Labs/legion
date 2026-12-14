@@ -14,7 +14,7 @@ const session = (rootPath: string): WorkspaceSession => ({
 });
 
 describe('authorizeWorkspaceTool', () => {
-  const participant = { id: 'alice', name: 'Alice', type: 'user', tools: {} };
+  const participant = { id: 'alice', name: 'Alice', type: 'user', tools: { file_read: 'auto' } };
   const collective = {
     get: (id: string) => (id === 'alice' ? participant : undefined),
   } as unknown as Collective;

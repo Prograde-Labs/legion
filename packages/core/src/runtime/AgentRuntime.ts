@@ -25,6 +25,7 @@ import type { ConversationThread } from '../conversation/ConversationThread.js';
 import { findPendingToolTurn } from '../conversation/conversation-ops.js';
 import { snapshotMiddlewareActions } from '../auth/PendingApprovalRegistry.js';
 import { authorizeToolCall } from '../auth/authorize-tool.js';
+import { pinToolWorkspace } from '../workspace/conversation-workspace.js';
 
 const DEFAULT_MAX_ITERATIONS = 20;
 
@@ -443,8 +444,9 @@ export class AgentRuntime implements Runtime {
           if (context.signal?.aborted) {
             return await cancellationResult();
           }
+          const callContext = pinToolWorkspace({ ...context, toolCallId: tc.id });
           const authResult = await authorizeToolCall(
-            context,
+            callContext,
             context.authEngine,
             this.participantId,
             tc.name,
@@ -497,10 +499,7 @@ export class AgentRuntime implements Runtime {
           }
 
           // 'auto': execute immediately — ToolRegistry emits tool:call/tool:result
-          const result = await context.toolRegistry.execute(tc.name, tc.arguments, {
-            ...context,
-            toolCallId: tc.id,
-          });
+          const result = await context.toolRegistry.execute(tc.name, tc.arguments, callContext);
           toolResults.push({ id: tc.id, name: tc.name, result });
         }
 
@@ -650,8 +649,9 @@ export class AgentRuntime implements Runtime {
       }
 
       // Re-authorize: policies or scopes may have changed since the approval was requested.
+      const callContext = pinToolWorkspace({ ...context, toolCallId: tr.id });
       const authResult = await authorizeToolCall(
-        context,
+        callContext,
         context.authEngine,
         this.participantId,
         tr.name,
@@ -682,10 +682,7 @@ export class AgentRuntime implements Runtime {
         tool: tr.name,
         callId: tr.id,
       });
-      const result = await context.toolRegistry.execute(tr.name, toolCall.arguments, {
-        ...context,
-        toolCallId: tr.id,
-      });
+      const result = await context.toolRegistry.execute(tr.name, toolCall.arguments, callContext);
       if (context.signal?.aborted) return stillPending;
       updatedResults[i] = { ...tr, result };
       context.eventBus.emit('approval:resolved', {

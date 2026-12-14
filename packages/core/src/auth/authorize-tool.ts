@@ -1,4 +1,5 @@
 import type { ToolPolicy } from '@legion-collective/types';
+import { normalizeToolPolicy } from '@legion-collective/types';
 import type { ToolContext } from '../tools/Tool.js';
 import type { AuthEngine, AuthResult } from './AuthEngine.js';
 
@@ -22,8 +23,19 @@ export async function authorizeToolCall(
   participantPolicies?: Record<string, ToolPolicy>,
 ): Promise<AuthResult> {
   let workspaceRoot = context.workspaceRoot;
-  if (context.resolveWorkspace) {
-    const requested = (args as { workspace?: unknown } | undefined)?.workspace;
+  const policy = normalizeToolPolicy(participantPolicies?.[tool]);
+  if (!policy) return { authorized: false, reason: 'hidden' };
+  const requested = (args as { workspace?: unknown } | undefined)?.workspace;
+  const pathScoped = Object.values(policy.scope ?? {}).some(
+    (scope) => scope.pathPrefix !== undefined,
+  );
+  // set_workspace validates its destination itself; clearing a stale override
+  // must remain possible without opening the previous instance.
+  if (
+    context.resolveWorkspace &&
+    tool !== 'set_workspace' &&
+    (typeof requested === 'string' || pathScoped)
+  ) {
     try {
       const session = await context.resolveWorkspace(
         typeof requested === 'string' ? requested : undefined,

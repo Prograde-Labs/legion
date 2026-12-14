@@ -298,8 +298,11 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
     };
   }
 
-  async describeDefault(participant: ParticipantConfig): Promise<WorkspaceDefaultDescription> {
-    const session = await this.resolve(participant);
+  async describeDefault(
+    participant: ParticipantConfig,
+    workspace?: string,
+  ): Promise<WorkspaceDefaultDescription> {
+    const session = await this.resolve(participant, workspace);
     const instance = this.instances.get(session.instanceId);
     return {
       instanceId: session.instanceId,

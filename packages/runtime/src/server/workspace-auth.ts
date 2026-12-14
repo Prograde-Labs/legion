@@ -1,9 +1,15 @@
 import type {
   AuthEngine,
   Collective,
+  ConversationStore,
   ParticipantConfig,
   WorkspaceRegistryLike,
   WorkspaceSession,
+} from '@legion-collective/core';
+import {
+  authorizeToolCall,
+  conversationWorkspaceResolver,
+  pinToolWorkspace,
 } from '@legion-collective/core';
 
 export interface WorkspaceAuthorizeResult {
@@ -12,28 +18,27 @@ export interface WorkspaceAuthorizeResult {
   participant?: ParticipantConfig;
   effectiveRoot?: string;
   workspace?: WorkspaceSession;
+  resolveWorkspace?: (id?: string) => Promise<WorkspaceSession>;
 }
 
 export interface WorkspaceAuthorizeDeps {
   collective: Collective;
   authEngine: AuthEngine;
   workspaceRegistry: WorkspaceRegistryLike;
+  conversationStore?: ConversationStore;
+  workspaceRoot?: (participant: ParticipantConfig) => string;
 }
 
 /**
- * Resolve the workspace selected by `args.workspace` (or the participant's
- * default) and authorize a tool call against that workspace's root.
- *
- * Resolution happens before scope evaluation so `pathPrefix` scopes are
- * checked against the selected workspace, not the participant's legacy root.
- * An inaccessible or unknown workspace surfaces the resolver error rather
- * than an authorization reason; retired participants are rejected first.
+ * Authorize a connector call and keep any workspace opened during scope
+ * evaluation pinned for execution.
  */
 export async function authorizeWorkspaceTool(
   deps: WorkspaceAuthorizeDeps,
   participantId: string,
   toolName: string,
   args: unknown,
+  conversationId = '',
 ): Promise<WorkspaceAuthorizeResult> {
   const participant = deps.collective.get(participantId);
   if (!participant) {
@@ -43,23 +48,31 @@ export async function authorizeWorkspaceTool(
     return { ok: false, error: `Participant '${participantId}' is retired` };
   }
 
-  const requested = (args as { workspace?: string } | undefined)?.workspace;
-  let session: WorkspaceSession;
-  try {
-    session = await deps.workspaceRegistry.resolve(participant, requested);
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
-  }
-
-  const result = deps.authEngine.authorize(participantId, toolName, args, participant.tools, {
-    workspaceRoot: session.rootPath,
+  const workspaceRoot = deps.workspaceRoot?.(participant) ?? process.cwd();
+  const resolve = conversationWorkspaceResolver({ ...deps, participant, conversationId });
+  let workspace: WorkspaceSession | undefined;
+  const context = pinToolWorkspace({
+    workspaceRoot,
+    async resolveWorkspace(id?: string) {
+      workspace = await resolve(id);
+      return workspace;
+    },
   });
+  const result = await authorizeToolCall(
+    context,
+    deps.authEngine,
+    participantId,
+    toolName,
+    args,
+    participant.tools,
+  );
   if (result.authorized) {
     return {
       ok: true,
       participant,
-      effectiveRoot: session.rootPath,
-      workspace: session,
+      effectiveRoot: workspace?.rootPath ?? workspaceRoot,
+      workspace,
+      resolveWorkspace: context.resolveWorkspace,
     };
   }
   const error =

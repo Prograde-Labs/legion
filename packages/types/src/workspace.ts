@@ -213,7 +213,10 @@ export interface WorkspaceDefaultDescription {
 
 export interface WorkspaceRegistryLike {
   resolve(participant: ParticipantConfig, requested?: string): Promise<WorkspaceSession>;
-  describeDefault(participant: ParticipantConfig): Promise<WorkspaceDefaultDescription>;
+  describeDefault(
+    participant: ParticipantConfig,
+    workspace?: string,
+  ): Promise<WorkspaceDefaultDescription>;
   listDefinitions(participant: ParticipantConfig): Promise<WorkspaceDefinition[]>;
   listProviders(): WorkspaceProviderDescription[];
   getDefinition(

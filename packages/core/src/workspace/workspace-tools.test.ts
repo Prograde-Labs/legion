@@ -1,4 +1,6 @@
 import type { ToolContext } from '../tools/Tool.js';
+import { FileConversationStore } from '../conversation/FileConversationStore.js';
+import { MemoryStorage } from '../storage/MemoryStorage.js';
 import type {
   ToolResult,
   WorkspaceDefinition,
@@ -55,6 +57,7 @@ describe('workspace tools', () => {
     expect(workspaceTools.map((tool) => tool.name)).toEqual([
       'list_workspaces',
       'get_workspace',
+      'set_workspace',
       'create_workspace_instance',
       'destroy_workspace_instance',
       'start_workspace_instance',
@@ -63,6 +66,41 @@ describe('workspace tools', () => {
       'modify_workspace_definition',
       'delete_workspace_definition',
     ]);
+  });
+
+  it('changes only the caller’s workspace for the current conversation and can clear it', async () => {
+    const store = new FileConversationStore(new MemoryStorage());
+    const conversation = await store.create({
+      schemaVersion: '2.0',
+      activeBranchHead: 'm1',
+      messages: {
+        m1: {
+          id: 'm1',
+          parentId: null,
+          conversationId: '',
+          senderId: 'alice',
+          recipientId: 'bob',
+          role: 'user',
+          content: 'hello',
+          status: 'active',
+          timestamp: '2026-01-01T00:00:00.000Z',
+        },
+      },
+      workspaceByParticipant: { bob: 'ws-2' },
+    });
+    const ctx = {
+      ...context({ resolve: async () => ({ instanceId: 'ws-1' }) as never }),
+      conversationId: conversation.id,
+      conversationStore: store,
+    };
+    const tool = workspaceTools.find(({ name }) => name === 'set_workspace');
+    expect(await tool?.execute({ workspace: 'ws-1' }, ctx)).toMatchObject({ status: 'success' });
+    expect((await store.load(conversation.id))?.workspaceByParticipant).toEqual({
+      alice: 'ws-1',
+      bob: 'ws-2',
+    });
+    expect(await tool?.execute({ workspace: null }, ctx)).toMatchObject({ status: 'success' });
+    expect((await store.load(conversation.id))?.workspaceByParticipant).toEqual({ bob: 'ws-2' });
   });
 
   it('lists visible definitions and the default workspace', async () => {

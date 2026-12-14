@@ -30,6 +30,8 @@ import { ConversationThread } from '../conversation/ConversationThread.js';
 import type { Collective } from '../collective/Collective.js';
 import type { EventBus } from '../events/EventBus.js';
 import type { ToolContext } from '../tools/Tool.js';
+import { authorizeToolCall } from '../auth/authorize-tool.js';
+import { pinToolWorkspace } from '../workspace/conversation-workspace.js';
 import type { ToolRegistry } from '../tools/ToolRegistry.js';
 import { createId } from '../util/ids.js';
 import { cloneJsonSafe } from './json.js';
@@ -959,16 +961,20 @@ export class MiddlewareRunner {
     } else {
       // Re-authorize before executing: a policy or scope change since the
       // approval was granted must fail closed.
-      const authorization = this.dependencies.authEngine.authorize(
+      const callContext = pinToolWorkspace(
+        this.dependencies.buildToolContext(participant, thread, new AbortController().signal),
+      );
+      const authorization = await authorizeToolCall(
+        {
+          ...callContext,
+          workspaceRoot:
+            this.dependencies.resolveWorkspaceRoot?.(participant) ?? callContext.workspaceRoot,
+        },
+        this.dependencies.authEngine,
         participant.id,
         request.tool,
         actionInput.args,
         participant.tools,
-        {
-          workspaceRoot:
-            this.dependencies.resolveWorkspaceRoot?.(participant) ??
-            this.dependencies.workspaceRoot,
-        },
       );
       if (!authorization.authorized && authorization.reason !== 'requires_approval') {
         const message =
@@ -991,11 +997,7 @@ export class MiddlewareRunner {
           if (thread.branchHead !== undefined) await this.refreshThread(thread);
           result = this.safeToolResult(
             await this.dependencies.toolRegistry.execute(request.tool, actionInput.args, {
-              ...this.dependencies.buildToolContext(
-                participant,
-                thread,
-                new AbortController().signal,
-              ),
+              ...callContext,
               middlewareCheckpoint: checkpoint,
             }),
           );
@@ -1690,16 +1692,21 @@ export class MiddlewareRunner {
         );
       }
 
-      const authorization = this.dependencies.authEngine.authorize(
+      const callContext = pinToolWorkspace(
+        this.dependencies.buildToolContext(input.participant, input.thread, signal),
+      );
+      const authorization = await authorizeToolCall(
+        {
+          ...callContext,
+          workspaceRoot:
+            this.dependencies.resolveWorkspaceRoot?.(input.participant) ??
+            callContext.workspaceRoot,
+        },
+        this.dependencies.authEngine,
         input.participant.id,
         request.tool,
         request.arguments,
         input.participant.tools,
-        {
-          workspaceRoot:
-            this.dependencies.resolveWorkspaceRoot?.(input.participant) ??
-            this.dependencies.workspaceRoot,
-        },
       );
       if (authorization.reason === 'scope') {
         const message = authorization.detail ?? `argument scope violation: ${request.tool}`;
@@ -1825,7 +1832,7 @@ export class MiddlewareRunner {
               request.tool,
               actionInput.args,
               {
-                ...this.dependencies.buildToolContext(input.participant, input.thread, signal),
+                ...callContext,
                 middlewareCheckpoint,
               },
             );

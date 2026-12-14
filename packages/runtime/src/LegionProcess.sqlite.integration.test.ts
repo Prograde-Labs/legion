@@ -48,8 +48,28 @@ describe('LegionProcess SQLite backend', () => {
         },
       }),
     );
+    const definitions = join(workspaceRoot, '.legion/workspaces/definitions');
+    await mkdir(definitions, { recursive: true });
+    await mkdir(join(workspaceRoot, 'team'));
+    await writeFile(join(workspaceRoot, 'marker.txt'), 'collective marker');
+    await writeFile(join(workspaceRoot, 'team/marker.txt'), 'team marker');
+    await writeFile(
+      join(definitions, 'team.json'),
+      JSON.stringify({
+        id: 'team',
+        name: 'Team',
+        lifecycle: 'persistent',
+        spec: { path: 'team' },
+        providers: { local: {} },
+        defaultProvider: 'local',
+      }),
+    );
 
     process_ = await LegionProcess.start(workspaceRoot);
+    const operator = process_.collective.getOrThrow('operator');
+    await process_.collective.update('operator', {
+      tools: { ...operator.tools, set_workspace: 'auto', file_read: 'auto' },
+    });
     const created = await process_.store.create({
       schemaVersion: '2.0',
       activeBranchHead: '',
@@ -67,6 +87,16 @@ describe('LegionProcess SQLite backend', () => {
       timestamp: '2026-01-01T00:00:00.000Z',
     });
     await process_.store.updateHead(created.id, 'm1');
+    const set = await process_.connectorContext.callTool(
+      'operator',
+      'set_workspace',
+      { workspace: 'team' },
+      { conversationId: created.id },
+    );
+    expect(set.result).toMatchObject({
+      status: 'success',
+      data: { workspace: expect.stringMatching(/^ws-/) },
+    });
     await process_.stop();
     process_ = undefined;
 
@@ -75,6 +105,31 @@ describe('LegionProcess SQLite backend', () => {
     const loaded = await process_.store.load(created.id);
     expect(loaded?.messages['m1'].content).toBe('hello');
     expect(loaded?.activeBranchHead).toBe('m1');
+    const read = (conversationId: string, workspace?: string) =>
+      process_!.connectorContext.callTool(
+        'operator',
+        'file_read',
+        { path: 'marker.txt', workspace },
+        { conversationId },
+      );
+    expect((await read(created.id)).result.content).toContain('team marker');
+    expect((await read(created.id, 'collective-local')).result.content).toContain(
+      'collective marker',
+    );
+    expect((await read('')).result.content).toContain('collective marker');
+    await process_.store.mutate(created.id, (conversation) => ({
+      ...conversation,
+      workspaceByParticipant: { operator: 'missing-instance' },
+    }));
+    expect((await read(created.id)).result.error).toContain('missing-instance');
+    const clear = await process_.connectorContext.callTool(
+      'operator',
+      'set_workspace',
+      { workspace: null },
+      { conversationId: created.id },
+    );
+    expect(clear.result.status).toBe('success');
+    expect((await read(created.id)).result.content).toContain('collective marker');
 
     const gitignore = await readFile(join(workspaceRoot, '.legion', '.gitignore'), 'utf8');
     expect(gitignore).toContain('legion.sqlite3');

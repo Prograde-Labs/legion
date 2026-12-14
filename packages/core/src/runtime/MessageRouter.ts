@@ -22,6 +22,7 @@ import type {
 } from '../auth/PendingApprovalRegistry.js';
 import { ConflictError, ParticipantNotFoundError } from '../errors/LegionError.js';
 import { resolveParticipantWorkspaceRoot } from '../collective/workspace-root.js';
+import { conversationWorkspaceResolver } from '../workspace/conversation-workspace.js';
 import type { RuntimeRegistry } from './RuntimeRegistry.js';
 import type { Runtime, RuntimeContext, RuntimeResult } from './Runtime.js';
 import type {
@@ -355,6 +356,13 @@ export class MessageRouter implements MessageRouterPort {
         ? {}
         : { middlewareActions: snapshotMiddlewareActions(middlewareState.actions) }),
     };
+    if (context.workspaceRegistry) {
+      context.workspace = undefined;
+      context.resolveWorkspace = conversationWorkspaceResolver({
+        ...context,
+        conversationStore: this.store,
+      });
+    }
     if (
       this.lifecycle &&
       this.middlewareRunner &&
