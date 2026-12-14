@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
+import { createMemoryHistory, createRouter } from 'vue-router';
+import { ref } from 'vue';
 import WorkspacesView from './WorkspacesView.vue';
 
 const mocks = vi.hoisted(() => ({ execute: vi.fn() }));
@@ -7,11 +9,22 @@ vi.mock('../composables/useLegionApi.js', () => ({
   useLegionApi: () => ({ execute: mocks.execute }),
 }));
 vi.mock('../composables/useToolAccess.js', () => ({
-  useToolAccess: () => ({ can: () => 'auto' }),
+  useToolAccess: () => ({ can: () => 'auto', loaded: ref(true) }),
 }));
 vi.mock('./FilesView.vue', () => ({
   default: { name: 'FilesView', props: ['workspaceId'], template: '<div>{{ workspaceId }}</div>' },
 }));
+
+async function mountWorkspaces() {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/workspaces', component: WorkspacesView }],
+  });
+  await router.push('/workspaces');
+  const wrapper = mount(WorkspacesView, { global: { plugins: [router] } });
+  await flushPromises();
+  return wrapper;
+}
 
 const local = {
   name: 'local',
@@ -72,24 +85,23 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 it('lists definitions and instances', async () => {
-  const wrapper = mount(WorkspacesView);
-  await flushPromises();
+  const wrapper = await mountWorkspaces();
   expect(wrapper.text()).toContain('Team');
   expect(wrapper.text()).toContain('ws-1');
 });
 
 it('opens instance files within Workspaces', async () => {
-  const wrapper = mount(WorkspacesView);
-  await flushPromises();
+  const wrapper = await mountWorkspaces();
   await wrapper.get('[data-test="open-instance-ws-1"]').trigger('click');
+  await flushPromises();
   expect(wrapper.getComponent({ name: 'FilesView' }).props('workspaceId')).toBe('ws-1');
   expect(wrapper.findAll('button').map((button) => button.text())).not.toContain('Destroy');
 });
 
 it('can create a local definition without writing JSON', async () => {
-  const wrapper = mount(WorkspacesView);
-  await flushPromises();
+  const wrapper = await mountWorkspaces();
   await wrapper.get('[data-test="new-definition"]').trigger('click');
+  await flushPromises();
   await wrapper.get('[data-test="definition-name-input"]').setValue('Notes');
   await wrapper.get('[data-test="definition-id"]').setValue('notes');
   await wrapper.get('[data-test="definition-path"]').setValue('./notes');
@@ -107,9 +119,9 @@ it('can create a local definition without writing JSON', async () => {
 });
 
 it('creates an instance through the lifecycle tool', async () => {
-  const wrapper = mount(WorkspacesView);
-  await flushPromises();
+  const wrapper = await mountWorkspaces();
   await wrapper.get('[data-test="open-definition-scratch"]').trigger('click');
+  await flushPromises();
   await wrapper.get('[data-test="create-instance-scratch"]').trigger('click');
   await flushPromises();
   expect(
@@ -120,9 +132,9 @@ it('creates an instance through the lifecycle tool', async () => {
 });
 
 it('calls lifecycle tools with the instance id', async () => {
-  const wrapper = mount(WorkspacesView);
-  await flushPromises();
+  const wrapper = await mountWorkspaces();
   await wrapper.get('[data-test="open-instance-ws-2"]').trigger('click');
+  await flushPromises();
   for (const [label, tool] of [
     ['Stop', 'stop_workspace_instance'],
     ['Start', 'start_workspace_instance'],
@@ -139,6 +151,7 @@ it('calls lifecycle tools with the instance id', async () => {
 
 async function openAdvancedJson(wrapper: ReturnType<typeof mount>) {
   await wrapper.get('[data-test="new-definition"]').trigger('click');
+  await flushPromises();
   await wrapper
     .findAll('button')
     .find((button) => button.text() === 'Advanced JSON')!
@@ -146,8 +159,7 @@ async function openAdvancedJson(wrapper: ReturnType<typeof mount>) {
 }
 
 it('rejects invalid definition JSON without calling the tool', async () => {
-  const wrapper = mount(WorkspacesView);
-  await flushPromises();
+  const wrapper = await mountWorkspaces();
   await openAdvancedJson(wrapper);
   await wrapper.get('[data-test="definition-json"]').setValue('{');
   await wrapper.get('form').trigger('submit');
@@ -171,8 +183,7 @@ it('creates a definition from valid JSON', async () => {
   mocks.execute.mockImplementation((name: string) =>
     name === 'create_workspace_definition' ? Promise.resolve({ id: 'team' }) : previous(name),
   );
-  const wrapper = mount(WorkspacesView);
-  await flushPromises();
+  const wrapper = await mountWorkspaces();
   await openAdvancedJson(wrapper);
   await wrapper.get('[data-test="definition-json"]').setValue(JSON.stringify(definition));
   await wrapper.get('form').trigger('submit');
@@ -191,7 +202,6 @@ it('shows the default workspace error when present', async () => {
         })
       : previous(name),
   );
-  const wrapper = mount(WorkspacesView);
-  await flushPromises();
+  const wrapper = await mountWorkspaces();
   expect(wrapper.get('[data-test="default-error"]').text()).toContain('No default workspace');
 });

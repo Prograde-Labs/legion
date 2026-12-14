@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router';
+import type { LocationQuery } from 'vue-router';
 import type {
+  ProcessHandle,
   WorkspaceDefaultDescription,
   WorkspaceDefinition,
   WorkspaceInstance,
@@ -9,6 +12,7 @@ import type {
 import { useLegionApi } from '../composables/useLegionApi.js';
 import { useToolAccess } from '../composables/useToolAccess.js';
 import FilesView from './FilesView.vue';
+import ProcessesView from './ProcessesView.vue';
 import WorkspaceDefinitionForm from './WorkspaceDefinitionForm.vue';
 
 type Entry = {
@@ -25,13 +29,22 @@ type Listing = {
 type Selection =
   | { kind: 'default' | 'new' }
   | { kind: 'definition'; definitionId: string }
-  | { kind: 'instance'; definitionId: string; instanceId: string };
+  | { kind: 'instance'; instanceId: string };
 
+const route = useRoute();
+const router = useRouter();
 const { execute } = useLegionApi();
 const toolAccess = useToolAccess();
 const listing = ref<Listing>();
-const selection = ref<Selection>({ kind: 'default' });
+function selectionFor(query: LocationQuery): Selection {
+  if (typeof query.workspace === 'string') return { kind: 'instance', instanceId: query.workspace };
+  if (typeof query.definition === 'string')
+    return { kind: 'definition', definitionId: query.definition };
+  return { kind: query.newDefinition === '1' ? 'new' : 'default' };
+}
+const selection = computed(() => selectionFor(route.query));
 const error = ref('');
+const processLinkError = ref('');
 const loading = ref(false);
 const busy = ref(false);
 const files = ref<InstanceType<typeof FilesView>>();
@@ -40,12 +53,21 @@ const navItem = 'w-full rounded-md px-2.5 py-2 text-left text-sm hover:bg-bg';
 const can = (tool: string) => toolAccess.can(tool) === 'auto';
 const canList = computed(() => can('list_workspaces'));
 const canReadFiles = computed(() => can('file_list') && can('file_read'));
+const canUseProcesses = computed(() =>
+  ['list_processes', 'get_process', 'start_process'].some(can),
+);
 const providers = computed(() => listing.value?.providers ?? []);
 const selectedEntry = computed(() => {
   const current = selection.value;
-  return 'definitionId' in current
-    ? listing.value?.workspaces.find(({ definition }) => definition.id === current.definitionId)
-    : undefined;
+  if (current.kind === 'definition')
+    return listing.value?.workspaces.find(
+      ({ definition }) => definition.id === current.definitionId,
+    );
+  if (current.kind === 'instance')
+    return listing.value?.workspaces.find(({ instances }) =>
+      instances.some(({ id }) => id === current.instanceId),
+    );
+  return undefined;
 });
 const selectedInstance = computed(() => {
   const current = selection.value;
@@ -56,11 +78,91 @@ const selectedInstance = computed(() => {
 const instanceProvider = computed(() =>
   providers.value.find(({ name }) => name === selectedInstance.value?.provider),
 );
-const showFiles = computed(
+const defaultInstance = computed(() =>
+  listing.value?.workspaces
+    .flatMap(({ instances }) => instances)
+    .find(({ id }) => id === listing.value?.default?.instanceId),
+);
+const defaultProvider = computed(() =>
+  providers.value.find(({ name }) => name === defaultInstance.value?.provider),
+);
+const workspaceId = computed(() =>
+  selection.value.kind === 'instance' ? selection.value.instanceId : undefined,
+);
+const canShowFiles = computed(
   () =>
     selection.value.kind === 'default' ||
     (selectedInstance.value?.state === 'running' && instanceProvider.value?.capabilities.fs),
 );
+const canShowProcesses = computed(() => {
+  if (selection.value.kind === 'default') {
+    return (
+      !listing.value?.defaultError &&
+      (!defaultInstance.value ||
+        (defaultInstance.value.state === 'running' &&
+          !!defaultProvider.value?.capabilities.processes))
+    );
+  }
+  if (selection.value.kind !== 'instance') return false;
+  if (!selectedInstance.value) return !canList.value && !!workspaceId.value;
+  return (
+    selectedInstance.value.state === 'running' && !!instanceProvider.value?.capabilities.processes
+  );
+});
+function tabFor(query: LocationQuery): 'files' | 'processes' {
+  if (query.tab === 'processes' || query.tab === 'files') return query.tab;
+  return !canReadFiles.value && canUseProcesses.value ? 'processes' : 'files';
+}
+const tab = computed(() => tabFor(route.query));
+const showFiles = computed(() => tab.value === 'files' && canShowFiles.value);
+const processWorkspaceName = computed(() =>
+  workspaceId.value
+    ? (selectedEntry.value?.definition.name ?? workspaceId.value)
+    : (defaultInstance.value?.label ??
+      listing.value?.workspaces.find(
+        ({ definition }) => definition.id === listing.value?.default?.definitionId,
+      )?.definition.name),
+);
+const legacyProcess = computed(() =>
+  route.query.legacyProcess === '1' && typeof route.query.process === 'string'
+    ? route.query.process
+    : undefined,
+);
+
+watch(
+  legacyProcess,
+  async (id, _, onCleanup) => {
+    processLinkError.value = '';
+    if (!id) return;
+    let cancelled = false;
+    onCleanup(() => {
+      cancelled = true;
+    });
+    try {
+      const handle = await execute<ProcessHandle>('get_process', { id });
+      if (cancelled) return;
+      const workspace = handle.workspaceId?.startsWith('legacy:') ? undefined : handle.workspaceId;
+      await router.replace({ query: { tab: 'processes', process: id, workspace } });
+    } catch (err) {
+      if (!cancelled)
+        processLinkError.value = err instanceof Error ? err.message : 'Could not open the process.';
+    }
+  },
+  { immediate: true },
+);
+
+onBeforeRouteUpdate((to, from) => {
+  if (
+    to.query.workspace !== from.query.workspace ||
+    to.query.definition !== from.query.definition ||
+    to.query.newDefinition !== from.query.newDefinition ||
+    tabFor(to.query) !== tabFor(from.query)
+  ) {
+    if (files.value?.canLeave?.() === false) return false;
+    error.value = '';
+  }
+  return true;
+});
 
 let loadVersion = 0;
 async function load() {
@@ -98,16 +200,32 @@ watch(
       ++loadVersion;
       listing.value = undefined;
       loading.value = false;
-      selection.value = { kind: 'default' };
     }
   },
   { immediate: true },
 );
 
 function select(next: Selection) {
-  if (busy.value || files.value?.canLeave?.() === false) return;
-  selection.value = next;
-  error.value = '';
+  if (busy.value) return;
+  void router.push({ query: selectionQuery(next) });
+}
+
+function selectionQuery(next: Selection) {
+  if (next.kind === 'definition') return { definition: next.definitionId };
+  if (next.kind === 'new') return { newDefinition: '1' };
+  if (next.kind === 'default') return { tab: tab.value };
+  if (next.kind === 'instance') {
+    const instance = listing.value?.workspaces
+      .flatMap(({ instances }) => instances)
+      .find(({ id }) => id === next.instanceId);
+    const provider = providers.value.find(({ name }) => name === instance?.provider);
+    const processes = canUseProcesses.value && provider?.capabilities.processes;
+    return {
+      workspace: next.instanceId,
+      tab: processes && (tab.value === 'processes' || !canReadFiles.value) ? 'processes' : 'files',
+    };
+  }
+  return {};
 }
 
 function focusRefresh() {
@@ -119,14 +237,14 @@ onUnmounted(() => {
   window.removeEventListener('focus', focusRefresh);
 });
 
-async function run<T>(tool: string, args: Record<string, unknown>, after?: (result: T) => void) {
+async function run<T>(tool: string, args: Record<string, unknown>, after?: (result: T) => unknown) {
   if (busy.value) return;
   busy.value = true;
   error.value = '';
   try {
     const result = await execute<T>(tool, args);
     await load();
-    if (canList.value) after?.(result);
+    if (canList.value) await after?.(result);
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err);
   } finally {
@@ -149,7 +267,7 @@ function canCreateInstance(entry: Entry) {
 function createInstance(entry: Entry) {
   const definitionId = entry.definition.id;
   return run<WorkspaceInstance>('create_workspace_instance', { definitionId }, ({ id }) => {
-    selection.value = { kind: 'instance', definitionId, instanceId: id };
+    return router.push({ query: selectionQuery({ kind: 'instance', instanceId: id }) });
   });
 }
 
@@ -162,17 +280,19 @@ function lifecycle(action: 'start' | 'stop' | 'destroy', instance: WorkspaceInst
     return;
   return run(`${action}_workspace_instance`, { id: instance.id }, () => {
     if (action === 'destroy')
-      selection.value = { kind: 'definition', definitionId: instance.definitionId };
+      return router.replace({
+        query: selectionQuery({ kind: 'definition', definitionId: instance.definitionId }),
+      });
+    return undefined;
   });
 }
 
 function saveDefinition(definition: WorkspaceDefinition) {
   return run('create_workspace_definition', { definition }, () => {
-    selection.value = listing.value?.workspaces.some(
-      (entry) => entry.definition.id === definition.id,
-    )
-      ? { kind: 'definition', definitionId: definition.id }
-      : { kind: 'default' };
+    const next = listing.value?.workspaces.some((entry) => entry.definition.id === definition.id)
+      ? { definition: definition.id }
+      : {};
+    return router.replace({ query: next });
   });
 }
 </script>
@@ -211,13 +331,13 @@ function saveDefinition(definition: WorkspaceDefinition) {
         class="max-h-[32vh] shrink-0 overflow-auto border-b border-line bg-surface p-3 lg:max-h-none lg:w-56 lg:border-r lg:border-b-0"
       >
         <button
-          v-if="canReadFiles"
+          v-if="canReadFiles || canUseProcesses"
           :class="[navItem, selection.kind === 'default' && 'bg-bg font-semibold']"
           :aria-current="selection.kind === 'default' ? 'true' : undefined"
           :disabled="busy || selection.kind === 'default'"
           @click="select({ kind: 'default' })"
         >
-          Default files
+          Default workspace
         </button>
         <p v-if="loading && !listing" role="status" class="px-2.5 py-2 text-sm text-muted">
           Loading workspaces…
@@ -256,7 +376,6 @@ function saveDefinition(definition: WorkspaceDefinition) {
                   @click="
                     select({
                       kind: 'instance',
-                      definitionId: entry.definition.id,
                       instanceId: instance.id,
                     })
                   "
@@ -374,6 +493,27 @@ function saveDefinition(definition: WorkspaceDefinition) {
           </button>
         </div>
 
+        <nav
+          v-if="(canShowFiles && canReadFiles) || (canShowProcesses && canUseProcesses)"
+          aria-label="Workspace views"
+          class="flex shrink-0 items-center gap-2 border-b border-line px-4 py-1.5"
+          :inert="busy"
+        >
+          <RouterLink
+            v-if="canShowFiles && canReadFiles"
+            :to="{ query: { workspace: workspaceId, tab: 'files' } }"
+            :class="[button, tab === 'files' && 'border-accent text-accent']"
+            :aria-current="tab === 'files' ? 'page' : undefined"
+            >Files</RouterLink
+          >
+          <RouterLink
+            v-if="canShowProcesses && canUseProcesses"
+            :to="{ query: { workspace: workspaceId, tab: 'processes' } }"
+            :class="[button, tab === 'processes' && 'border-accent text-accent']"
+            :aria-current="tab === 'processes' ? 'page' : undefined"
+            >Processes</RouterLink
+          >
+        </nav>
         <div v-if="showFiles" class="min-h-0 flex-1" :inert="busy">
           <FilesView
             ref="files"
@@ -382,6 +522,42 @@ function saveDefinition(definition: WorkspaceDefinition) {
             :workspace-id="selectedInstance?.id"
           />
         </div>
+        <template
+          v-else-if="
+            tab === 'processes' && (selection.kind === 'instance' || selection.kind === 'default')
+          "
+        >
+          <p
+            v-if="legacyProcess"
+            class="p-4 text-sm text-muted"
+            :role="processLinkError ? 'alert' : 'status'"
+          >
+            {{ processLinkError || 'Opening process…' }}
+          </p>
+          <div v-else-if="canShowProcesses && canUseProcesses" class="min-h-0 flex-1" :inert="busy">
+            <ProcessesView
+              :key="workspaceId ?? ':default'"
+              :workspace-id="workspaceId"
+              :workspace-name="processWorkspaceName"
+              :can-list="can('list_processes')"
+              :tty-available="(workspaceId ? instanceProvider : defaultProvider)?.capabilities.tty"
+            />
+          </div>
+          <p
+            v-else-if="loading || !toolAccess.loaded.value"
+            role="status"
+            class="p-4 text-sm text-muted"
+          >
+            Checking process access…
+          </p>
+          <p v-else class="p-4 text-sm text-muted">
+            {{
+              canUseProcesses
+                ? 'Processes are unavailable for this workspace.'
+                : 'You do not have permission to manage processes.'
+            }}
+          </p>
+        </template>
         <p v-else-if="selectedInstance" class="p-4 text-sm text-muted">
           {{
             selectedInstance.state === 'running'

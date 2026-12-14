@@ -30,8 +30,7 @@ const router = createRouter({
   history: createWebHashHistory(),
   routes: [
     { path: '/', component: { template: '<div />' } },
-    { path: '/processes', component: ProcessesView },
-    { path: '/processes/:id', component: ProcessesView },
+    { path: '/workspaces', component: ProcessesView },
   ],
 });
 
@@ -78,7 +77,7 @@ describe('ProcessesView errors', () => {
         );
       }),
     );
-    await router.push('/processes');
+    await router.push('/workspaces?tab=processes');
     await router.isReady();
     const wrapper = mount(ProcessesView, { global: { plugins: [router] } });
     await vi.waitFor(() =>
@@ -91,7 +90,7 @@ describe('ProcessesView errors', () => {
 describe('ProcessesView theming', () => {
   it('uses token utilities, not raw colors (list + start form)', async () => {
     stubFetch(() => []);
-    await router.push('/processes');
+    await router.push('/workspaces?tab=processes');
     await router.isReady();
     const wrapper = mount(ProcessesView, { global: { plugins: [router] } });
     const html = wrapper.html();
@@ -106,7 +105,7 @@ describe('ProcessesView theming', () => {
       if (tool === 'list_processes') return [];
       return { data: btoa('log line'), totalBytes: 8, from: 0 };
     });
-    await router.push('/processes/proc-1');
+    await router.push('/workspaces?tab=processes&process=proc-1');
     await router.isReady();
     const wrapper = mount(ProcessesView, { global: { plugins: [router] } });
     await vi.waitFor(() => expect(wrapper.text()).toContain('log line'));

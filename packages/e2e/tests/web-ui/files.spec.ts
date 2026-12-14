@@ -137,9 +137,8 @@ test.describe('guarded workspace Files', () => {
     const navigation = page
       .getByRole('navigation')
       .filter({ has: page.getByRole('link', { name: 'Workspaces', exact: true }) });
-    await expect(navigation.getByRole('link').nth(2)).toHaveAccessibleName('Processes');
-    await expect(navigation.getByRole('link').nth(3)).toHaveAccessibleName('Workspaces');
-    await expect(navigation.getByRole('link').nth(4)).toHaveAccessibleName('Config');
+    await expect(navigation.getByRole('link').nth(2)).toHaveAccessibleName('Workspaces');
+    await expect(navigation.getByRole('link').nth(3)).toHaveAccessibleName('Config');
     await expect(page.getByRole('link', { name: 'Workspaces', exact: true })).toHaveAttribute(
       'aria-current',
       'page',

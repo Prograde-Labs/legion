@@ -10,6 +10,8 @@ const props = defineProps<{
   activeId: string | null;
   loading: boolean;
   error: string | null;
+  workspaceId?: string;
+  canList: boolean;
 }>();
 const emit = defineEmits<{ refresh: [] }>();
 
@@ -43,14 +45,17 @@ const filtered = computed(() => {
       <h1 id="processes-title" class="text-base font-semibold text-ink">Processes</h1>
       <RouterLink
         v-if="canStart"
-        :to="{ path: '/processes', query: { new: '1' } }"
+        :to="{ query: { tab: 'processes', workspace: workspaceId, new: '1' } }"
         class="rounded bg-accent-soft px-3 py-1.5 text-xs font-medium text-accent hover:brightness-110"
       >
         New process
       </RouterLink>
     </div>
 
-    <div class="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 pb-3">
+    <div
+      v-if="canList"
+      class="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 pb-3"
+    >
       <input
         v-model="search"
         type="search"
@@ -82,7 +87,7 @@ const filtered = computed(() => {
         Retry
       </button>
     </div>
-    <div class="min-h-0 flex-1 overflow-y-auto">
+    <div v-if="canList" class="min-h-0 flex-1 overflow-y-auto">
       <p
         v-if="loading && !processes.length && !error"
         data-test="processes-loading"
@@ -97,7 +102,7 @@ const filtered = computed(() => {
       <ul v-else class="divide-y divide-line">
         <li v-for="p in filtered" :key="p.id">
           <RouterLink
-            :to="`/processes/${p.id}`"
+            :to="{ query: { tab: 'processes', workspace: workspaceId, process: p.id } }"
             class="block border-l-2 px-4 py-3 hover:bg-surface-raised focus-visible:outline-accent"
             :class="
               p.id === activeId ? 'border-l-accent bg-surface-raised' : 'border-l-transparent'
@@ -119,5 +124,6 @@ const filtered = computed(() => {
         Showing the latest 100 processes.
       </p>
     </div>
+    <p v-else class="px-4 py-5 text-sm text-muted">You do not have permission to list processes.</p>
   </section>
 </template>

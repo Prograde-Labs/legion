@@ -46,7 +46,7 @@ const router = createRouter({
     { path: '/chat/:id', component: { template: '<div id="chat-stub">chat</div>' } },
     { path: '/login', component: { template: '<div id="login-stub">login</div>' } },
     { path: '/participants', component: { template: '<div>participants</div>' } },
-    { path: '/processes', component: { template: '<div>processes</div>' } },
+    { path: '/workspaces', component: { template: '<div>workspaces</div>' } },
     { path: '/config', component: { template: '<div>config</div>' } },
   ],
 });
@@ -81,6 +81,19 @@ function installExecuteFetch(environment: string | null = null): ReturnType<type
         { status: 200 },
       );
     }
+    if (body.tool === 'list_tools') {
+      return new Response(
+        JSON.stringify({
+          result: {
+            status: 'success',
+            data: {
+              callerPolicy: { list_processes: 'auto' },
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    }
     return new Response(JSON.stringify({ result: { status: 'success', data: {} } }), {
       status: 200,
     });
@@ -111,11 +124,12 @@ describe('AppShell', () => {
   it('renders the four nav tabs with labels', async () => {
     await seedAuth();
     const wrapper = await mountShellAt('/');
+    await flushPromises();
     const nav = wrapper.find('nav');
     expect(nav.exists()).toBe(true);
     expect(nav.text()).toContain('Chat');
     expect(nav.text()).toContain('Participants');
-    expect(nav.text()).toContain('Processes');
+    expect(nav.text()).toContain('Workspaces');
     expect(nav.text()).toContain('Config');
   });
 

@@ -19,13 +19,18 @@ const routes: RouteRecordRaw[] = [
   },
   {
     path: '/processes',
-    component: () => import('../views/ProcessesView.vue'),
-    meta: { requiresAuth: true },
+    redirect: (to) => ({
+      path: '/workspaces',
+      query: { ...to.query, tab: 'processes' },
+      hash: to.hash,
+    }),
   },
   {
     path: '/processes/:id',
-    component: () => import('../views/ProcessesView.vue'),
-    meta: { requiresAuth: true },
+    redirect: (to) => ({
+      path: '/workspaces',
+      query: { tab: 'processes', process: to.params.id, legacyProcess: '1' },
+    }),
   },
   {
     path: '/config',
@@ -34,7 +39,11 @@ const routes: RouteRecordRaw[] = [
   },
   {
     path: '/files',
-    redirect: (to) => ({ path: '/workspaces', query: to.query, hash: to.hash }),
+    redirect: (to) => ({
+      path: '/workspaces',
+      query: { ...to.query, tab: 'files' },
+      hash: to.hash,
+    }),
   },
   {
     path: '/workspaces',

@@ -72,6 +72,8 @@ export interface WorkspaceProviderCapabilities {
   stop: boolean;
   fs: boolean;
   exec: boolean;
+  /** Supports managed long-running processes in addition to one-shot exec. */
+  processes?: boolean;
   interactive: boolean;
   tty: boolean;
 }

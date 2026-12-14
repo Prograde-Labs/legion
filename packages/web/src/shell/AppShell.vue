@@ -20,7 +20,11 @@ const filesVisible = computed(
   () => toolAccess.can('file_list') === 'auto' && toolAccess.can('file_read') === 'auto',
 );
 const workspacesVisible = computed(
-  () => filesVisible.value || toolAccess.can('list_workspaces') === 'auto',
+  () =>
+    filesVisible.value ||
+    ['list_workspaces', 'list_processes', 'get_process', 'start_process'].some(
+      (tool) => toolAccess.can(tool) === 'auto',
+    ),
 );
 const refreshFilesNav = (force = false) => {
   if (!force && router.currentRoute.value.path === '/workspaces') return;
@@ -154,9 +158,6 @@ function onLogout(): void {
       </RouterLink>
       <RouterLink to="/participants" class="px-3 py-1.5 rounded-md text-sm hover:bg-surface">
         <span aria-hidden="true">👥</span><span class="ml-1.5 max-md:hidden">Participants</span>
-      </RouterLink>
-      <RouterLink to="/processes" class="px-3 py-1.5 rounded-md text-sm hover:bg-surface">
-        <span aria-hidden="true">🗂</span><span class="ml-1.5 max-md:hidden">Processes</span>
       </RouterLink>
       <RouterLink
         v-if="workspacesVisible"

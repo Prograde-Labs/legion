@@ -40,6 +40,7 @@ const providerCapabilities: WorkspaceProviderCapabilities = {
   stop: false,
   fs: true,
   exec: true,
+  processes: true,
   interactive: true,
   tty: true,
 };

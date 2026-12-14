@@ -1,73 +1,66 @@
-import { ref, onUnmounted, getCurrentInstance } from 'vue';
-import type { Ref } from 'vue';
-import { useLegionApi } from './useLegionApi.js';
+import { onUnmounted, ref, watch } from 'vue';
 import type { ProcessHandle } from '@legion-collective/types';
+import { useLegionApi } from './useLegionApi.js';
 
-const processes: Ref<ProcessHandle[]> = ref([]);
-const loading: Ref<boolean> = ref(false);
-const error: Ref<string | null> = ref(null);
-let consumerCount = 0;
-let pollInterval: ReturnType<typeof setInterval> | null = null;
-/** Bumped on reset so an in-flight refresh cannot repopulate the store after logout. */
-let generation = 0;
-let latestRequest = 0;
+const identityVersion = ref(0);
 
-async function refresh(): Promise<void> {
-  const requestGeneration = generation;
-  const request = ++latestRequest;
-  const isCurrent = () => requestGeneration === generation && request === latestRequest;
-  const { execute } = useLegionApi();
-  loading.value = true;
-  try {
-    const result = await execute<ProcessHandle[]>(
-      'list_processes',
-      { status: 'all' },
-      AbortSignal.timeout(15_000),
-    );
-    if (!isCurrent()) return;
-    processes.value = result;
-    error.value = null;
-  } catch (e) {
-    if (!isCurrent()) return;
-    error.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    if (isCurrent()) loading.value = false;
-  }
-}
-
-/**
- * Drop the previous identity's processes on logout. Standalone so App can reset
- * without becoming a polling consumer (no refresh, no interval, no consumerCount).
- */
+/** Invalidate pending requests and clear open lists when the user signs out. */
 export function resetProcesses(): void {
-  generation += 1;
-  processes.value = [];
-  loading.value = false;
-  error.value = null;
+  identityVersion.value++;
 }
 
-export function useProcesses() {
-  consumerCount++;
-  void refresh();
+export function useProcesses(workspaceId?: string, enabled = () => true) {
+  const { execute } = useLegionApi();
+  const processes = ref<ProcessHandle[]>([]);
+  const loading = ref(false);
+  const error = ref<string | null>(null);
+  let latestRequest = 0;
 
-  if (!pollInterval) {
-    pollInterval = setInterval(() => {
-      // Background tabs do not need fresh process lists; resume on the next tick
-      // after visibility returns.
-      if (loading.value || (typeof document !== 'undefined' && document.hidden)) return;
-      void refresh();
-    }, 5000);
+  function clear() {
+    latestRequest++;
+    processes.value = [];
+    loading.value = false;
+    error.value = null;
   }
 
-  if (getCurrentInstance()) {
-    onUnmounted(() => {
-      consumerCount--;
-      if (consumerCount === 0 && pollInterval !== null) {
-        clearInterval(pollInterval);
-        pollInterval = null;
-      }
-    });
+  async function refresh(): Promise<void> {
+    if (!enabled()) return;
+    const request = ++latestRequest;
+    loading.value = true;
+    try {
+      const result = await execute<ProcessHandle[]>(
+        'list_processes',
+        { status: 'all', ...(workspaceId ? { workspace: workspaceId } : {}) },
+        AbortSignal.timeout(15_000),
+      );
+      if (request !== latestRequest) return;
+      processes.value = result;
+      error.value = null;
+    } catch (e) {
+      if (request !== latestRequest) return;
+      error.value = e instanceof Error ? e.message : String(e);
+    } finally {
+      if (request === latestRequest) loading.value = false;
+    }
   }
+
+  watch(identityVersion, clear, { flush: 'sync' });
+  watch(
+    enabled,
+    (allowed) => {
+      if (allowed) void refresh();
+      else clear();
+    },
+    { immediate: true },
+  );
+
+  const poll = setInterval(() => {
+    if (!loading.value && !document.hidden) void refresh();
+  }, 5000);
+  onUnmounted(() => {
+    latestRequest++;
+    clearInterval(poll);
+  });
 
   return { processes, loading, error, refresh, reset: resetProcesses };
 }

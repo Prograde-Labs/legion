@@ -194,7 +194,7 @@ test.describe('Chat UI', () => {
     await expect(transcript.getByText('mock response', { exact: true }).last()).toBeInViewport();
   });
 
-  test('keeps the draft and interruption notice while visiting Processes', async ({
+  test('keeps the draft and interruption notice while visiting Participants', async ({
     authPage,
     api,
   }) => {
@@ -234,8 +234,8 @@ test.describe('Chat UI', () => {
     await send.click();
     await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled();
     await input.fill('Follow-up written during the reply');
-    await page.getByRole('link', { name: 'Processes' }).click();
-    await expect(page).toHaveURL(/#\/processes$/);
+    await page.getByRole('link', { name: 'Participants' }).click();
+    await expect(page).toHaveURL(/#\/participants$/);
     await (await socket.promise).close({ code: 1011, reason: 'Test connection interruption' });
     await page.getByRole('link', { name: 'Chat', exact: true }).click();
     await page.locator(`[data-id="${conversationId}"] button`).first().click();

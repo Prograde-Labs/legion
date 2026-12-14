@@ -5,6 +5,10 @@ import { useToolAccess } from '../../composables/useToolAccess.js';
 import type { ProcessHandle } from '@legion-collective/types';
 
 const emit = defineEmits<{ started: [id: string] }>();
+const props = withDefaults(
+  defineProps<{ workspaceId?: string; workspaceName?: string; ttyAvailable?: boolean }>(),
+  { ttyAvailable: true },
+);
 
 const { execute } = useLegionApi();
 const toolAccess = useToolAccess();
@@ -42,7 +46,8 @@ async function onSubmit(): Promise<void> {
       args: shell.value ? [] : args.value.map((arg) => arg.value),
       ...(name.value.trim() ? { name: name.value.trim() } : {}),
       ...(cwd.value.trim() ? { cwd: cwd.value.trim() } : {}),
-      tty: tty.value,
+      ...(props.workspaceId ? { workspace: props.workspaceId } : {}),
+      tty: props.ttyAvailable !== false && tty.value,
       shell: shell.value,
     });
     emit('started', handle.id);
@@ -58,7 +63,9 @@ async function onSubmit(): Promise<void> {
   <div class="min-h-0 flex-1 overflow-y-auto p-4 sm:p-8">
     <div class="mx-auto w-full max-w-lg">
       <h2 class="mb-1 text-lg font-semibold text-ink">Start a process</h2>
-      <p class="mb-5 text-sm text-muted">Run a command and inspect its output from Processes.</p>
+      <p class="mb-5 text-sm text-muted">
+        Run a command in {{ workspaceName ?? 'your default workspace' }}.
+      </p>
 
       <div
         v-if="!canStart"
@@ -141,14 +148,16 @@ async function onSubmit(): Promise<void> {
             <input
               id="process-cwd"
               v-model="cwd"
-              placeholder="/path/to/dir"
+              :placeholder="
+                workspaceId ? 'Relative to workspace root' : 'Default workspace directory'
+              "
               class="w-full bg-bg border border-line rounded px-3 py-2 text-xs text-ink outline-none focus:border-accent/50 font-mono"
             />
           </div>
         </div>
 
         <div class="space-y-3 rounded border border-line bg-surface p-3 text-xs text-muted">
-          <label class="flex cursor-pointer items-start gap-2">
+          <label v-if="ttyAvailable !== false" class="flex cursor-pointer items-start gap-2">
             <input v-model="tty" type="checkbox" class="mt-0.5 accent-[var(--color-accent)]" />
             <span
               ><span class="block font-medium text-ink">Interactive terminal (TTY)</span>Use for
