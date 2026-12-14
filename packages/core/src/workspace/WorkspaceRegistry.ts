@@ -76,6 +76,14 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
     this.providers.set(provider.name, provider);
   }
 
+  listProviders() {
+    return Array.from(this.providers.values(), ({ name, kind, capabilities }) => ({
+      name,
+      kind,
+      capabilities,
+    }));
+  }
+
   async load(): Promise<void> {
     for (const definition of await this.deps.definitions.list()) {
       this.definitions.set(definition.id, definition);

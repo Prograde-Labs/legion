@@ -17,12 +17,12 @@ type BufferState = Omit<Exact, 'revision' | 'rootId'> & {
   saved: string;
 };
 type Moved = { moved: boolean };
-export function useWorkspaceFiles() {
+export function useWorkspaceFiles(options: { workspaceId?: string; managed?: boolean } = {}) {
   const { execute } = useLegionApi();
   const toolAccess = useToolAccess();
   const grants = ref<Record<string, string>>({});
   const access = ref<'pending' | 'failed' | 'denied' | 'ready'>('pending');
-  const workspace = ref<string>();
+  const workspace = ref(options.workspaceId);
   const workspaces = ref<Array<{ id: string; name: string; state?: string }>>([]);
 
   function call<T>(tool: string, args: Record<string, unknown> = {}): Promise<T> {
@@ -248,7 +248,8 @@ export function useWorkspaceFiles() {
         return;
       }
       error.value = '';
-      await loadWorkspaces();
+      if (!options.managed) await loadWorkspaces();
+      if (request !== accessRequest) return;
       const before = rootId.value;
       const opened = await list('.', true);
       if (request !== accessRequest || access.value !== 'pending') return;

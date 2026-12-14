@@ -76,6 +76,12 @@ export interface WorkspaceProviderCapabilities {
   tty: boolean;
 }
 
+export interface WorkspaceProviderDescription {
+  name: string;
+  kind: string;
+  capabilities: WorkspaceProviderCapabilities;
+}
+
 export interface WorkspaceSessionCapabilities {
   fs: boolean;
   exec: boolean;
@@ -207,6 +213,7 @@ export interface WorkspaceRegistryLike {
   resolve(participant: ParticipantConfig, requested?: string): Promise<WorkspaceSession>;
   describeDefault(participant: ParticipantConfig): Promise<WorkspaceDefaultDescription>;
   listDefinitions(participant: ParticipantConfig): Promise<WorkspaceDefinition[]>;
+  listProviders(): WorkspaceProviderDescription[];
   getDefinition(
     id: string,
     participant: ParticipantConfig,

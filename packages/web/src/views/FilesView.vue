@@ -7,7 +7,8 @@ import { useWorkspaceFiles, type FileEntry } from '../composables/useWorkspaceFi
 import { icons } from './files-icons.js';
 
 const auth = useAuth();
-const files = useWorkspaceFiles();
+const props = defineProps<{ managed?: boolean; workspaceId?: string }>();
+const files = useWorkspaceFiles(props);
 const {
   access,
   workspace,
@@ -132,7 +133,7 @@ watch(auth.getToken, () => {
 watch([access, rootId], ([next, root], [, previous]) => {
   if (next !== 'ready' || root !== previous) action.value = undefined;
 });
-onBeforeRouteLeave(() => {
+function canLeave() {
   if (!auth.getToken()) return true;
   if (
     (unknown.value || busy.value) &&
@@ -140,7 +141,9 @@ onBeforeRouteLeave(() => {
   )
     return false;
   return files.discardAllowed();
-});
+}
+onBeforeRouteLeave(canLeave);
+defineExpose({ canLeave });
 function findNext() {
   const area = textArea.value;
   if (!area || !find.value) return;
@@ -282,7 +285,7 @@ function confirm() {
                   aria-label="Filter tree"
                 />
               </label>
-              <label class="text-xs text-muted">
+              <label v-if="!managed" class="text-xs text-muted">
                 Workspace
                 <select
                   data-test="workspace-select"

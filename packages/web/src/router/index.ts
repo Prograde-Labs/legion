@@ -1,7 +1,8 @@
 import { createRouter, createWebHashHistory } from 'vue-router';
+import type { RouteRecordRaw } from 'vue-router';
 import { useAuth } from '../composables/useAuth.js';
 
-const routes = [
+const routes: RouteRecordRaw[] = [
   { path: '/', redirect: '/chat' },
   { path: '/chat', component: () => import('../chat/ChatView.vue'), meta: { requiresAuth: true } },
   {
@@ -33,8 +34,7 @@ const routes = [
   },
   {
     path: '/files',
-    component: () => import('../views/FilesView.vue'),
-    meta: { requiresAuth: true },
+    redirect: (to) => ({ path: '/workspaces', query: to.query, hash: to.hash }),
   },
   {
     path: '/workspaces',

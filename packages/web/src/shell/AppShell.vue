@@ -19,10 +19,11 @@ const toolAccess = useToolAccess();
 const filesVisible = computed(
   () => toolAccess.can('file_list') === 'auto' && toolAccess.can('file_read') === 'auto',
 );
-const workspacesVisible = computed(() => toolAccess.can('list_workspaces') === 'auto');
+const workspacesVisible = computed(
+  () => filesVisible.value || toolAccess.can('list_workspaces') === 'auto',
+);
 const refreshFilesNav = (force = false) => {
-  // FilesView verifies access on focus; avoid a duplicate list_tools call there.
-  if (!force && router.currentRoute.value.path === '/files') return;
+  if (!force && router.currentRoute.value.path === '/workspaces') return;
   if (getToken()) void toolAccess.refresh().catch(() => {});
 };
 const refreshOnFocus = () => refreshFilesNav();
@@ -156,14 +157,6 @@ function onLogout(): void {
       </RouterLink>
       <RouterLink to="/processes" class="px-3 py-1.5 rounded-md text-sm hover:bg-surface">
         <span aria-hidden="true">🗂</span><span class="ml-1.5 max-md:hidden">Processes</span>
-      </RouterLink>
-      <RouterLink
-        v-if="filesVisible"
-        to="/files"
-        class="px-3 py-1.5 rounded-md text-sm hover:bg-surface"
-      >
-        <span aria-hidden="true" class="max-sm:hidden">📁</span
-        ><span class="sm:ml-1.5">Workspace</span>
       </RouterLink>
       <RouterLink
         v-if="workspacesVisible"

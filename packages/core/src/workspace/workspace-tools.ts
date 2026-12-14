@@ -5,6 +5,7 @@ import type {
   WorkspaceInstance,
   WorkspaceRegistryLike,
 } from '@legion-collective/types';
+import { workspaceAclAllows } from '@legion-collective/types';
 import type { Tool, ToolContext } from '../tools/Tool.js';
 import { WorkspaceNotFoundError } from './errors.js';
 
@@ -31,7 +32,7 @@ function ok(data: unknown, content: string): ToolResult {
 export const listWorkspacesTool: Tool = {
   name: 'list_workspaces',
   description:
-    'List workspace definitions and instances visible to the caller, plus the resolved default workspace.',
+    'List visible workspace definitions and instances, available providers, and the resolved default workspace.',
   parameters: { type: 'object', properties: {} },
   async execute(_args, context): Promise<ToolResult> {
     try {
@@ -40,11 +41,13 @@ export const listWorkspacesTool: Tool = {
       const workspaces: Array<{
         definition: WorkspaceDefinition;
         instances: WorkspaceInstance[];
+        canManage: boolean;
       }> = [];
       for (const definition of definitions) {
         workspaces.push({
           definition,
           instances: await reg.listInstances(definition.id, context.participant),
+          canManage: workspaceAclAllows(definition.manage, context.participant),
         });
       }
       let defaultWorkspace: WorkspaceDefaultDescription | undefined;
@@ -58,6 +61,7 @@ export const listWorkspacesTool: Tool = {
       return ok(
         {
           workspaces,
+          providers: reg.listProviders(),
           default: defaultWorkspace ?? null,
           ...(defaultError ? { defaultError } : {}),
         },

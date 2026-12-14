@@ -136,11 +136,11 @@ test.describe('guarded workspace Files', () => {
     const explorer = page.getByRole('complementary', { name: 'Workspace browser' });
     const navigation = page
       .getByRole('navigation')
-      .filter({ has: page.getByRole('link', { name: 'Workspace', exact: true }) });
+      .filter({ has: page.getByRole('link', { name: 'Workspaces', exact: true }) });
     await expect(navigation.getByRole('link').nth(2)).toHaveAccessibleName('Processes');
-    await expect(navigation.getByRole('link').nth(3)).toHaveAccessibleName('Workspace');
+    await expect(navigation.getByRole('link').nth(3)).toHaveAccessibleName('Workspaces');
     await expect(navigation.getByRole('link').nth(4)).toHaveAccessibleName('Config');
-    await expect(page.getByRole('link', { name: 'Workspace', exact: true })).toHaveAttribute(
+    await expect(page.getByRole('link', { name: 'Workspaces', exact: true })).toHaveAttribute(
       'aria-current',
       'page',
     );
@@ -224,7 +224,7 @@ test.describe('guarded workspace Files', () => {
     await expect(
       page.getByText('Files requires direct permission to list and read files.'),
     ).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Workspace', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Workspaces', exact: true })).toHaveCount(0);
     expect(fileCalls).toEqual([]);
   });
 });

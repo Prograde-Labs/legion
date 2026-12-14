@@ -69,6 +69,7 @@ describe('workspace tools', () => {
     const registry: Partial<WorkspaceRegistryLike> = {
       listDefinitions: async () => [definition],
       listInstances: async () => [instance],
+      listProviders: () => [],
       describeDefault: async () => ({
         instanceId: 'ws-1',
         definitionId: 'team',
@@ -79,7 +80,8 @@ describe('workspace tools', () => {
     const result = asResult(await listWorkspacesTool.execute({}, context(registry)));
     expect(result.status).toBe('success');
     expect(result.data).toMatchObject({
-      workspaces: [{ definition, instances: [{ id: 'ws-1' }] }],
+      workspaces: [{ definition, instances: [{ id: 'ws-1' }], canManage: true }],
+      providers: [],
       default: { instanceId: 'ws-1', rootPath: '/tmp/team' },
     });
   });
@@ -88,6 +90,7 @@ describe('workspace tools', () => {
     const registry: Partial<WorkspaceRegistryLike> = {
       listDefinitions: async () => [definition],
       listInstances: async () => [],
+      listProviders: () => [],
       describeDefault: async () => {
         throw Object.assign(new Error('no default'), { code: 'workspace_not_found' });
       },
