@@ -261,6 +261,10 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
     });
   }
 
+  resolveInstanceId(participant: ParticipantConfig, requested?: string): string {
+    return this.selectInstance(participant, requested).id;
+  }
+
   canAccessArchivedProcesses(workspaceId: string, participant: ParticipantConfig): boolean {
     const archive = this.archives.get(workspaceId);
     return !!archive && workspaceAclAllows(archive.access, participant);

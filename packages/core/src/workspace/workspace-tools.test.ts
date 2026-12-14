@@ -57,6 +57,7 @@ describe('workspace tools', () => {
     expect(workspaceTools.map((tool) => tool.name)).toEqual([
       'list_workspaces',
       'get_workspace',
+      'get_current_workspace',
       'set_workspace',
       'create_workspace_instance',
       'destroy_workspace_instance',

@@ -108,6 +108,24 @@ export const getWorkspaceTool: Tool = {
   },
 };
 
+export const getCurrentWorkspaceTool: Tool = {
+  name: 'get_current_workspace',
+  description:
+    'Get the workspace instance ID you would use in this conversation when a tool call omits workspace, without opening or starting it.',
+  parameters: { type: 'object', properties: {} },
+  async execute(_args, context): Promise<ToolResult> {
+    try {
+      const workspace = registry(context).resolveInstanceId(
+        context.participant,
+        await conversationWorkspaceId(context),
+      );
+      return ok({ workspace }, `Your current workspace is ${workspace}.`);
+    } catch (err) {
+      return toolError(err);
+    }
+  },
+};
+
 export const setWorkspaceTool: Tool = {
   name: 'set_workspace',
   description:
@@ -307,6 +325,7 @@ export const deleteWorkspaceDefinitionTool: Tool = {
 export const workspaceTools: Tool[] = [
   listWorkspacesTool,
   getWorkspaceTool,
+  getCurrentWorkspaceTool,
   setWorkspaceTool,
   createWorkspaceInstanceTool,
   destroyWorkspaceInstanceTool,

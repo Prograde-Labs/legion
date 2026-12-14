@@ -43,9 +43,10 @@ export async function authorizeToolCall(
   const pathScoped = Object.values(policy.scope ?? {}).some(
     (scope) => scope.pathPrefix !== undefined,
   );
-  // Clearing a stale override must not require opening the previous instance.
+  // Reading the selection or clearing an override must not open the instance.
   if (
     context.resolveWorkspace &&
+    tool !== 'get_current_workspace' &&
     (tool === 'set_workspace'
       ? typeof requested === 'string'
       : typeof requested === 'string' ||

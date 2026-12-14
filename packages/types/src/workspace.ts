@@ -220,6 +220,8 @@ export interface WorkspaceDefaultDescription {
 
 export interface WorkspaceRegistryLike {
   resolve(participant: ParticipantConfig, requested?: string): Promise<WorkspaceSession>;
+  /** Select an accessible instance without opening or starting it. */
+  resolveInstanceId(participant: ParticipantConfig, requested?: string): string;
   canAccessArchivedProcesses?(workspaceId: string, participant: ParticipantConfig): boolean;
   describeDefault(
     participant: ParticipantConfig,

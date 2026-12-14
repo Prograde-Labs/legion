@@ -6,14 +6,17 @@ import type {
   WorkspaceDefinition,
   WorkspaceProvider,
 } from '@legion-collective/types';
+import { FileConversationStore } from '../conversation/FileConversationStore.js';
 import { EventBus } from '../events/EventBus.js';
 import { ProcessManager } from '../process/ProcessManager.js';
 import { MemoryStorage } from '../storage/MemoryStorage.js';
+import type { ToolContext } from '../tools/Tool.js';
 import { WorkspaceDefinitionStore } from './WorkspaceDefinitionStore.js';
 import { WorkspaceInstanceStore } from './WorkspaceInstanceStore.js';
 import { InMemoryWorkspaceProvider } from './providers/InMemoryWorkspaceProvider.js';
 import { LocalWorkspaceProvider } from './providers/LocalWorkspaceProvider.js';
 import { WorkspaceRegistry } from './WorkspaceRegistry.js';
+import { workspaceTools } from './workspace-tools.js';
 
 const participant = (overrides: Partial<ParticipantConfig> = {}): ParticipantConfig =>
   ({ id: 'alice', name: 'Alice', type: 'user', tools: {}, ...overrides }) as ParticipantConfig;
@@ -121,6 +124,56 @@ describe('WorkspaceRegistry lifecycle', () => {
     expect(stopped.state).toBe('stopped');
     await registry.destroyInstance(created.id, participant());
     expect(await registry.listInstances('sandbox', participant())).toEqual([]);
+  });
+
+  it('reports the caller’s effective workspace without starting a stopped instance', async () => {
+    const alice = participant();
+    await registry.createDefinition(ephemeral({ access: { participants: ['alice'] } }), alice);
+    const instance = await registry.createInstance('sandbox', alice);
+    const store = new FileConversationStore(new MemoryStorage());
+    const conversation = await store.create({
+      schemaVersion: '2.0',
+      activeBranchHead: null,
+      messages: {},
+      workspaceByParticipant: { alice: instance.id },
+    });
+    const context = {
+      participant: participant({ defaultWorkspace: 'collective-local', workspaceRoot: 'legacy' }),
+      conversationId: conversation.id,
+      conversationStore: store,
+      workspaceRegistry: registry,
+    } as ToolContext;
+    const tool = workspaceTools.find(({ name }) => name === 'get_current_workspace');
+    expect(await tool?.execute({}, context)).toMatchObject({
+      status: 'success',
+      data: { workspace: instance.id },
+    });
+    expect((await registry.listInstances('sandbox', alice))[0].state).toBe('stopped');
+    expect(
+      await tool?.execute(
+        {},
+        {
+          ...context,
+          participant: participant({ defaultWorkspace: instance.id, id: 'bob' }),
+        },
+      ),
+    ).toMatchObject({
+      status: 'error',
+      data: { code: 'workspace_not_found' },
+    });
+    expect(await tool?.execute({}, { ...context, conversationId: undefined })).toMatchObject({
+      status: 'success',
+      data: { workspace: 'collective-local' },
+    });
+    expect(
+      await tool?.execute(
+        {},
+        {
+          ...context,
+          participant: participant({ id: 'bob', workspaceRoot: 'legacy' }),
+        },
+      ),
+    ).toMatchObject({ status: 'success', data: { workspace: `legacy:${join(root, 'legacy')}` } });
   });
 
   it('stops and then destroys an idle ephemeral instance', async () => {

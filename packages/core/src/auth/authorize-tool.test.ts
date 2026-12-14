@@ -117,4 +117,21 @@ describe('authorizeToolCall', () => {
     );
     expect(result).toEqual({ authorized: true, reason: 'auto' });
   });
+
+  it('does not open a workspace during authorization for get_current_workspace', async () => {
+    const result = await authorizeToolCall(
+      {
+        workspaceRoot: dir,
+        resolveWorkspace: async () => {
+          throw new Error('workspace opened during a read-only lookup');
+        },
+      },
+      new AuthEngine(),
+      'alice',
+      'get_current_workspace',
+      { workspace: 'ws-ignored' },
+      { get_current_workspace: 'auto' },
+    );
+    expect(result).toEqual({ authorized: true, reason: 'auto' });
+  });
 });
