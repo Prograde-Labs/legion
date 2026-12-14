@@ -3,6 +3,19 @@ import { normalizeToolPolicy } from '@legion-collective/types';
 import type { ToolContext } from '../tools/Tool.js';
 import type { AuthEngine, AuthResult } from './AuthEngine.js';
 
+const workspaceTools = new Set([
+  'file_read',
+  'file_write',
+  'file_edit',
+  'file_list',
+  'file_mkdir',
+  'file_rename',
+  'file_delete',
+  'execute_command',
+  'start_process',
+  'list_processes',
+]);
+
 /**
  * Authorize a tool call against the workspace the tool will actually use.
  *
@@ -21,26 +34,30 @@ export async function authorizeToolCall(
   tool: string,
   args: unknown,
   participantPolicies?: Record<string, ToolPolicy>,
-): Promise<AuthResult> {
+): Promise<AuthResult & { workspaceId?: string }> {
   let workspaceRoot = context.workspaceRoot;
+  let workspaceId: string | undefined;
   const policy = normalizeToolPolicy(participantPolicies?.[tool]);
   if (!policy) return { authorized: false, reason: 'hidden' };
   const requested = (args as { workspace?: unknown } | undefined)?.workspace;
   const pathScoped = Object.values(policy.scope ?? {}).some(
     (scope) => scope.pathPrefix !== undefined,
   );
-  // set_workspace validates its destination itself; clearing a stale override
-  // must remain possible without opening the previous instance.
+  // Clearing a stale override must not require opening the previous instance.
   if (
     context.resolveWorkspace &&
-    tool !== 'set_workspace' &&
-    (typeof requested === 'string' || pathScoped)
+    (tool === 'set_workspace'
+      ? typeof requested === 'string'
+      : typeof requested === 'string' ||
+        pathScoped ||
+        (policy.policy === 'requires_approval' && workspaceTools.has(tool)))
   ) {
     try {
       const session = await context.resolveWorkspace(
         typeof requested === 'string' ? requested : undefined,
       );
       workspaceRoot = session.rootPath;
+      workspaceId = session.instanceId;
     } catch (err) {
       return {
         authorized: false,
@@ -49,5 +66,8 @@ export async function authorizeToolCall(
       };
     }
   }
-  return authEngine.authorize(participantId, tool, args, participantPolicies, { workspaceRoot });
+  const result = authEngine.authorize(participantId, tool, args, participantPolicies, {
+    workspaceRoot,
+  });
+  return result.reason === 'requires_approval' && workspaceId ? { ...result, workspaceId } : result;
 }

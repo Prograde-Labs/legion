@@ -963,6 +963,7 @@ export class MiddlewareRunner {
       // approval was granted must fail closed.
       const callContext = pinToolWorkspace(
         this.dependencies.buildToolContext(participant, thread, new AbortController().signal),
+        this.dependencies.pendingApprovals.getRecord(approvalId)?.workspaceId,
       );
       const authorization = await authorizeToolCall(
         {
@@ -1751,6 +1752,7 @@ export class MiddlewareRunner {
             requesterId: input.participant.id,
             tool: request.tool,
             args: request.arguments,
+            ...(authorization.workspaceId ? { workspaceId: authorization.workspaceId } : {}),
             continuation: { kind: 'middleware', checkpoint },
           },
           input.approvalContinuationSeed,

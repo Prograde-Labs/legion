@@ -351,18 +351,20 @@ Rules:
 A single `WorkspaceRegistry` owns providers, definitions, and instances. It loads
 definitions and instances at startup and is the only component that resolves a workspace.
 
-Default resolution for a participant:
+Default resolution for a participant in a conversation:
 
-1. `participant.defaultWorkspace` — an instance ID, checked against the definition ACL.
-2. Legacy `participant.workspaceRoot` path → implicit local session at that path.
-3. Legacy `CollectiveConfig.workspaceRoot` path → implicit local session.
-4. The built-in collective local instance, rooted at the collective root.
+1. The calling participant's override in `ConversationData.workspaceByParticipant`, if present.
+2. `participant.defaultWorkspace` — an instance ID, checked against the definition ACL.
+3. Legacy `participant.workspaceRoot` path → implicit local session at that path.
+4. Legacy `CollectiveConfig.workspaceRoot` path → implicit local session.
+5. The built-in collective local instance, rooted at the collective root.
 
 An explicit `defaultWorkspace` that is missing or inaccessible is an error, not a silent
 fallback. The legacy path fallbacks apply only when `defaultWorkspace` is absent.
 
 Requested resolution (tool `workspace` argument):
 
+- An explicit argument takes precedence over the conversation and participant defaults.
 - Match an **instance ID**; otherwise a **definition ID** when it has exactly one
   accessible instance.
 - Check the definition's `access` ACL.
@@ -392,6 +394,10 @@ capability errors.
 
 **Discovery** — `list_workspaces` and `get_workspace`, filtered by ACL, hidden = absent.
 
+**Conversation selection** — `set_workspace` saves the caller's selected instance for
+the current conversation across message branches. `null` removes the override.
+Participant configuration is edited separately.
+
 **Instance lifecycle** — `create_workspace_instance`, `destroy_workspace_instance`,
 `start_workspace_instance`, `stop_workspace_instance`, all requiring `manage`.
 
@@ -412,6 +418,8 @@ capability errors.
 - **`pathPrefix` scopes** resolve against the selected workspace's root namespace.
   For local that is the host path; for remote it is the workspace-relative root. This
   keeps lexical containment working without host paths.
+- **Approvals** record and display the resolved instance ID, then recheck ACLs
+  and argument scope against that instance before executing a resumed tool call.
 - **Definition-creation trust boundary.** Definition management (create, modify,
   delete) is gated by tool policy only; `manage` covers instance lifecycle. Granting
   `create_workspace_definition` also grants the caller the choice of `spec.path`,
@@ -453,6 +461,8 @@ Payloads carry definition and instance IDs and the resulting state.
 - **Instances** — through the existing `Storage` abstraction under
   `workspaces/instances/<id>`. They follow the configured backend: files under
   `.legion/`, or rows in the SQL `storage` table. No new SQL schema.
+- **Conversation selections** — part of the conversation record. SQL adds a
+  nullable `workspace_by_participant_json` column with no backfill.
 - **Providers** — `CollectiveConfig.workspaceProviders` in `.legion/config.json`.
   Built-in kinds resolve directly; module kinds load like `middlewareModules`, with
   load diagnostics.
@@ -463,13 +473,13 @@ Payloads carry definition and instance IDs and the resulting state.
 - **Workspaces view** — lists definitions and instances, shows provider/state/capabilities,
   creates and modifies definitions, edits ACLs, and runs lifecycle verbs (disabled when
   unsupported).
-- **Files view** — gains a workspace selector; browsing goes through the session API.
+- **Files and Processes** — tabs of the selected workspace. Files browse through the session API.
   Revision-safe editing is used when the session exposes it, with a graceful fallback.
 - **Participant editor** — `defaultWorkspace` selector, with legacy `workspaceRoot`
   shown as an inherited/implicit option.
-- **Routes** — `/api/workspaces/*` for definitions, instances, lifecycle, and ACLs; file
-  browsing routes adapt to the selected workspace. All enforce the same resolver ACL and
-  hidden-as-absent rule.
+- **Routes** — `/workspaces` in the browser, with `/files` and `/processes` bookmarks
+  redirected. The browser calls ordinary tools through `POST /api/execute` for
+  workspace operations, with the same tool policies and resolver ACLs as other clients.
 
 ## 15. Compatibility
 

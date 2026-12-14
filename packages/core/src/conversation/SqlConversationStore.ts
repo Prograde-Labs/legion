@@ -105,6 +105,19 @@ export class SqlConversationStore implements ConversationStore {
     return this.db.transaction((trx) => this.loadWith(trx, conversationId));
   }
 
+  async loadWorkspaceOverride(
+    conversationId: string,
+    participantId: string,
+  ): Promise<string | undefined> {
+    const row = await this.db<ConversationRow>('conversations')
+      .where({ id: conversationId })
+      .first('workspace_by_participant_json');
+    const overrides = row && parseJson<Record<string, string>>(row.workspace_by_participant_json);
+    return overrides && Object.hasOwn(overrides, participantId)
+      ? overrides[participantId]
+      : undefined;
+  }
+
   async exists(conversationId: string): Promise<boolean> {
     const row = await this.db('conversations').where({ id: conversationId }).first('id');
     return Boolean(row);

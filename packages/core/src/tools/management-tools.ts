@@ -29,7 +29,11 @@ import {
 } from '../conversation/conversation-metadata.js';
 import { UsageQuery } from '../usage/UsageQuery.js';
 import type { GroupBy, UsageFilter } from '../usage/usage-types.js';
-import { workspaceRootError } from '../collective/workspace-root.js';
+import {
+  defaultWorkspaceSchema,
+  parseDefaultWorkspace,
+  workspaceRootError,
+} from '../collective/workspace-root.js';
 import { InvariantError } from '../errors/LegionError.js';
 import { resolveWriteEnvironment } from '../environment/environment.js';
 import {
@@ -284,6 +288,7 @@ export const createAgentTool: Tool = {
       },
       maxIterations: { type: 'number' },
       middleware: middlewareSchema,
+      defaultWorkspace: defaultWorkspaceSchema,
       workspaceRoot: {
         type: 'string',
         description:
@@ -344,6 +349,7 @@ export const createAgentTool: Tool = {
       const collective = requireCollective(context);
       const environment = targetEnvironment(context, (args as Record<string, unknown>).environment);
       const raw = args as Record<string, unknown>;
+      const defaultWorkspace = parseDefaultWorkspace(raw.defaultWorkspace);
       const groups =
         raw.groups === undefined || raw.groups === null ? undefined : parseGroups(raw.groups);
       const contacts =
@@ -368,6 +374,7 @@ export const createAgentTool: Tool = {
         model: sanitizeModelConfig(model),
         maxIterations: maxIterations ?? 20,
         ...(participantRoot === undefined ? {} : { workspaceRoot: participantRoot }),
+        ...(defaultWorkspace === undefined ? {} : { defaultWorkspace }),
         ...(groups === undefined ? {} : { groups }),
         ...(contacts === undefined ? {} : { contacts }),
         ...(contactGroups === undefined ? {} : { contactGroups }),
@@ -1216,6 +1223,7 @@ export const modifyAgentTool: Tool = {
           '{ policy: "auto" | "requires_approval", scope?: { <arg>: {...} } } where scope ' +
           'is keyed by top-level argument name.',
       },
+      defaultWorkspace: defaultWorkspaceSchema,
       workspaceRoot: {
         type: 'string',
         description:
@@ -1262,6 +1270,7 @@ export const modifyAgentTool: Tool = {
     try {
       const raw = args as Record<string, unknown>;
       const environment = targetEnvironment(context, raw.environment);
+      const defaultWorkspace = parseDefaultWorkspace(raw.defaultWorkspace);
       if (tools !== undefined) {
         const validated = validateToolsMap(context.toolRegistry, tools);
         if (!validated.ok) throw new Error(validated.error);
@@ -1292,6 +1301,7 @@ export const modifyAgentTool: Tool = {
           maxIterations: maxIterations ?? source.maxIterations,
           tools: tools ?? source.tools,
         };
+        if (Object.hasOwn(raw, 'defaultWorkspace')) patch.defaultWorkspace = defaultWorkspace;
         if (workspaceRoot !== undefined) {
           if (workspaceRoot === null || workspaceRoot.trim() === '') {
             patch.workspaceRoot = undefined;
@@ -1321,6 +1331,8 @@ export const modifyAgentTool: Tool = {
         await collective.update(id, patch);
       } else {
         const patch: Record<string, unknown> = {};
+        if (Object.hasOwn(raw, 'defaultWorkspace'))
+          patch.defaultWorkspace = defaultWorkspace ?? null;
         if (name !== undefined) patch.name = name;
         if (model !== undefined) patch.model = updatedModel;
         if (systemPrompt !== undefined) patch.systemPrompt = systemPrompt;

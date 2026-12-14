@@ -73,6 +73,7 @@ beforeEach(() => {
       };
     }
     if (name === 'create_workspace_instance') return { id: 'ws-2', state: 'stopped' };
+    if (name === 'modify_workspace_definition') return {};
     if (name === 'destroy_workspace_instance') return { id: 'ws-2' };
     if (name === 'start_workspace_instance') state = 'running';
     else if (name === 'stop_workspace_instance') state = 'stopped';
@@ -115,6 +116,20 @@ it('can create a local definition without writing JSON', async () => {
       defaultProvider: 'local',
       spec: { path: './notes' },
     },
+  });
+});
+
+it('edits a workspace definition using the existing values', async () => {
+  const wrapper = await mountWorkspaces();
+  await wrapper.get('[data-test="open-definition-team"]').trigger('click');
+  await flushPromises();
+  await wrapper.get('[data-test="edit-definition"]').trigger('click');
+  await flushPromises();
+  await wrapper.get('[data-test="definition-name-input"]').setValue('Team notes');
+  await wrapper.get('form').trigger('submit');
+  expect(mocks.execute).toHaveBeenCalledWith('modify_workspace_definition', {
+    id: 'team',
+    patch: expect.objectContaining({ name: 'Team notes', spec: { path: './team' } }),
   });
 });
 

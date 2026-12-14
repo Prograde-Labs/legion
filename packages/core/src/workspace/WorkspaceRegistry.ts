@@ -12,6 +12,8 @@ import type {
 } from '@legion-collective/types';
 import { workspaceAclAllows } from '@legion-collective/types';
 import type { EventBus } from '../events/EventBus.js';
+import type { ProcessManager } from '../process/ProcessManager.js';
+import { withKeyedLock } from '../storage/keyed-lock.js';
 import { createId, nowIso } from '../util/ids.js';
 import type { WorkspaceDefinitionStore } from './WorkspaceDefinitionStore.js';
 import { validateWorkspaceDefinition } from './WorkspaceDefinitionStore.js';
@@ -31,6 +33,10 @@ export interface WorkspaceRegistryDeps {
   providers: Map<string, WorkspaceProvider>;
   legacyWorkspaceRoot?: string;
   eventBus?: EventBus;
+  processManager?: Pick<
+    ProcessManager,
+    'hasActiveWorkspaceProcesses' | 'withWorkspaceRemoval' | 'list'
+  >;
 }
 
 const COLLECTIVE_DEFINITION_ID = 'collective';
@@ -39,6 +45,14 @@ const COLLECTIVE_INSTANCE_ID = 'collective-local';
 export class WorkspaceRegistry implements WorkspaceRegistryLike {
   private readonly definitions = new Map<string, WorkspaceDefinition>();
   private readonly instances = new Map<string, WorkspaceInstance>();
+  private readonly archives = new Map<
+    string,
+    NonNullable<WorkspaceInstance['archivedProcessAccess']>
+  >();
+  private readonly definitionLocks = new Map<string, Promise<void>>();
+  private idleTimer?: ReturnType<typeof setTimeout>;
+  private idleSweep?: Promise<void>;
+  private closed = false;
   private readonly providers: Map<string, WorkspaceProvider>;
   private readonly sessions = new Map<
     string,
@@ -89,10 +103,18 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
       this.definitions.set(definition.id, definition);
     }
     for (const instance of await this.deps.instances.list()) {
-      this.instances.set(instance.id, instance);
+      if (instance.id === COLLECTIVE_INSTANCE_ID) continue;
+      if (instance.archivedProcessAccess && instance.state === 'destroyed') {
+        this.archives.set(instance.id, instance.archivedProcessAccess);
+      } else if (instance.state === 'destroyed') {
+        await this.deps.instances.delete(instance.id);
+      } else {
+        this.instances.set(instance.id, instance);
+      }
     }
     await this.adoptStaticInstances();
     await this.reconcile();
+    this.scheduleIdleSweep();
   }
 
   /**
@@ -114,9 +136,13 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
   async reconcile(): Promise<void> {
     for (const instance of this.instances.values()) {
       if (instance.id === COLLECTIVE_INSTANCE_ID) continue;
-      if (instance.state === 'creating' || instance.state === 'destroying') {
-        instance.state = 'error';
+      if (
+        instance.state === 'creating' ||
+        instance.state === 'starting' ||
+        instance.state === 'destroying'
+      ) {
         instance.error = `Interrupted while ${instance.state}`;
+        instance.state = 'error';
         instance.updatedAt = nowIso();
         await this.deps.instances.save(instance);
         continue;
@@ -207,34 +233,41 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
       definition.autoStart !== false &&
       provider.capabilities.start
     ) {
-      await provider.start?.(instance);
-      instance.state = 'running';
-      instance.updatedAt = nowIso();
-      await this.deps.instances.save(instance);
-      this.deps.eventBus?.emit('workspace:instance-started', {
-        definitionId: definition.id,
-        instanceId: instance.id,
-        state: instance.state,
-      });
+      await this.transition(definition, instance, provider, 'start');
       return;
     }
     throw new WorkspaceCapabilityError(`Workspace instance '${instance.id}' is ${instance.state}`);
   }
 
   async resolve(participant: ParticipantConfig, requested?: string): Promise<WorkspaceSession> {
-    const instance = await this.selectInstance(participant, requested);
-    const definition = this.definitionFor(instance);
-    if (!definition) throw new WorkspaceNotFoundError(requested ?? instance.id);
-    await this.ensureRunning(instance, definition);
-    instance.lastUsedAt = nowIso();
-    return this.open(instance);
+    const selected = this.selectInstance(participant, requested);
+    return withKeyedLock(this.definitionLocks, selected.definitionId, async () => {
+      const instance = this.selectInstance(participant, requested);
+      if (instance.id !== selected.id)
+        throw new WorkspaceConflictError('Workspace selection changed; retry the call');
+      const definition = this.definitionFor(instance);
+      if (!definition) throw new WorkspaceNotFoundError(requested ?? instance.id);
+      await this.ensureRunning(instance, definition);
+      const session = await this.open(instance);
+      instance.lastUsedAt = nowIso();
+      if (
+        definition.lifecycle === 'ephemeral' &&
+        (definition.idleTimeoutMs != null || definition.idleTeardownMs != null)
+      ) {
+        await this.deps.instances.save(instance);
+        this.scheduleIdleSweep();
+      }
+      return session;
+    });
   }
 
-  private async selectInstance(
-    participant: ParticipantConfig,
-    requested?: string,
-  ): Promise<WorkspaceInstance> {
-    if (requested) {
+  canAccessArchivedProcesses(workspaceId: string, participant: ParticipantConfig): boolean {
+    const archive = this.archives.get(workspaceId);
+    return !!archive && workspaceAclAllows(archive.access, participant);
+  }
+
+  private selectInstance(participant: ParticipantConfig, requested?: string): WorkspaceInstance {
+    if (requested !== undefined) {
       if (requested.startsWith('legacy:')) {
         const absolute = resolve(requested.slice('legacy:'.length));
         const allowed = [participant.workspaceRoot, this.deps.legacyWorkspaceRoot]
@@ -302,8 +335,13 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
     participant: ParticipantConfig,
     workspace?: string,
   ): Promise<WorkspaceDefaultDescription> {
-    const session = await this.resolve(participant, workspace);
-    const instance = this.instances.get(session.instanceId);
+    const selected = this.selectInstance(participant, workspace);
+    if (selected.state !== 'running')
+      throw new WorkspaceCapabilityError(
+        `Workspace instance '${selected.id}' is ${selected.state}`,
+      );
+    const session = await this.open(selected);
+    const instance = this.instances.get(selected.id);
     return {
       instanceId: session.instanceId,
       definitionId: instance?.definitionId,
@@ -316,14 +354,23 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
     definition: WorkspaceDefinition,
     participant: ParticipantConfig,
   ): Promise<WorkspaceDefinition> {
+    validateWorkspaceDefinition(definition);
+    return withKeyedLock(this.definitionLocks, definition.id, () =>
+      this.createDefinitionLocked(definition, participant),
+    );
+  }
+
+  private async createDefinitionLocked(
+    definition: WorkspaceDefinition,
+    participant: ParticipantConfig,
+  ): Promise<WorkspaceDefinition> {
     if (definition.id === COLLECTIVE_DEFINITION_ID) {
       throw new WorkspaceValidationError(`'${COLLECTIVE_DEFINITION_ID}' is reserved`);
     }
-    validateWorkspaceDefinition(definition);
     if (this.definitions.has(definition.id)) {
       throw new WorkspaceConflictError(`Workspace definition '${definition.id}' already exists`);
     }
-    const persisted = await this.deps.definitions.read(definition.id).catch(() => null);
+    const persisted = await this.deps.definitions.read(definition.id);
     if (persisted) {
       throw new WorkspaceConflictError(`Workspace definition '${definition.id}' already exists`);
     }
@@ -338,10 +385,16 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
       }
     }
     await this.deps.definitions.save(definition);
-    this.definitions.set(definition.id, definition);
-    if (definition.lifecycle === 'persistent') {
-      await this.createInstanceInternal(definition, participant.id);
+    try {
+      if (definition.lifecycle === 'persistent') {
+        await this.createInstanceInternal(definition, participant.id);
+      }
+    } catch (error) {
+      await this.deps.definitions.delete(definition.id);
+      throw error;
     }
+    this.definitions.set(definition.id, definition);
+    this.scheduleIdleSweep();
     this.deps.eventBus?.emit('workspace:definition-changed', {
       definitionId: definition.id,
     });
@@ -351,10 +404,17 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
   async modifyDefinition(
     id: string,
     patch: Partial<WorkspaceDefinition>,
-    participant: ParticipantConfig,
+    _participant: ParticipantConfig,
+  ): Promise<WorkspaceDefinition> {
+    return withKeyedLock(this.definitionLocks, id, () => this.modifyDefinitionLocked(id, patch));
+  }
+
+  private async modifyDefinitionLocked(
+    id: string,
+    patch: Partial<WorkspaceDefinition>,
   ): Promise<WorkspaceDefinition> {
     const definition = this.definitions.get(id);
-    if (!this.visible(definition, participant)) throw new WorkspaceNotFoundError(id);
+    if (!definition) throw new WorkspaceNotFoundError(id);
     if (id === COLLECTIVE_DEFINITION_ID) {
       throw new WorkspaceValidationError(`'${COLLECTIVE_DEFINITION_ID}' is reserved`);
     }
@@ -378,41 +438,45 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
       }
     }
     const next = { ...definition, ...patch, id: definition.id };
+    if (next.access === null) delete next.access;
+    if (next.manage === null) delete next.manage;
     validateWorkspaceDefinition(next);
     await this.deps.definitions.save(next);
     this.definitions.set(id, next);
+    this.scheduleIdleSweep();
     this.deps.eventBus?.emit('workspace:definition-changed', { definitionId: id });
     return next;
   }
 
-  async deleteDefinition(id: string, participant: ParticipantConfig): Promise<void> {
+  async deleteDefinition(id: string, _participant: ParticipantConfig): Promise<void> {
+    return withKeyedLock(this.definitionLocks, id, () => this.deleteDefinitionLocked(id));
+  }
+
+  private async deleteDefinitionLocked(id: string): Promise<void> {
     const definition = this.definitions.get(id);
-    if (!this.visible(definition, participant)) throw new WorkspaceNotFoundError(id);
+    if (!definition) throw new WorkspaceNotFoundError(id);
     if (id === COLLECTIVE_DEFINITION_ID) {
       throw new WorkspaceValidationError(`'${COLLECTIVE_DEFINITION_ID}' is reserved`);
     }
-    for (const instance of [...this.instances.values()]) {
-      if (instance.definitionId !== id) continue;
+    const instances = [...this.instances.values()].filter(
+      (instance) => instance.definitionId === id,
+    );
+    if (
+      instances.some(({ id: instanceId }) =>
+        this.deps.processManager?.hasActiveWorkspaceProcesses(instanceId),
+      )
+    ) {
+      throw new WorkspaceConflictError('Stop running processes before removing this workspace');
+    }
+    for (const instance of instances) {
       const provider = this.providers.get(instance.provider);
-      if (provider?.capabilities.destroy) {
-        try {
-          await provider.destroy?.(instance);
-        } catch (err) {
-          // Deletion must converge even when teardown fails.
-          this.emitInstanceError(definition, instance, err);
-        }
-      }
-      await this.deps.instances.delete(instance.id);
-      this.instances.delete(instance.id);
-      this.sessions.delete(instance.id);
-      this.deps.eventBus?.emit('workspace:instance-destroyed', {
-        definitionId: id,
-        instanceId: instance.id,
-        state: 'destroyed',
-      });
+      if (!provider)
+        throw new WorkspaceCapabilityError(`Provider '${instance.provider}' is not registered`);
+      await this.removeInstance(definition, instance, provider);
     }
     await this.deps.definitions.delete(id);
     this.definitions.delete(id);
+    this.scheduleIdleSweep();
     this.deps.eventBus?.emit('workspace:definition-changed', { definitionId: id });
   }
 
@@ -421,16 +485,12 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
     participant: ParticipantConfig,
     opts?: { provider?: string; label?: string },
   ): Promise<WorkspaceInstance> {
-    const definition = this.definitions.get(definitionId);
-    if (!this.visible(definition, participant)) {
-      throw new WorkspaceNotFoundError(definitionId);
-    }
-    if (!workspaceAclAllows(definition.manage, participant)) {
-      throw new WorkspaceForbiddenError(
-        `Participant '${participant.id}' cannot manage workspace '${definitionId}'`,
-      );
-    }
-    return this.createInstanceInternal(definition, participant.id, opts);
+    return withKeyedLock(this.definitionLocks, definitionId, async () => {
+      const definition = this.definitions.get(definitionId);
+      if (!definition) throw new WorkspaceNotFoundError(definitionId);
+      this.requireManage(definition, participant);
+      return this.createInstanceInternal(definition, participant.id, opts);
+    });
   }
 
   private async createInstanceInternal(
@@ -439,7 +499,7 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
     opts?: { provider?: string; label?: string },
   ): Promise<WorkspaceInstance> {
     const providerName = opts?.provider ?? definition.defaultProvider;
-    if (!(providerName in definition.providers)) {
+    if (!Object.hasOwn(definition.providers, providerName)) {
       throw new WorkspaceValidationError(
         `Provider '${providerName}' is not declared in workspace '${definition.id}'`,
       );
@@ -454,11 +514,20 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
       );
     }
 
+    if (
+      opts?.label &&
+      [...this.instances.values()].some(
+        (instance) => instance.definitionId === definition.id && instance.label === opts.label,
+      )
+    )
+      throw new WorkspaceConflictError(
+        `Workspace instance label '${opts.label}' is already in use`,
+      );
     let ref: ProviderInstanceRef;
     if (provider.capabilities.create) {
       const createOpts: CreateOpts = { creatorId, label: opts?.label };
       ref = await provider.create!(definition, createOpts);
-    } else if (provider.capabilities.static) {
+    } else if (provider.capabilities.static && definition.lifecycle === 'persistent') {
       const refs = (await provider.list?.(definition)) ?? [];
       if (refs.length === 0) {
         throw new WorkspaceCapabilityError(`Provider '${providerName}' returned no instance`);
@@ -482,6 +551,7 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
     };
     await this.deps.instances.save(instance);
     this.instances.set(instance.id, instance);
+    this.scheduleIdleSweep();
     this.deps.eventBus?.emit('workspace:instance-created', {
       definitionId: definition.id,
       instanceId: instance.id,
@@ -493,13 +563,20 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
   async destroyInstance(instanceId: string, participant: ParticipantConfig): Promise<void> {
     const instance = this.instances.get(instanceId);
     if (!instance) throw new WorkspaceNotFoundError(instanceId);
+    return withKeyedLock(this.definitionLocks, instance.definitionId, () =>
+      this.destroyInstanceLocked(instanceId, participant),
+    );
+  }
+
+  private async destroyInstanceLocked(
+    instanceId: string,
+    participant: ParticipantConfig,
+  ): Promise<void> {
+    const instance = this.instances.get(instanceId);
+    if (!instance) throw new WorkspaceNotFoundError(instanceId);
     const definition = this.definitionFor(instance);
-    if (!this.visible(definition, participant)) throw new WorkspaceNotFoundError(instanceId);
-    if (!workspaceAclAllows(definition.manage, participant)) {
-      throw new WorkspaceForbiddenError(
-        `Participant '${participant.id}' cannot manage workspace '${definition.id}'`,
-      );
-    }
+    if (!definition) throw new WorkspaceNotFoundError(instanceId);
+    this.requireManage(definition, participant);
     const provider = this.providers.get(instance.provider);
     if (!provider) {
       throw new WorkspaceCapabilityError(`Provider '${instance.provider}' is not registered`);
@@ -509,17 +586,58 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
         `Provider '${instance.provider}' cannot destroy instances`,
       );
     }
-    try {
-      await provider.destroy?.(instance);
-    } catch (err) {
-      this.emitInstanceError(definition, instance, err);
-      throw err;
+    await this.removeInstance(definition, instance, provider);
+  }
+
+  private async removeInstance(
+    definition: WorkspaceDefinition,
+    instance: WorkspaceInstance,
+    provider: WorkspaceProvider,
+  ): Promise<void> {
+    if (this.deps.processManager && provider.capabilities.processes) {
+      return this.deps.processManager.withWorkspaceRemoval(instance.id, () =>
+        this.removeInstanceLocked(definition, instance, provider),
+      );
     }
-    instance.state = 'destroyed';
-    instance.updatedAt = nowIso();
-    await this.deps.instances.delete(instanceId);
+    return this.removeInstanceLocked(definition, instance, provider);
+  }
+
+  private async removeInstanceLocked(
+    definition: WorkspaceDefinition,
+    instance: WorkspaceInstance,
+    provider: WorkspaceProvider,
+  ): Promise<void> {
+    const instanceId = instance.id;
+    if (provider.capabilities.destroy && instance.state !== 'destroyed') {
+      await this.persistState(instance, 'destroying');
+      try {
+        await provider.destroy!(instance);
+      } catch (err) {
+        await this.persistState(instance, 'error', err);
+        this.emitInstanceError(definition, instance, err);
+        throw err;
+      }
+      await this.persistState(instance, 'destroyed');
+    }
+    const processHistory = provider.capabilities.processes
+      ? await this.deps.processManager?.list({ workspaceId: instanceId, limit: 1 })
+      : undefined;
+    if (processHistory?.length) {
+      const archivedProcessAccess = { access: definition.access };
+      await this.deps.instances.save({
+        ...instance,
+        state: 'destroyed',
+        updatedAt: nowIso(),
+        providerState: undefined,
+        archivedProcessAccess,
+      });
+      this.archives.set(instanceId, archivedProcessAccess);
+    } else {
+      await this.deps.instances.delete(instanceId);
+    }
     this.instances.delete(instanceId);
     this.sessions.delete(instanceId);
+    this.scheduleIdleSweep();
     this.deps.eventBus?.emit('workspace:instance-destroyed', {
       definitionId: definition.id,
       instanceId,
@@ -548,13 +666,29 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
   ): Promise<WorkspaceInstance> {
     const instance = this.instances.get(instanceId);
     if (!instance) throw new WorkspaceNotFoundError(instanceId);
-    const definition = this.definitionFor(instance);
-    if (!this.visible(definition, participant)) throw new WorkspaceNotFoundError(instanceId);
+    return withKeyedLock(this.definitionLocks, instance.definitionId, () =>
+      this.lifecycleLocked(instanceId, participant, verb),
+    );
+  }
+
+  private requireManage(definition: WorkspaceDefinition, participant: ParticipantConfig): void {
     if (!workspaceAclAllows(definition.manage, participant)) {
       throw new WorkspaceForbiddenError(
         `Participant '${participant.id}' cannot manage workspace '${definition.id}'`,
       );
     }
+  }
+
+  private async lifecycleLocked(
+    instanceId: string,
+    participant: ParticipantConfig,
+    verb: 'start' | 'stop',
+  ): Promise<WorkspaceInstance> {
+    const instance = this.instances.get(instanceId);
+    if (!instance) throw new WorkspaceNotFoundError(instanceId);
+    const definition = this.definitionFor(instance);
+    if (!definition) throw new WorkspaceNotFoundError(instanceId);
+    this.requireManage(definition, participant);
     const provider = this.providers.get(instance.provider);
     if (!provider) {
       throw new WorkspaceCapabilityError(`Provider '${instance.provider}' is not registered`);
@@ -564,22 +698,118 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
         `Provider '${instance.provider}' cannot ${verb} instances`,
       );
     }
+    return this.transition(definition, instance, provider, verb);
+  }
+
+  private async transition(
+    definition: WorkspaceDefinition,
+    instance: WorkspaceInstance,
+    provider: WorkspaceProvider,
+    verb: 'start' | 'stop',
+  ): Promise<WorkspaceInstance> {
+    const instanceId = instance.id;
+    const next = verb === 'start' ? 'running' : 'stopped';
+    if (instance.state === next) return instance;
+    if (instance.state !== (verb === 'start' ? 'stopped' : 'running')) {
+      throw new WorkspaceConflictError(`Workspace instance '${instanceId}' is ${instance.state}`);
+    }
+    if (verb === 'start') await this.persistState(instance, 'starting');
     try {
       await provider[verb]?.(instance);
     } catch (err) {
+      await this.persistState(instance, 'error', err);
       this.emitInstanceError(definition, instance, err);
       throw err;
     }
-    instance.state = verb === 'start' ? 'running' : 'stopped';
-    instance.error = undefined;
-    instance.updatedAt = nowIso();
-    await this.deps.instances.save(instance);
-    this.sessions.delete(instanceId);
+    await this.persistState(instance, next);
+    this.scheduleIdleSweep();
     this.deps.eventBus?.emit(
       verb === 'start' ? 'workspace:instance-started' : 'workspace:instance-stopped',
       { definitionId: definition.id, instanceId, state: instance.state },
     );
     return instance;
+  }
+
+  private async persistState(
+    instance: WorkspaceInstance,
+    state: WorkspaceInstance['state'],
+    error?: unknown,
+  ): Promise<void> {
+    const now = nowIso();
+    const next = {
+      ...instance,
+      state,
+      updatedAt: now,
+      ...(state === 'running' ? { lastUsedAt: now } : {}),
+      error:
+        error === undefined ? undefined : error instanceof Error ? error.message : String(error),
+    };
+    await this.deps.instances.save(next);
+    Object.assign(instance, next);
+    this.sessions.delete(instance.id);
+  }
+
+  private idleAction(instance: WorkspaceInstance) {
+    const definition = this.definitionFor(instance);
+    const provider = this.providers.get(instance.provider);
+    if (definition?.lifecycle !== 'ephemeral' || !provider) return;
+    if (instance.state !== 'running' && instance.state !== 'stopped') return;
+    const lastUse = Date.parse(instance.lastUsedAt ?? instance.createdAt);
+    const stopAt =
+      instance.state === 'running' && provider.capabilities.stop && definition.idleTimeoutMs != null
+        ? lastUse + definition.idleTimeoutMs
+        : Infinity;
+    const destroyAt =
+      provider.capabilities.destroy && definition.idleTeardownMs != null
+        ? lastUse + definition.idleTeardownMs
+        : Infinity;
+    if (!Number.isFinite(Math.min(stopAt, destroyAt))) return;
+    return { definition, provider, at: Math.min(stopAt, destroyAt), destroy: destroyAt <= stopAt };
+  }
+
+  private scheduleIdleSweep(): void {
+    if (this.closed || this.idleSweep) return;
+    clearTimeout(this.idleTimer);
+    this.idleTimer = undefined;
+    let next = Infinity;
+    for (const instance of this.instances.values()) {
+      const action = this.idleAction(instance);
+      if (action) next = Math.min(next, action.at);
+    }
+    if (!Number.isFinite(next)) return;
+    this.idleTimer = setTimeout(
+      () => {
+        this.idleSweep = this.sweepIdle().finally(() => {
+          this.idleSweep = undefined;
+          this.scheduleIdleSweep();
+        });
+      },
+      Math.min(2 ** 31 - 1, Math.max(10, next - Date.now())),
+    );
+    this.idleTimer.unref();
+  }
+
+  private async sweepIdle(): Promise<void> {
+    for (const instance of this.instances.values()) {
+      await withKeyedLock(this.definitionLocks, instance.definitionId, async () => {
+        if (this.closed || !this.instances.has(instance.id)) return;
+        const action = this.idleAction(instance);
+        if (!action || action.at > Date.now()) return;
+        if (this.deps.processManager?.hasActiveWorkspaceProcesses(instance.id)) {
+          instance.lastUsedAt = nowIso();
+          return;
+        }
+        try {
+          if (action.destroy)
+            await this.removeInstance(action.definition, instance, action.provider);
+          else await this.transition(action.definition, instance, action.provider, 'stop');
+        } catch (error) {
+          // Back off if the state couldn't be saved. Provider failures persist an error state.
+          instance.lastUsedAt = nowIso();
+          console.error('workspace_idle_cleanup_failed', { instanceId: instance.id, error });
+        }
+      });
+    }
   }
 
   private emitInstanceError(
@@ -596,6 +826,9 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
+    clearTimeout(this.idleTimer);
+    await this.idleSweep;
     this.sessions.clear();
   }
 }

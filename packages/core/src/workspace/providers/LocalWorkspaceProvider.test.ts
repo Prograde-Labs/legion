@@ -85,6 +85,22 @@ describe('LocalWorkspaceProvider', () => {
     );
   });
 
+  it('accepts only one concurrent save against the same revision', async () => {
+    const first = await provider.open(instance);
+    const second = await provider.open(instance);
+    await first.fs.write('note.txt', 'original');
+    const revision = await first.fs.revision!('note.txt');
+    const results = await Promise.allSettled([
+      first.fs.conditionalWrite!('note.txt', 'first update', revision),
+      second.fs.conditionalWrite!('note.txt', 'second update', revision),
+    ]);
+    expect(results.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
+    expect(results).toContainEqual({
+      status: 'rejected',
+      reason: expect.objectContaining({ code: 'conflict' }),
+    });
+  });
+
   it('merges per-provider spec overrides over the common spec', async () => {
     const definition: WorkspaceDefinition = {
       id: 'team',

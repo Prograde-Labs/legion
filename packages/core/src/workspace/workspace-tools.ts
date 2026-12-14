@@ -138,7 +138,10 @@ export const setWorkspaceTool: Tool = {
       const instanceId =
         workspace === null
           ? null
-          : (await registry(context).resolve(participant, workspace)).instanceId;
+          : (
+              await (context.resolveWorkspace?.(workspace) ??
+                registry(context).resolve(participant, workspace))
+            ).instanceId;
       await conversationStore.mutate(
         conversationId,
         (current) => {

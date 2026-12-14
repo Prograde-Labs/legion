@@ -75,6 +75,9 @@ async function decide(approved: boolean): Promise<void> {
         argsSummary
       }}</code>
     </div>
+    <p v-if="approval.workspaceId" class="mt-1 break-all text-xs text-muted">
+      Workspace: <code>{{ approval.workspaceId }}</code>
+    </p>
     <div v-if="showReason" class="mt-2">
       <textarea
         v-model="reason"

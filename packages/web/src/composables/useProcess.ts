@@ -141,7 +141,7 @@ export function useProcess(processId: string, workspaceId?: string) {
     try {
       const process = await execute<ProcessHandle>('get_process', { id: processId });
       if (disposed) return;
-      if (workspaceId && process.workspaceId !== workspaceId) {
+      if (workspaceId && (process.workspaceId ?? 'collective-local') !== workspaceId) {
         error.value = 'This process does not belong to the selected workspace.';
         return;
       }

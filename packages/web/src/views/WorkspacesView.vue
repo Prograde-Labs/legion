@@ -75,6 +75,14 @@ const selectedInstance = computed(() => {
     ? selectedEntry.value?.instances.find((instance) => instance.id === current.instanceId)
     : undefined;
 });
+const editing = computed(
+  () =>
+    selection.value.kind === 'definition' &&
+    route.query.edit === '1' &&
+    !!selectedEntry.value &&
+    selectedEntry.value.definition.id !== 'collective' &&
+    can('modify_workspace_definition'),
+);
 const instanceProvider = computed(() =>
   providers.value.find(({ name }) => name === selectedInstance.value?.provider),
 );
@@ -141,7 +149,10 @@ watch(
     try {
       const handle = await execute<ProcessHandle>('get_process', { id });
       if (cancelled) return;
-      const workspace = handle.workspaceId?.startsWith('legacy:') ? undefined : handle.workspaceId;
+      const workspace =
+        handle.workspaceArchived || handle.workspaceId?.startsWith('legacy:')
+          ? undefined
+          : handle.workspaceId;
       await router.replace({ query: { tab: 'processes', process: id, workspace } });
     } catch (err) {
       if (!cancelled)
@@ -288,12 +299,30 @@ function lifecycle(action: 'start' | 'stop' | 'destroy', instance: WorkspaceInst
 }
 
 function saveDefinition(definition: WorkspaceDefinition) {
+  if (editing.value && selectedEntry.value) {
+    const id = selectedEntry.value.definition.id;
+    const patch = {
+      ...definition,
+      access: definition.access ?? null,
+      manage: definition.manage ?? null,
+    };
+    return run('modify_workspace_definition', { id, patch }, () =>
+      router.replace({ query: { definition: id } }),
+    );
+  }
   return run('create_workspace_definition', { definition }, () => {
     const next = listing.value?.workspaces.some((entry) => entry.definition.id === definition.id)
       ? { definition: definition.id }
       : {};
     return router.replace({ query: next });
   });
+}
+
+function deleteDefinition(definition: WorkspaceDefinition) {
+  if (!window.confirm(`Delete definition "${definition.name}" and remove its instances?`)) return;
+  return run('delete_workspace_definition', { id: definition.id }, () =>
+    router.replace({ query: {} }),
+  );
 }
 </script>
 
@@ -395,12 +424,14 @@ function saveDefinition(definition: WorkspaceDefinition) {
       </aside>
 
       <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
-        <div v-if="selection.kind === 'new'" class="p-4 sm:p-6">
+        <div v-if="selection.kind === 'new' || editing" class="p-4 sm:p-6">
           <WorkspaceDefinitionForm
+            :key="editing ? selectedEntry?.definition.id : ':new'"
+            :initial="editing ? selectedEntry?.definition : undefined"
             :providers="providers"
             :busy="busy"
             @save="saveDefinition"
-            @cancel="select({ kind: 'default' })"
+            @cancel="select(editing ? selection : { kind: 'default' })"
           />
         </div>
         <div
@@ -482,6 +513,27 @@ function saveDefinition(definition: WorkspaceDefinition) {
                 : 'No instances yet.'
             }}
           </p>
+          <button
+            v-if="
+              selectedEntry.definition.id !== 'collective' && can('modify_workspace_definition')
+            "
+            :class="button"
+            :disabled="busy"
+            data-test="edit-definition"
+            @click="router.push({ query: { definition: selectedEntry.definition.id, edit: '1' } })"
+          >
+            Edit definition
+          </button>
+          <button
+            v-if="
+              selectedEntry.definition.id !== 'collective' && can('delete_workspace_definition')
+            "
+            :class="button"
+            :disabled="busy"
+            @click="deleteDefinition(selectedEntry.definition)"
+          >
+            Delete definition
+          </button>
           <button
             v-if="canCreateInstance(selectedEntry)"
             :class="button"

@@ -483,6 +483,7 @@ export class AgentRuntime implements Runtime {
               requesterId: this.participantId,
               tool: tc.name,
               args: tc.arguments,
+              ...(authResult.workspaceId ? { workspaceId: authResult.workspaceId } : {}),
               ...(context.conversation.branchHead === undefined ? {} : { branchScoped: true }),
             });
             unpersistedApprovalIds.add(approvalId);
@@ -649,7 +650,10 @@ export class AgentRuntime implements Runtime {
       }
 
       // Re-authorize: policies or scopes may have changed since the approval was requested.
-      const callContext = pinToolWorkspace({ ...context, toolCallId: tr.id });
+      const callContext = pinToolWorkspace(
+        { ...context, toolCallId: tr.id },
+        context.pendingApprovalRegistry.getRecord(approvalId)?.workspaceId,
+      );
       const authResult = await authorizeToolCall(
         callContext,
         context.authEngine,

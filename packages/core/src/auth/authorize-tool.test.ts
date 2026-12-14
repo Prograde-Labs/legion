@@ -94,7 +94,11 @@ describe('authorizeToolCall', () => {
       { path: join(selected, 'work', 'note.txt') },
       { file_write: { policy: 'requires_approval', scope: { path: { pathPrefix: 'work' } } } },
     );
-    expect(result).toEqual({ authorized: false, reason: 'requires_approval' });
+    expect(result).toEqual({
+      authorized: false,
+      reason: 'requires_approval',
+      workspaceId: 'ws-selected',
+    });
   });
 
   it('allows a participant to clear a missing workspace without opening it', async () => {

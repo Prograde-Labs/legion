@@ -30,6 +30,7 @@ export async function createWorkspaceRegistry(
     providers: new Map<string, WorkspaceProvider>(),
     legacyWorkspaceRoot: options.legacyWorkspaceRoot,
     eventBus: options.eventBus,
+    processManager: options.processManager,
   });
 
   registry.registerProvider(

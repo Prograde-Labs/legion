@@ -33,6 +33,7 @@ describe('WorkspaceInstanceStore', () => {
     const storage = new MemoryStorage();
     await storage.writeJson('workspaces/instances/ws-1', instance('ws-1'));
     await storage.write('workspaces/instances/bad', '{not json');
+    await storage.writeJson('workspaces/instances/malformed', { id: 'malformed' });
     const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
       const store = new WorkspaceInstanceStore(storage);
@@ -40,6 +41,10 @@ describe('WorkspaceInstanceStore', () => {
       expect(diagnostic).toHaveBeenCalledWith(
         'workspace_instance_store_skip',
         expect.objectContaining({ id: 'bad' }),
+      );
+      expect(diagnostic).toHaveBeenCalledWith(
+        'workspace_instance_store_skip',
+        expect.objectContaining({ id: 'malformed' }),
       );
     } finally {
       diagnostic.mockRestore();

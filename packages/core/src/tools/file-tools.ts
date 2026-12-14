@@ -134,6 +134,15 @@ async function plainListing(
   };
 }
 
+function changedWorkspace(session: WorkspaceSession, rootId?: string): ToolResult | undefined {
+  if (rootId === undefined || rootId === session.instanceId) return;
+  return {
+    status: 'error',
+    error: 'The workspace changed. Refresh Files.',
+    data: { code: 'workspace_changed' },
+  };
+}
+
 function unsupportedPlainText(path: string): ToolResult {
   return {
     status: 'error',
@@ -143,19 +152,21 @@ function unsupportedPlainText(path: string): ToolResult {
 }
 
 async function plainExactRead(session: WorkspaceSession, path: string): Promise<ToolResult> {
-  let data: Buffer;
+  let file: Awaited<ReturnType<WorkspaceSession['fs']['read']>>;
   try {
-    ({ data } = await session.fs.read(path));
+    file = await session.fs.read(path, { maxBytes: exactByteLimit, revision: true });
   } catch (err) {
     return fileError(path, err, 'read');
   }
-  if (data.length > exactByteLimit) return unsupportedPlainText(path);
+  const { data } = file;
+  if (file.totalBytes > exactByteLimit || data.length > exactByteLimit)
+    return unsupportedPlainText(path);
   let text = data.toString('utf8');
   if (!Buffer.from(text, 'utf8').equals(data)) return unsupportedPlainText(path);
   const bom = text.startsWith('\ufeff');
   if (bom) text = text.slice(1);
   if (isBinary(text)) return { status: 'error', error: `Cannot read binary file: ${path}` };
-  const revision = session.fs.revision ? await session.fs.revision(path) : 'plain';
+  const revision = file.revision ?? 'plain';
   return {
     status: 'success',
     data: {
@@ -179,15 +190,15 @@ async function plainConditionalWrite(
   if (bytes.length > exactByteLimit || bytes.toString('utf8') !== content) {
     return unsupportedPlainText(path);
   }
-  if (revision !== 'plain' && session.fs.conditionalWrite) {
-    await session.fs.conditionalWrite(path, content, revision);
-  } else {
-    await session.fs.write(path, content);
+  if (session.fs.conditionalWrite && revision === 'plain') {
+    throw new WorkspaceConflictError('Read the file again before saving.');
   }
-  const next = session.fs.revision ? await session.fs.revision(path) : 'plain';
+  const result = session.fs.conditionalWrite
+    ? await session.fs.conditionalWrite(path, content, revision)
+    : await session.fs.write(path, content);
   return {
     status: 'success',
-    data: { path, created: false, revision: next },
+    data: { path, created: false, revision: result.revision ?? 'plain' },
     content: `Wrote file successfully: ${path}`,
   };
 }
@@ -285,7 +296,8 @@ export const fileReadTool: Tool = {
     }
     if (limit < 1) return { status: 'error', error: 'limit must be at least 1' };
 
-    if (request.mode === 'exact') return plainExactRead(session, path);
+    if (request.mode === 'exact')
+      return changedWorkspace(session, request.rootId) ?? plainExactRead(session, path);
 
     let stats: WorkspaceStat;
     try {
@@ -393,6 +405,8 @@ export const fileWriteTool: Tool = {
       if (isGuardedConfigured(session.rootPath)) {
         return conditionalWrite(request, { ...context, workspaceRoot: session.rootPath });
       }
+      const changed = changedWorkspace(session, request.rootId);
+      if (changed) return changed;
       try {
         return await plainConditionalWrite(
           session,
@@ -412,7 +426,10 @@ export const fileWriteTool: Tool = {
       if (isGuardedConfigured(session.rootPath)) {
         return createWrite(request, { ...context, workspaceRoot: session.rootPath });
       }
-      return plainCreate(session, request.path, request.content);
+      return (
+        changedWorkspace(session, request.rootId) ??
+        plainCreate(session, request.path, request.content)
+      );
     }
     if (isGuardedConfigured(session.rootPath)) return legacyMutationRefused;
     const { path, content } = request;
@@ -590,7 +607,9 @@ export const fileListTool: Tool = {
       );
     }
     try {
-      return await plainListing(session, path, mode === 'guarded');
+      return (
+        changedWorkspace(session, rootId) ?? (await plainListing(session, path, mode === 'guarded'))
+      );
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code === 'ENOENT') return { status: 'error', error: `Directory not found: ${path}` };
@@ -622,6 +641,8 @@ export const fileMkdirTool: Tool = {
     if (isGuardedConfigured(session.rootPath)) {
       return guardedMkdir(path, rootId, { ...context, workspaceRoot: session.rootPath });
     }
+    const changed = changedWorkspace(session, rootId);
+    if (changed) return changed;
     try {
       await session.fs.mkdir(path);
       return { status: 'success', data: { path }, content: `Created directory: ${path}` };
@@ -659,6 +680,8 @@ export const fileRenameTool: Tool = {
         workspaceRoot: session.rootPath,
       });
     }
+    const changed = changedWorkspace(session, rootId);
+    if (changed) return changed;
     try {
       await session.fs.stat(destination);
       return {
@@ -710,6 +733,8 @@ export const fileDeleteTool: Tool = {
         workspaceRoot: session.rootPath,
       });
     }
+    const changed = changedWorkspace(session, rootId);
+    if (changed) return changed;
     try {
       await session.fs.delete(path);
       return { status: 'success', data: { path }, content: `Deleted ${path}` };

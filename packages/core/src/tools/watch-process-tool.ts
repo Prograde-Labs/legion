@@ -2,11 +2,12 @@ import type { ProcessChunk, StreamChunk } from '@legion-collective/types';
 import { AsyncQueue } from '../streaming/AsyncQueue.js';
 import type { StreamingTool, ToolContext } from './Tool.js';
 import type { ProcessManager } from '../process/ProcessManager.js';
+import { sessionFor } from './session.js';
 
 export const watchProcessTool: StreamingTool = {
   name: 'watch_process',
   description:
-    'Stream process output and exit events. The caller must own the process or be an operator.',
+    'Stream process output and exit events. Tagged processes require access to their workspace.',
   parameters: {
     type: 'object',
     properties: {
@@ -32,9 +33,17 @@ export const watchProcessTool: StreamingTool = {
       throw new Error(`Process not found: ${processId}`);
     }
 
-    const isOperator = (context.participant as { operator?: boolean }).operator === true;
-    if (handle.startedByParticipantId !== context.participant.id && !isOperator) {
-      throw new Error(`Not authorized to watch process ${processId}`);
+    if (handle.workspaceId) {
+      try {
+        await sessionFor(context, handle.workspaceId);
+      } catch {
+        throw new Error(`Process not found: ${processId}`);
+      }
+    } else {
+      const isOperator = (context.participant as { operator?: boolean }).operator === true;
+      if (handle.startedByParticipantId !== context.participant.id && !isOperator) {
+        throw new Error(`Not authorized to watch process ${processId}`);
+      }
     }
     if (context.signal?.aborted) return;
 

@@ -6,7 +6,7 @@ import { WorkspaceValidationError } from './errors.js';
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
-function validateAcl(value: unknown, field: string): void {
+export function validateWorkspaceAcl(value: unknown, field: string): void {
   if (value === undefined) return;
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new WorkspaceValidationError(`${field} must be an object`);
@@ -45,8 +45,8 @@ export function validateWorkspaceDefinition(definition: WorkspaceDefinition): vo
       `defaultProvider '${definition.defaultProvider}' is not declared in providers`,
     );
   }
-  validateAcl(definition.access, 'access');
-  validateAcl(definition.manage, 'manage');
+  validateWorkspaceAcl(definition.access, 'access');
+  validateWorkspaceAcl(definition.manage, 'manage');
   for (const field of ['idleTimeoutMs', 'idleTeardownMs'] as const) {
     const value = definition[field];
     if (value === undefined || value === null) continue;

@@ -1,5 +1,11 @@
 export type ProcessStatus = 'starting' | 'running' | 'exited' | 'killed' | 'abandoned';
 
+export interface ProcessListFilter {
+  status?: ProcessStatus | 'all';
+  limit?: number;
+  offset?: number;
+}
+
 export interface ProcessMeta {
   id: string;
   name?: string;
@@ -33,6 +39,7 @@ export interface ProcessHandle {
   exitCode: number | null;
   exitedAt: string | null;
   workspaceId?: string;
+  workspaceArchived?: boolean;
 }
 
 export interface ExecuteResult {

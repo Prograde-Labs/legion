@@ -58,7 +58,7 @@ describe('workspace-aware process tools', () => {
     expect((result.data as { workspaceId?: string }).workspaceId).toBe('ws-1');
   });
 
-  it('preserves legacy absolute cwd for the session fallback', async () => {
+  it('preserves legacy absolute cwd for an omitted workspace', async () => {
     const outside = await mkdtemp(join(tmpdir(), 'legion-proc-outside-'));
     try {
       const ctx = {
@@ -67,10 +67,7 @@ describe('workspace-aware process tools', () => {
         workspaceRoot: root,
         processManager,
       } as unknown as ToolContext;
-      const result = await executeCommandTool.execute(
-        { command: 'pwd', cwd: outside, workspace: 'legacy-id' },
-        ctx,
-      );
+      const result = await executeCommandTool.execute({ command: 'pwd', cwd: outside }, ctx);
       expect(result.status).toBe('success');
       expect((result.data as { stdout: string }).stdout.trim()).toBe(outside);
     } finally {
@@ -144,8 +141,7 @@ describe('workspace-aware process tools', () => {
       },
     } as unknown as ToolContext;
     const result = await getProcessTool.execute({ id: 'proc-1' }, ctx);
-    expect(result.status).toBe('error');
-    expect(result.data).toMatchObject({ code: 'workspace_not_found' });
+    expect(result).toEqual({ status: 'error', error: 'Process proc-1 not found' });
   });
 
   it('uses the eager session for a matching handle on a resolver-less host', async () => {
@@ -190,8 +186,7 @@ describe('workspace-aware process tools', () => {
       },
     } as unknown as ToolContext;
     const result = await getProcessTool.execute({ id: 'proc-1' }, ctx);
-    expect(result.status).toBe('error');
-    expect(result.data).toMatchObject({ code: 'workspace_not_found' });
+    expect(result).toEqual({ status: 'error', error: 'Process proc-1 not found' });
   });
 
   it('lists only handles tagged with the session id when exec has no list', async () => {
@@ -225,5 +220,13 @@ describe('workspace-aware process tools', () => {
     const handles = result.data as { workspaceId?: string }[];
     expect(handles).toHaveLength(1);
     expect(handles[0].workspaceId).toBe('ws-1');
+  });
+
+  it('keeps untagged history in the collective workspace', async () => {
+    const started = await processManager.execute({ command: 'true', cwd: root }, 'alice');
+    const session = new LocalWorkspaceSession('collective-local', root, processManager);
+    const ctx = { processManager, resolveWorkspace: async () => session } as unknown as ToolContext;
+    const result = await listProcessesTool.execute({ status: 'exited' }, ctx);
+    expect(result).toMatchObject({ status: 'success', data: [{ id: started.processId }] });
   });
 });

@@ -1,7 +1,11 @@
 import type { ToolPolicy, ToolResult, UserConfig } from '@legion-collective/types';
 import type { Tool, ToolContext } from './Tool.js';
 import { validateToolsMap } from '../auth/validateToolPolicy.js';
-import { workspaceRootError } from '../collective/workspace-root.js';
+import {
+  defaultWorkspaceSchema,
+  parseDefaultWorkspace,
+  workspaceRootError,
+} from '../collective/workspace-root.js';
 import { parseContacts, parseGroups, validateContactIds } from '../collective/directory.js';
 import { pairTool } from './pair-tool.js';
 import { requireTargetParticipant, targetEnvironment } from './management-tools.js';
@@ -57,6 +61,7 @@ export const createUserTool: Tool = {
           'tools (approvals, conversation and activity streams, cancel_stream); explicit ' +
           'policies override the defaults.',
       },
+      defaultWorkspace: defaultWorkspaceSchema,
       workspaceRoot: {
         type: 'string',
         description:
@@ -114,6 +119,7 @@ export const createUserTool: Tool = {
     }
     try {
       const raw = args as Record<string, unknown>;
+      const defaultWorkspace = parseDefaultWorkspace(raw.defaultWorkspace);
       const collective = requireCollective(context);
       const environment = targetEnvironment(context, (args as Record<string, unknown>).environment);
       const groups =
@@ -135,6 +141,7 @@ export const createUserTool: Tool = {
         // boot are live immediately; explicit policies override the defaults.
         tools: { ...defaultUserSubscriptionTools(), ...(tools ?? {}) },
         ...(participantRoot === undefined ? {} : { workspaceRoot: participantRoot }),
+        ...(defaultWorkspace === undefined ? {} : { defaultWorkspace }),
         ...(groups === undefined ? {} : { groups }),
         ...(contacts === undefined ? {} : { contacts }),
         ...(contactGroups === undefined ? {} : { contactGroups }),
@@ -170,6 +177,7 @@ export const modifyUserTool: Tool = {
           '{ policy: "auto" | "requires_approval", scope?: { <arg>: {...} } } where scope ' +
           'is keyed by top-level argument name.',
       },
+      defaultWorkspace: defaultWorkspaceSchema,
       workspaceRoot: {
         type: 'string',
         description:
@@ -224,6 +232,7 @@ export const modifyUserTool: Tool = {
     try {
       const collective = requireCollective(context);
       const raw = args as Record<string, unknown>;
+      const defaultWorkspace = parseDefaultWorkspace(raw.defaultWorkspace);
       const environment = targetEnvironment(context, (args as Record<string, unknown>).environment);
       // Enforce target visibility: a restricted caller must not read or modify a
       // participant outside its address book. Self is always visible.
@@ -233,6 +242,7 @@ export const modifyUserTool: Tool = {
 
       if (environment === null) {
         const patch: Partial<UserConfig> = {};
+        if (Object.hasOwn(raw, 'defaultWorkspace')) patch.defaultWorkspace = defaultWorkspace;
         if (name !== undefined) patch.name = name;
         if (operator !== undefined) patch.operator = operator;
         if (tools !== undefined) patch.tools = tools;
@@ -265,6 +275,8 @@ export const modifyUserTool: Tool = {
         await collective.update(id, patch);
       } else {
         const patch: Record<string, unknown> = {};
+        if (Object.hasOwn(raw, 'defaultWorkspace'))
+          patch.defaultWorkspace = defaultWorkspace ?? null;
         if (name !== undefined) patch.name = name;
         if (operator !== undefined) patch.operator = operator;
         if (tools !== undefined) patch.tools = tools;

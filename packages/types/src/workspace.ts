@@ -1,5 +1,5 @@
 import type { ParticipantConfig } from './participant.js';
-import type { ProcessHandle } from './process.js';
+import type { ProcessHandle, ProcessListFilter } from './process.js';
 
 export interface WorkspaceSpec {
   /** Filesystem root of the workspace (local/ssh host or remote directory). */
@@ -54,6 +54,8 @@ export interface WorkspaceInstance {
   lastUsedAt?: string;
   error?: string;
   providerState?: Record<string, unknown>;
+  /** Only retained on removed instances whose historical processes still exist. */
+  archivedProcessAccess?: { access?: WorkspaceAcl };
 }
 
 export interface WorkspaceProviderConfig {
@@ -106,10 +108,12 @@ export interface WorkspaceReadResult {
   data: Buffer;
   totalBytes: number;
   from: number;
+  revision?: string;
 }
 
 export interface WorkspaceWriteResult {
   created: boolean;
+  revision?: string;
 }
 
 export interface WorkspaceExecOpts {
@@ -142,7 +146,10 @@ export interface WorkspaceOutputChunk {
 
 export interface WorkspaceFs {
   list(path: string): Promise<WorkspaceEntry[]>;
-  read(path: string): Promise<WorkspaceReadResult>;
+  read(
+    path: string,
+    options?: { maxBytes?: number; revision?: boolean },
+  ): Promise<WorkspaceReadResult>;
   stat(path: string): Promise<WorkspaceStat>;
   write(path: string, data: Buffer | string): Promise<WorkspaceWriteResult>;
   mkdir(path: string): Promise<void>;
@@ -168,7 +175,7 @@ export interface WorkspaceExec {
     processId: string,
     opts?: { signal?: 'SIGTERM' | 'SIGKILL'; graceMs?: number },
   ): Promise<void>;
-  list?(): Promise<ProcessHandle[]>;
+  list?(filter?: ProcessListFilter): Promise<ProcessHandle[]>;
   delete?(processId: string): Promise<void>;
 }
 
@@ -213,6 +220,7 @@ export interface WorkspaceDefaultDescription {
 
 export interface WorkspaceRegistryLike {
   resolve(participant: ParticipantConfig, requested?: string): Promise<WorkspaceSession>;
+  canAccessArchivedProcesses?(workspaceId: string, participant: ParticipantConfig): boolean;
   describeDefault(
     participant: ParticipantConfig,
     workspace?: string,

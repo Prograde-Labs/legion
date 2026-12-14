@@ -12,6 +12,8 @@ import { ToolRegistry } from '../tools/ToolRegistry.js';
 import { AuthEngine } from '../auth/AuthEngine.js';
 import { PendingApprovalRegistry } from '../auth/PendingApprovalRegistry.js';
 import { AgentRuntime } from './AgentRuntime.js';
+import { fileReadTool } from '../tools/file-tools.js';
+import { LocalWorkspaceSession } from '../workspace/providers/LocalWorkspaceProvider.js';
 import { UsageCalculator } from '../providers/UsageCalculator.js';
 import type {
   Provider,
@@ -1516,6 +1518,54 @@ describe('AgentRuntime: auth – argument scope', () => {
     expect(toolResults.some((tr) => tr.result.status === 'pending_approval')).toBe(false);
     expect(toolResults[0].result.status).toBe('error');
     expect(toolResults[0].result.error).toMatch(/argument scope violation: echo\.text/);
+  });
+
+  it('resumes an approved file call in its original workspace after the default changes', async () => {
+    const first = new LocalWorkspaceSession('ws-first', join(dir, 'first'));
+    const second = new LocalWorkspaceSession('ws-second', join(dir, 'second'));
+    await mkdir(first.rootPath);
+    await mkdir(second.rootPath);
+    await first.fs.write('note.txt', 'first workspace');
+    await second.fs.write('note.txt', 'second workspace');
+    const { context, inbound, router } = await makeSetup([
+      {
+        content: null,
+        toolCalls: [{ id: 'tc-1', name: 'file_read', arguments: { path: 'note.txt' } }],
+        stopReason: 'tool_calls',
+      },
+      { content: 'Done', toolCalls: [], stopReason: 'stop' },
+    ]);
+    context.toolRegistry.register(fileReadTool);
+    await context.collective.update('agent-1', { tools: { file_read: 'requires_approval' } });
+    context.participant.tools = { file_read: 'requires_approval' };
+    let current = first;
+    context.resolveWorkspace = async (id) => (id === first.instanceId ? first : current);
+    const runtime = new AgentRuntime(
+      'agent-1',
+      router,
+      new UsageCalculator(new MockPricingSource({}), new Map()),
+    );
+    const result = await runtime.handle(inbound, context);
+    if (result.kind !== 'pending_approval') throw new Error('Expected an approval request');
+    const [approval] = result.approvalRequests;
+    expect(approval).toMatchObject({ workspaceId: first.instanceId });
+    current = second;
+    await context.pendingApprovalRegistry.resolve(approval.approvalId, {
+      approved: true,
+      decidedByParticipantId: 'operator',
+      decidedAt: new Date().toISOString(),
+    });
+    await runtime.handle(inbound, context);
+    expect(
+      context.conversation.activeChain.flatMap((message) => message.toolResults ?? []),
+    ).toContainEqual(
+      expect.objectContaining({
+        result: expect.objectContaining({
+          status: 'success',
+          data: expect.objectContaining({ content: 'first workspace' }),
+        }),
+      }),
+    );
   });
 
   it('re-checks scope on approval resume and fails closed after a policy change', async () => {

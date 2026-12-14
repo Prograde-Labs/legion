@@ -7,6 +7,7 @@ import type {
   WorkspaceProvider,
 } from '@legion-collective/types';
 import { EventBus } from '../events/EventBus.js';
+import { ProcessManager } from '../process/ProcessManager.js';
 import { MemoryStorage } from '../storage/MemoryStorage.js';
 import { WorkspaceDefinitionStore } from './WorkspaceDefinitionStore.js';
 import { WorkspaceInstanceStore } from './WorkspaceInstanceStore.js';
@@ -68,25 +69,32 @@ describe('WorkspaceRegistry lifecycle', () => {
   let definitions: WorkspaceDefinitionStore;
   let instances: WorkspaceInstanceStore;
   let eventBus: EventBus;
+  let processManager: ProcessManager;
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), 'legion-lifecycle-'));
     definitions = new WorkspaceDefinitionStore(root);
     instances = new WorkspaceInstanceStore(new MemoryStorage());
     eventBus = new EventBus();
+    processManager = new ProcessManager({ storage: new MemoryStorage(), workspaceRoot: root });
     registry = new WorkspaceRegistry({
       collectiveRoot: root,
       definitions,
       instances,
       providers: new Map(),
       eventBus,
+      processManager,
     });
-    registry.registerProvider(new LocalWorkspaceProvider('local', { collectiveRoot: root }));
+    registry.registerProvider(
+      new LocalWorkspaceProvider('local', { collectiveRoot: root, processManager }),
+    );
     registry.registerProvider(new InMemoryWorkspaceProvider('memory'));
     await registry.load();
   });
 
   afterEach(async () => {
+    await registry.close();
+    await processManager.shutdown();
     await rm(root, { recursive: true, force: true });
   });
 
@@ -113,6 +121,18 @@ describe('WorkspaceRegistry lifecycle', () => {
     expect(stopped.state).toBe('stopped');
     await registry.destroyInstance(created.id, participant());
     expect(await registry.listInstances('sandbox', participant())).toEqual([]);
+  });
+
+  it('stops and then destroys an idle ephemeral instance', async () => {
+    await registry.createDefinition(
+      ephemeral({ idleTimeoutMs: 5, idleTeardownMs: 10 }),
+      participant(),
+    );
+    const instance = await registry.createInstance('sandbox', participant());
+    await registry.startInstance(instance.id, participant());
+    await vi.waitFor(async () => expect(await instances.get(instance.id)).toBeNull(), {
+      timeout: 2000,
+    });
   });
 
   it('rejects start/stop on a static local provider', async () => {
@@ -163,7 +183,32 @@ describe('WorkspaceRegistry lifecycle', () => {
     expect(instance.id).toBeDefined();
   });
 
-  it('converges definition deletion when provider teardown fails', async () => {
+  it('blocks deletion while a process is running and keeps restricted historical access', async () => {
+    await registry.createDefinition(
+      persistent({ spec: { path: '.' }, access: { participants: ['alice'] } }),
+      participant(),
+    );
+    const session = await registry.resolve(participant(), 'team');
+    const process = await session.exec!.start!('sleep', { args: ['10'] });
+    await expect(registry.deleteDefinition('team', participant())).rejects.toMatchObject({
+      code: 'conflict',
+    });
+    await processManager.stop(process.id);
+    await registry.deleteDefinition('team', participant());
+    expect(await registry.getDefinition('team', participant())).toBeUndefined();
+    expect(registry.canAccessArchivedProcesses(session.instanceId, participant())).toBe(true);
+    expect(
+      registry.canAccessArchivedProcesses(session.instanceId, participant({ id: 'bob' })),
+    ).toBe(false);
+    await expect(session.exec!.start!('true')).rejects.toMatchObject({ code: 'conflict' });
+    await registry.load();
+    expect(await instances.get(session.instanceId)).toMatchObject({ state: 'destroyed' });
+    await expect(registry.resolve(participant(), session.instanceId)).rejects.toMatchObject({
+      code: 'workspace_not_found',
+    });
+  });
+
+  it('retains the definition and instance when provider teardown fails', async () => {
     const events: Array<{ event: string; payload: unknown }> = [];
     eventBus.onAny((event, payload) => events.push({ event, payload }));
     registry.registerProvider(flakyProvider);
@@ -172,7 +217,7 @@ describe('WorkspaceRegistry lifecycle', () => {
       participant(),
     );
     const instance = await registry.createInstance('flaky-ws', participant());
-    await registry.deleteDefinition('flaky-ws', participant());
+    await expect(registry.deleteDefinition('flaky-ws', participant())).rejects.toThrow('boom');
     expect(events).toContainEqual({
       event: 'workspace:instance-error',
       payload: expect.objectContaining({
@@ -181,8 +226,8 @@ describe('WorkspaceRegistry lifecycle', () => {
         error: 'boom',
       }),
     });
-    expect(await instances.list()).toEqual([]);
-    expect(await definitions.read('flaky-ws')).toBeNull();
+    expect(await instances.list()).toMatchObject([{ id: instance.id, state: 'error' }]);
+    expect(await definitions.read('flaky-ws')).toMatchObject({ id: 'flaky-ws' });
   });
 
   it('rejects the reserved collective id', async () => {
@@ -249,14 +294,18 @@ describe('WorkspaceRegistry lifecycle', () => {
       ).rejects.toMatchObject({ code: 'workspace_validation' });
     });
 
-    it('treats a hidden definition as not found', async () => {
+    it('lets a definition editor update a hidden workspace without granting discovery', async () => {
       await registry.createDefinition(
         ephemeral({ access: { participants: ['bob'] } }),
         participant(),
       );
-      await expect(
-        registry.modifyDefinition('sandbox', { name: 'Renamed' }, participant()),
-      ).rejects.toMatchObject({ code: 'workspace_not_found' });
+      const updated = await registry.modifyDefinition(
+        'sandbox',
+        { name: 'Renamed' },
+        participant(),
+      );
+      expect(updated.name).toBe('Renamed');
+      expect(await registry.getDefinition('sandbox', participant())).toBeUndefined();
     });
 
     it('allows modification without manage rights', async () => {

@@ -63,6 +63,7 @@ export interface PendingApprovalInput {
   requesterId: string;
   tool: string;
   args: unknown;
+  workspaceId?: string;
   branchScoped?: true;
   continuation?: ApprovalContinuation;
 }
@@ -985,6 +986,11 @@ function snapshotInput(input: PendingApprovalInput): PendingApprovalInput {
     requesterId: requiredString(cloned.requesterId, 'requesterId'),
     tool: requiredString(cloned.tool, 'tool'),
     args: cloneJsonSafe(cloned.args, '$.input.args'),
+    ...(cloned.workspaceId === undefined
+      ? {}
+      : {
+          workspaceId: requiredString(cloned.workspaceId, 'workspaceId'),
+        }),
     ...(cloned.branchScoped === true ? { branchScoped: true as const } : {}),
     ...(cloned.continuation === undefined
       ? {}

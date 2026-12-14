@@ -14,6 +14,7 @@ import {
 import ApprovalAuthorityEditor from '../components/common/ApprovalAuthorityEditor.vue';
 import ParticipantDirectoryFields from '../components/participants/ParticipantDirectoryFields.vue';
 import ParticipantEditorLayout from '../components/participants/ParticipantEditorLayout.vue';
+import DefaultWorkspaceField from '../components/participants/DefaultWorkspaceField.vue';
 import type { BaseParticipant, JSONSchema, ToolPolicy } from '@legion-collective/types';
 
 const props = defineProps<{ participantId: string | 'new' }>();
@@ -45,6 +46,8 @@ const callerIsOperator = computed(() => self.value?.operator === true);
 
 const name = ref('');
 const workspaceRoot = ref('');
+const defaultWorkspace = ref('');
+const loadedWorkspace = ref('');
 const operator = ref(false);
 const groups = ref<string[]>([]);
 const contacts = ref<string[]>([]);
@@ -99,6 +102,7 @@ async function load(): Promise<void> {
     loaded.value = null;
     name.value = '';
     workspaceRoot.value = '';
+    defaultWorkspace.value = loadedWorkspace.value = '';
     operator.value = false;
     groups.value = [];
     contacts.value = [];
@@ -118,6 +122,7 @@ async function load(): Promise<void> {
     loaded.value = p;
     name.value = String(p['name'] ?? '');
     workspaceRoot.value = String(p['workspaceRoot'] ?? '');
+    defaultWorkspace.value = loadedWorkspace.value = String(p['defaultWorkspace'] ?? '');
     operator.value = Boolean(p['operator']);
     groups.value = Array.isArray(p['groups']) ? (p['groups'] as string[]) : [];
     contacts.value = Array.isArray(p['contacts']) ? (p['contacts'] as string[]) : [];
@@ -205,6 +210,7 @@ async function save(): Promise<void> {
         id,
         name: name.value,
         workspaceRoot: workspaceRoot.value,
+        ...(defaultWorkspace.value ? { defaultWorkspace: defaultWorkspace.value } : {}),
         tools: toToolPolicies(overrides.value),
         groups: groups.value,
         ...directory,
@@ -229,6 +235,9 @@ async function save(): Promise<void> {
         id: props.participantId,
         name: name.value,
         workspaceRoot: workspaceRoot.value,
+        ...(defaultWorkspace.value !== loadedWorkspace.value
+          ? { defaultWorkspace: defaultWorkspace.value || null }
+          : {}),
         tools: toToolPolicies(overrides.value),
         groups: groups.value,
         ...directory,
@@ -312,6 +321,7 @@ async function retire(): Promise<void> {
           Operator
         </label>
         <p v-else class="text-xs text-muted">Operator: {{ operator ? 'yes (read-only)' : 'no' }}</p>
+        <DefaultWorkspaceField v-model="defaultWorkspace" :legacy-root="workspaceRoot" />
         <label class="flex flex-col gap-1">
           <span class="text-xs text-faint">Workspace root</span>
           <input

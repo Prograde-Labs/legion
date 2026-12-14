@@ -56,4 +56,19 @@ describe('workspace-aware file tools', () => {
     expect(result.status).toBe('error');
     expect(result.data).toMatchObject({ code: 'workspace_not_found' });
   });
+
+  it('refuses a save whose workspace changed since opening the file', async () => {
+    const session = new LocalWorkspaceSession('ws-2', root);
+    const result = await fileWriteTool.execute(
+      {
+        path: 'note.txt',
+        mode: 'conditional',
+        rootId: 'ws-1',
+        revision: 'plain',
+        content: 'wrong workspace',
+      },
+      context(async () => session),
+    );
+    expect(result).toMatchObject({ status: 'error', data: { code: 'workspace_changed' } });
+  });
 });

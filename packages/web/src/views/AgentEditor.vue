@@ -13,6 +13,7 @@ import {
 import MiddlewareEditor from '../components/participants/MiddlewareEditor.vue';
 import ParticipantDirectoryFields from '../components/participants/ParticipantDirectoryFields.vue';
 import ParticipantEditorLayout from '../components/participants/ParticipantEditorLayout.vue';
+import DefaultWorkspaceField from '../components/participants/DefaultWorkspaceField.vue';
 import { useParticipants } from '../composables/useParticipants.js';
 import type {
   MiddlewareDefinitionInfo,
@@ -60,6 +61,8 @@ const modelInputId = useId();
 const systemPrompt = ref('');
 const maxIterationsText = ref('20');
 const workspaceRoot = ref('');
+const defaultWorkspace = ref('');
+const loadedWorkspace = ref('');
 const overrides = ref<ToolOverride[]>([]);
 const availableTools = ref<string[]>([]);
 const { participants } = useParticipants();
@@ -125,6 +128,7 @@ async function load(): Promise<void> {
     systemPrompt.value = '';
     maxIterationsText.value = '20';
     workspaceRoot.value = '';
+    defaultWorkspace.value = loadedWorkspace.value = '';
     groups.value = [];
     contacts.value = [];
     contactGroups.value = [];
@@ -147,6 +151,7 @@ async function load(): Promise<void> {
         ) ?? 20,
       );
       workspaceRoot.value = String(p['workspaceRoot'] ?? '');
+      defaultWorkspace.value = loadedWorkspace.value = String(p['defaultWorkspace'] ?? '');
       groups.value = Array.isArray(p['groups']) ? (p['groups'] as string[]) : [];
       contacts.value = Array.isArray(p['contacts']) ? (p['contacts'] as string[]) : [];
       contactGroups.value = Array.isArray(p['contactGroups'])
@@ -253,6 +258,7 @@ async function save(): Promise<void> {
         tools: toToolPolicies(overrides.value),
         maxIterations,
         workspaceRoot: workspaceRoot.value,
+        ...(defaultWorkspace.value ? { defaultWorkspace: defaultWorkspace.value } : {}),
         groups: groups.value,
         ...directory,
       });
@@ -277,6 +283,9 @@ async function save(): Promise<void> {
         tools: toToolPolicies(overrides.value),
         maxIterations,
         workspaceRoot: workspaceRoot.value,
+        ...(defaultWorkspace.value !== loadedWorkspace.value
+          ? { defaultWorkspace: defaultWorkspace.value || null }
+          : {}),
         groups: groups.value,
         ...directory,
       });
@@ -406,6 +415,7 @@ const modelChoices = computed(() => {
           class="rounded border border-line bg-surface px-2 py-1"
         />
       </label>
+      <DefaultWorkspaceField v-model="defaultWorkspace" :legacy-root="workspaceRoot" />
       <label class="flex flex-col gap-1">
         <span class="text-xs text-faint">Workspace root</span>
         <input

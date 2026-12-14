@@ -11,6 +11,10 @@ export interface ConversationStore {
     guard?: ConversationMutationGuard,
   ): Promise<ConversationData>;
   load(conversationId: string): Promise<ConversationData | null>;
+  loadWorkspaceOverride?(
+    conversationId: string,
+    participantId: string,
+  ): Promise<string | undefined>;
   mutate(
     conversationId: string,
     callback: (conversation: ConversationData) => ConversationData | Promise<ConversationData>,

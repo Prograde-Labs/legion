@@ -2,7 +2,6 @@ import { isAbsolute, resolve } from 'node:path';
 import type { SpawnConfig, ToolResult, WorkspaceSession } from '@legion-collective/types';
 import type { Tool, ToolContext } from '../tools/Tool.js';
 import { sessionFor } from '../tools/session.js';
-import { WorkspaceNotFoundError } from '../workspace/errors.js';
 import type { ProcessManager } from './ProcessManager.js';
 
 function pm(ctx: ToolContext): ProcessManager {
@@ -18,7 +17,7 @@ function err(error: unknown): ToolResult {
   const code = (error as { code?: unknown } | null)?.code;
   return {
     status: 'error',
-    error: String(error),
+    error: error instanceof Error ? error.message : String(error),
     ...(typeof code === 'string' ? { data: { code } } : {}),
   };
 }
@@ -42,18 +41,25 @@ function isLegacyProcessCall(ctx: ToolContext, workspace?: string): boolean {
   return !ctx.resolveWorkspace && !ctx.workspace && workspace === undefined;
 }
 
-/**
- * Resolve the session for a process call. On hosts without a resolver the
- * eagerly opened session is authoritative: a matching or omitted workspace id
- * uses it, and any other id is inaccessible. With a resolver, the resolver
- * enforces access control.
- */
-async function processSession(ctx: ToolContext, workspace?: string): Promise<WorkspaceSession> {
-  if (!ctx.resolveWorkspace && ctx.workspace) {
-    if (workspace === undefined || workspace === ctx.workspace.instanceId) return ctx.workspace;
-    throw new WorkspaceNotFoundError(workspace);
+async function handleSession(
+  ctx: ToolContext,
+  handle: { id: string; workspaceId?: string },
+): Promise<WorkspaceSession> {
+  if (
+    handle.workspaceId &&
+    ctx.workspaceRegistry?.canAccessArchivedProcesses?.(handle.workspaceId, ctx.participant)
+  ) {
+    return sessionFor(ctx, 'collective-local');
   }
-  return sessionFor(ctx, workspace);
+  const workspaceId = handle.workspaceId ?? (ctx.resolveWorkspace ? 'collective-local' : undefined);
+  try {
+    return await sessionFor(ctx, workspaceId);
+  } catch (error) {
+    if ((error as { code?: string }).code === 'workspace_not_found') {
+      throw new Error(`Process ${handle.id} not found`);
+    }
+    throw error;
+  }
 }
 
 const workspaceParam = {
@@ -119,7 +125,7 @@ export const executeCommandTool: Tool = {
         );
         return ok(result);
       }
-      const session = await processSession(ctx, a.workspace);
+      const session = await sessionFor(ctx, a.workspace);
       if (!session.exec) {
         return capabilityError('This workspace does not support command execution.');
       }
@@ -157,7 +163,7 @@ export const startProcessTool: Tool = {
         );
         return ok(handle);
       }
-      const session = await processSession(ctx, workspace);
+      const session = await sessionFor(ctx, workspace);
       if (!session.exec?.start) {
         return capabilityError('This workspace does not support long-running processes.');
       }
@@ -206,16 +212,13 @@ export const listProcessesTool: Tool = {
         });
         return ok(handles);
       }
-      const session = await processSession(ctx, a.workspace);
-      let handles = session.exec?.list
-        ? await session.exec.list()
-        : (await pm(ctx).list()).filter((handle) => handle.workspaceId === session.instanceId);
-      if (a.status && a.status !== 'all') {
-        handles = handles.filter((handle) => handle.status === a.status);
-      }
-      const offset = a.offset ?? 0;
-      const limit = a.limit ?? 100;
-      return ok(handles.slice(offset, offset + limit));
+      const session = await sessionFor(ctx, a.workspace);
+      const filter = { status: a.status, offset: a.offset, limit: a.limit };
+      return ok(
+        session.exec?.list
+          ? await session.exec.list(filter)
+          : await pm(ctx).list({ ...filter, workspaceId: session.instanceId }),
+      );
     } catch (e) {
       return err(e);
     }
@@ -235,7 +238,14 @@ export const getProcessTool: Tool = {
       const a = args as any;
       const handle = await pm(ctx).inspect(a.id);
       if (!handle) return err(`Process ${a.id} not found`);
-      if (handle.workspaceId) await processSession(ctx, handle.workspaceId);
+      if (handle.workspaceId) {
+        if (
+          ctx.workspaceRegistry?.canAccessArchivedProcesses?.(handle.workspaceId, ctx.participant)
+        ) {
+          return ok({ ...handle, workspaceArchived: true });
+        }
+        await handleSession(ctx, handle);
+      }
       return ok(handle);
     } catch (e) {
       return err(e);
@@ -262,7 +272,7 @@ export const readProcessOutputTool: Tool = {
       const a = args as any;
       const handle = await pm(ctx).inspect(a.id);
       if (!handle) return err(`Process ${a.id} not found`);
-      const session = await processSession(ctx, handle.workspaceId);
+      const session = await handleSession(ctx, handle);
       if (!session.exec?.readOutput) {
         return capabilityError('This workspace does not expose process output.');
       }
@@ -315,14 +325,14 @@ export const writeProcessInputTool: Tool = {
         }
         const handle = await pm(ctx).inspect(a.id);
         if (!handle) return err(`Process ${a.id} not found`);
-        if (handle.workspaceId) await processSession(ctx, handle.workspaceId);
+        if (handle.workspaceId) await handleSession(ctx, handle);
         pm(ctx).resize(a.id, a.resize.cols, a.resize.rows);
       } else {
         const data = a.data ?? (a.eof === true ? '' : undefined);
         if (typeof data !== 'string') return err('Provide input data, EOF, or terminal dimensions');
         const handle = await pm(ctx).inspect(a.id);
         if (!handle) return err(`Process ${a.id} not found`);
-        const session = await processSession(ctx, handle.workspaceId);
+        const session = await handleSession(ctx, handle);
         if (!session.exec?.writeInput) {
           return capabilityError('This workspace does not accept process input.');
         }
@@ -353,7 +363,7 @@ export const stopProcessTool: Tool = {
       const a = args as any;
       const handle = await pm(ctx).inspect(a.id);
       if (!handle) return err(`Process ${a.id} not found`);
-      const session = await processSession(ctx, handle.workspaceId);
+      const session = await handleSession(ctx, handle);
       if (!session.exec?.stop) return capabilityError('This workspace cannot stop processes.');
       await session.exec.stop(a.id, { signal: a.signal, graceMs: a.graceMs });
       return ok(pm(ctx).get(a.id) ?? (await pm(ctx).inspect(a.id)));
@@ -377,7 +387,7 @@ export const deleteProcessTool: Tool = {
       const a = args as any;
       const handle = await pm(ctx).inspect(a.id);
       if (!handle) return err(`Process ${a.id} not found`);
-      const session = await processSession(ctx, handle.workspaceId);
+      const session = await handleSession(ctx, handle);
       if (session.exec?.delete) await session.exec.delete(a.id);
       else await pm(ctx).delete(a.id);
       return ok({ ok: true, id: a.id });
