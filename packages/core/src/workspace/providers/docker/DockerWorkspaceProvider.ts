@@ -434,6 +434,7 @@ export class DockerWorkspaceProvider implements WorkspaceProvider {
       state.env,
       this.deps.processManager,
       runner,
+      this.options.socketPath,
     );
   }
 

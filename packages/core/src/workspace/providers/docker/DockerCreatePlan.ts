@@ -39,19 +39,6 @@ export function buildDockerCreatePlan(
     return { Type: 'volume', Source: name, Target: mount.target, ReadOnly: mount.readOnly };
   });
 
-  // Docker's archive API resolves paths against HostConfig.Mounts in order, so a
-  // nested mount must precede its parent (e.g. a writable volume inside a
-  // read-only bind mount). Keep unrelated mounts in their configured order.
-  const orderedMounts: typeof mounts = [];
-  for (const mount of mounts) {
-    const ancestorIndex = orderedMounts.findIndex((existing) => {
-      const parent = existing.Target.replace(/\/+$/, '');
-      return parent !== '' && mount.Target.startsWith(`${parent}/`);
-    });
-    if (ancestorIndex === -1) orderedMounts.push(mount);
-    else orderedMounts.splice(ancestorIndex, 0, mount);
-  }
-
   const hostConfig: Record<string, unknown> = {
     AutoRemove: false,
     RestartPolicy: { Name: 'no' },
@@ -105,7 +92,7 @@ export function buildDockerCreatePlan(
   setIfDefined('DnsSearch', network.dnsSearch);
   setIfDefined('DnsOptions', network.dnsOptions);
   setIfDefined('ExtraHosts', network.extraHosts);
-  hostConfig.Mounts = orderedMounts;
+  hostConfig.Mounts = mounts;
 
   let networkingConfig: DockerContainerSpec['networkingConfig'];
   if (network.mode === 'custom') {

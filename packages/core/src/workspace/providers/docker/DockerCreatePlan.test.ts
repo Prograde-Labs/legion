@@ -78,6 +78,19 @@ it('keeps explicit volumes and bind mounts, and only managed volumes are deletab
   ]);
 });
 
+it('preserves configured mount order for nested mounts', () => {
+  const result = plan({
+    mounts: [
+      { type: 'bind', source: '/srv/workspace', target: '/workspace', readOnly: true },
+      { type: 'volume', name: 'cache', target: '/workspace/cache' },
+    ],
+  });
+  expect(result.container.hostConfig.Mounts).toEqual([
+    { Type: 'bind', Source: '/srv/workspace', Target: '/workspace', ReadOnly: true },
+    { Type: 'volume', Source: 'cache', Target: '/workspace/cache', ReadOnly: false },
+  ]);
+});
+
 it('applies hostConfig first, then explicit structured fields, and always owns mounts/network keys', () => {
   const result = plan({
     privileged: false,

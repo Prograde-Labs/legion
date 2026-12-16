@@ -11,7 +11,12 @@ export interface DockerCommandResult {
 export interface DockerCommandRunner {
   run(
     script: string,
-    opts?: { cwd?: string; env?: Record<string, string>; timeoutMs?: number },
+    opts?: {
+      cwd?: string;
+      env?: Record<string, string>;
+      timeoutMs?: number;
+      stdin?: Buffer | string;
+    },
   ): Promise<DockerCommandResult>;
   signal(pid: number, signal: 'SIGTERM' | 'SIGKILL'): Promise<void>;
 }
@@ -25,7 +30,12 @@ const TERMINATION_GRACE_MS = 1000;
 const KILL_GRACE_MS = 1000;
 const SIGNAL_TIMEOUT_MS = 5000;
 
-type ExecOptions = { cwd?: string; env?: Record<string, string>; timeoutMs?: number };
+type ExecOptions = {
+  cwd?: string;
+  env?: Record<string, string>;
+  timeoutMs?: number;
+  stdin?: Buffer | string;
+};
 type TimeoutMode = 'escalate' | 'reject';
 
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
@@ -104,25 +114,34 @@ export class DockerShellRunner implements DockerCommandRunner {
     opts: ExecOptions | undefined,
     timeoutMode: TimeoutMode,
   ): Promise<DockerCommandResult> {
+    const stdin = opts?.stdin;
+    const withStdin = stdin !== undefined;
     const { id } = await this.client.createExec({
       containerId: this.containerId,
       cmd: this.cmd(script),
       workingDir: opts?.cwd,
       env: formatDockerEnv({ ...this.baseEnv, ...opts?.env }),
       tty: false,
-      attachStdin: false,
+      attachStdin: withStdin,
     });
-    const session = await this.client.startExec(id, { tty: false, stdin: false });
+    const session = await this.client.startExec(id, { tty: false, stdin: withStdin });
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const resultPromise = this.collectResult(id, session, abort.signal);
+      const stdinPromise = withStdin
+        ? this.writeStdin(session, Buffer.isBuffer(stdin) ? stdin : Buffer.from(stdin))
+        : Promise.resolve();
+      stdinPromise.catch(() => undefined);
+      const operationPromise = Promise.all([resultPromise, stdinPromise]).then(
+        ([result]) => result,
+      );
       const timeoutMs = opts?.timeoutMs;
       if (timeoutMs === undefined || timeoutMs <= 0) {
-        return await resultPromise;
+        return await operationPromise;
       }
       const outcome = await Promise.race([
-        resultPromise.then((result) => ({ kind: 'result' as const, result })),
+        operationPromise.then((result) => ({ kind: 'result' as const, result })),
         new Promise<{ kind: 'timeout' }>((resolve) => {
           timer = setTimeout(() => resolve({ kind: 'timeout' }), timeoutMs);
         }),
@@ -139,6 +158,42 @@ export class DockerShellRunner implements DockerCommandRunner {
       abort.abort();
       session.close();
     }
+  }
+
+  private writeStdin(session: DockerExecSession, data: Buffer): Promise<void> {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const onError = (error: Error) => fail(error);
+      const cleanup = () => session.stdin.off('error', onError);
+      const fail = (error: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      };
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve();
+      };
+      session.stdin.once('error', onError);
+      try {
+        if (data.length > 0) {
+          session.stdin.write(data, (error?: Error | null) => {
+            if (error) {
+              fail(error);
+              return;
+            }
+            session.stdin.end(done);
+          });
+        } else {
+          session.stdin.end(done);
+        }
+      } catch (error) {
+        fail(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
   }
 
   private collectResult(

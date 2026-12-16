@@ -34,6 +34,13 @@ export async function resolveWorkspaceRoot(
   return result.stdout.toString('utf8').trim();
 }
 
+function assertWithinWorkspace(workspacePath: string, resolved: string, input: string): void {
+  const rel = posix.relative(workspacePath, resolved);
+  if (rel === '..' || rel.startsWith('../') || posix.isAbsolute(rel)) {
+    throw new WorkspaceCapabilityError(`Invalid path (outside workspace): ${input}`);
+  }
+}
+
 export async function resolveContainerPath(
   runner: DockerCommandRunner,
   workspacePath: string,
@@ -58,9 +65,45 @@ export async function resolveContainerPath(
     throw new WorkspaceCapabilityError(`Invalid path (outside workspace): ${input}`);
   }
   const resolved = result.stdout.toString('utf8').trim();
-  const rel = posix.relative(workspacePath, resolved);
-  if (rel === '..' || rel.startsWith('../') || posix.isAbsolute(rel)) {
+  assertWithinWorkspace(workspacePath, resolved, input);
+  return resolved;
+}
+
+/**
+ * Resolve a path for operations that act on the final directory entry itself
+ * (delete/rename) rather than on a symlink's target. The parent is
+ * canonicalized and checked for containment, the final component is preserved,
+ * and a final symlink's target is still rejected if it escapes the workspace.
+ */
+export async function resolveContainerEntryPath(
+  runner: DockerCommandRunner,
+  workspacePath: string,
+  input: string,
+): Promise<string> {
+  const root = posix.normalize(workspacePath);
+  const lexical = lexicalContainerPath(workspacePath, input);
+  if (lexical === root) return root;
+  const parent = posix.dirname(lexical);
+  const name = posix.basename(lexical);
+  const resolvedParent = await resolveContainerPath(runner, workspacePath, parent);
+  const candidate = posix.join(resolvedParent, name);
+  assertWithinWorkspace(workspacePath, candidate, input);
+  const script = [
+    `if [ -L ${shellQuote(candidate)} ]; then`,
+    "  printf 'link\\n'",
+    `  readlink -f -- ${shellQuote(candidate)} || exit 1`,
+    'else',
+    "  printf 'entry\\n'",
+    'fi',
+  ].join('\n');
+  const result = await runner.run(script, { cwd: workspacePath, timeoutMs: 10000 });
+  if (result.exitCode !== 0) {
     throw new WorkspaceCapabilityError(`Invalid path (outside workspace): ${input}`);
   }
-  return resolved;
+  const output = result.stdout.toString('utf8');
+  if (output.startsWith('link\n')) {
+    const target = output.slice('link\n'.length).replace(/\n$/, '');
+    assertWithinWorkspace(workspacePath, target, input);
+  }
+  return candidate;
 }

@@ -2,7 +2,12 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
-import { lexicalContainerPath, resolveContainerPath, resolveWorkspaceRoot } from './DockerPaths.js';
+import {
+  lexicalContainerPath,
+  resolveContainerEntryPath,
+  resolveContainerPath,
+  resolveWorkspaceRoot,
+} from './DockerPaths.js';
 import type { DockerCommandResult, DockerCommandRunner } from './DockerShellRunner.js';
 
 function localRunner(): DockerCommandRunner {
@@ -50,6 +55,7 @@ it('resolves workspace roots and rejects symlink escapes while allowing internal
     await writeFile(join(workspace, 'inside', 'ok'), 'ok');
     await symlink(outside, join(workspace, 'escape'));
     await symlink(join(workspace, 'inside'), join(workspace, 'internal'));
+    await symlink(join(workspace, 'inside', 'ok'), join(workspace, 'filelink'));
     const runner = localRunner();
     const canonicalRoot = await resolveWorkspaceRoot(runner, workspace);
     expect(canonicalRoot).toBe(workspace);
@@ -60,6 +66,15 @@ it('resolves workspace roots and rejects symlink escapes while allowing internal
       'outside workspace',
     );
     await expect(resolveContainerPath(runner, canonicalRoot, 'escape/new/deep')).rejects.toThrow(
+      'outside workspace',
+    );
+    await expect(resolveContainerEntryPath(runner, canonicalRoot, 'filelink')).resolves.toBe(
+      join(workspace, 'filelink'),
+    );
+    await expect(resolveContainerEntryPath(runner, canonicalRoot, 'internal')).resolves.toBe(
+      join(workspace, 'internal'),
+    );
+    await expect(resolveContainerEntryPath(runner, canonicalRoot, 'escape')).rejects.toThrow(
       'outside workspace',
     );
   } finally {

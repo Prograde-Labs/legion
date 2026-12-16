@@ -65,6 +65,47 @@ it('runs scripts with shell args, merged env, cwd, and collects output', async (
   expect(streams.close).toHaveBeenCalledTimes(1);
 });
 
+it('streams stdin to an exec only when requested', async () => {
+  const streams = createStreams();
+  let received = '';
+  const createExec = vi.fn(async (_spec: DockerExecSpec) => ({ id: 'exec-1' }));
+  const startExec = vi.fn(async () => {
+    streams.session.stdin.on('data', (chunk: Buffer) => {
+      received += chunk.toString();
+    });
+    streams.session.stdin.on('end', () => {
+      streams.stdout.end();
+      streams.stderr.end();
+    });
+    return streams.session;
+  });
+  const inspectExec = vi.fn(async (id: string): Promise<DockerExecInfo> => ({
+    id,
+    running: false,
+    exitCode: 0,
+    pid: 222,
+  }));
+  const client = { createExec, startExec, inspectExec } as unknown as DockerClient;
+
+  const runner = new DockerShellRunner(client, 'container-1', {
+    program: '/bin/sh',
+    args: ['-c'],
+  });
+  await expect(runner.run('cat > file', { stdin: Buffer.from('payload') })).resolves.toMatchObject({
+    exitCode: 0,
+  });
+  expect(createExec).toHaveBeenCalledWith({
+    containerId: 'container-1',
+    cmd: ['/bin/sh', '-c', 'cat > file'],
+    workingDir: undefined,
+    env: [],
+    tty: false,
+    attachStdin: true,
+  });
+  expect(startExec).toHaveBeenCalledWith('exec-1', { tty: false, stdin: true });
+  expect(received).toBe('payload');
+});
+
 it('escalates timed-out commands from SIGTERM to SIGKILL', async () => {
   vi.useFakeTimers();
   try {

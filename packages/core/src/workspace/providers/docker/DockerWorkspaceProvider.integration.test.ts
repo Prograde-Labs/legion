@@ -33,14 +33,18 @@ beforeAll(async () => {
   }
 }, 120_000);
 
-const dockerIt = (name: string, run: () => Promise<void>) =>
-  it(name, async (ctx) => {
-    if (!available) {
-      ctx.skip();
-      return;
-    }
-    await run();
-  });
+const dockerIt = (name: string, run: () => Promise<void>, timeoutMs = 30_000) =>
+  it(
+    name,
+    async (ctx) => {
+      if (!available) {
+        ctx.skip();
+        return;
+      }
+      await run();
+    },
+    timeoutMs,
+  );
 
 interface Harness {
   root: string;
@@ -223,8 +227,17 @@ describeDocker('Docker workspace provider integration', () => {
         });
         expect((await session.fs.read('host.txt')).data.toString()).toBe('host');
         await expect(session.fs.write('host.txt', 'changed')).rejects.toThrow();
-        await session.fs.write('cache/ok.txt', 'cache');
-        expect((await session.fs.read('cache/ok.txt')).data.toString()).toBe('cache');
+        for (let index = 0; index < 10; index += 1) {
+          const value = `cache-${index}`;
+          await expect(session.fs.write('cache/ok.txt', value)).resolves.toEqual({
+            created: index === 0,
+          });
+          expect((await session.fs.read('cache/ok.txt')).data.toString()).toBe(value);
+        }
+        const cacheRevision = await session.fs.revision!('cache/ok.txt');
+        await session.fs.conditionalWrite!('cache/ok.txt', 'cache-final', cacheRevision);
+        expect((await session.fs.read('cache/ok.txt')).data.toString()).toBe('cache-final');
+        expect((await session.fs.list('cache')).map((entry) => entry.name)).toEqual(['ok.txt']);
         const state = instance.providerState as { managedVolumes: string[] };
         expect(state.managedVolumes).toEqual([]);
         await cleanupWorkspace(h, instance.id);
@@ -240,6 +253,7 @@ describeDocker('Docker workspace provider integration', () => {
           .catch(() => undefined);
       }
     },
+    30_000,
   );
 
   dockerIt(

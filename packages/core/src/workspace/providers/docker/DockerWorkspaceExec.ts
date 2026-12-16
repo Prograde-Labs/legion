@@ -152,8 +152,9 @@ export class DockerWorkspaceSession implements WorkspaceSession {
     env: Record<string, string>,
     processManager: ProcessManager,
     runner: DockerShellRunner,
+    socketPath: string,
   ) {
-    this.fs = new DockerWorkspaceFs(client, containerId, rootPath, runner);
+    this.fs = new DockerWorkspaceFs(client, containerId, rootPath, runner, socketPath);
     this.exec = new DockerWorkspaceExec(
       client,
       containerId,
