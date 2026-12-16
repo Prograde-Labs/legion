@@ -91,6 +91,27 @@ Open **Workspaces** in the web UI to manage definitions and instances and browse
 
 Definitions are JSON files under `.legion/workspaces/definitions/`. Instance records use the configured file or SQL storage backend. Additional workspace providers are configured under `workspaceProviders` in `.legion/config.json`.
 
+#### Docker workspace provider
+
+```json
+{
+  "workspaceProviders": [
+    {
+      "name": "docker",
+      "kind": "docker",
+      "options": {
+        "socketPath": "/var/run/docker.sock",
+        "allowedMountRoots": ["/srv/legion-workspaces"]
+      }
+    }
+  ]
+}
+```
+
+Docker providers use a local Unix socket only. Definitions declare `spec.image` and put Docker-specific fields under `providers.<name>.config` (workspace path, pull policy, mounts, shell, network mode, and optional HostConfig controls). Defaults are network `none`, non-privileged, and no host mounts; omitted `mounts` creates one managed volume at `/workspace`, while `mounts: []` keeps the container root filesystem only.
+
+Host bind mounts require an absolute source beneath `allowedMountRoots` and are disabled when the allowlist is empty. When Legion runs on the Docker host, bind paths are canonicalized against existing ancestors; when Legion runs in a container with only the Docker socket, bind sources are daemon-host paths checked lexically and daemon-side symlink behavior is outside the provider's control. Docker socket access is host-root-equivalent; manage workspace definitions with that trust boundary in mind.
+
 Workspace definitions can grant `access` and `manage` separately by participant ID or group. An omitted rule is open; empty grant lists grant nobody. These rules apply to operators too, and participants still need the corresponding tool grants.
 
 Workspace-aware file, command, and process tools accept an optional `workspace` instance ID. When omitted, Legion uses the caller's conversation override, then their configured `defaultWorkspace`, then the legacy fallback. With the corresponding tool grants:

@@ -88,6 +88,8 @@ Integration tests live alongside unit tests but use the `.integration.test.ts` s
 | `LEGION_OPENAI_INTEGRATION=1`           | `agent-runtime.integration.test.ts`                                        | Requires a live OpenAI-compatible API key; uses `gpt-4o-mini` by default (override with `OPENAI_MODEL`)                                                                                         |
 | `LEGION_OPENAI_RESPONSES_INTEGRATION=1` | `OpenAIResponsesProvider.integration.test.ts`                              | Requires a live OpenAI API key; exercises the Responses wire (`/responses`); model `gpt-4o-mini` by default (override with `OPENAI_RESPONSES_MODEL`, base URL with `OPENAI_RESPONSES_BASE_URL`) |
 | `LEGION_OPENAI_CODEX_INTEGRATION=1`     | `CodexProvider.integration.test.ts`                                        | Requires a Codex auth file; set `LEGION_CODEX_AUTH_FILE` to its path; model `gpt-5.5` by default (override with `LEGION_CODEX_MODEL`)                                                           |
+| `LEGION_DOCKER_INTEGRATION=1`           | `DockerWorkspaceProvider.integration.test.ts`                              | Requires a local Docker daemon Unix socket; uses `LEGION_DOCKER_TEST_IMAGE` (default `debian:bookworm-slim`) and skips cleanly when unavailable                                                 |
+| `LEGION_DOCKER_TEST_IMAGE`              | Docker integration fixture image                                           | Optional image reference; defaults to `debian:bookworm-slim`                                                                                                                                    |
 
 ### Running with integration tests
 
@@ -106,6 +108,14 @@ LEGION_OPENAI_CODEX_INTEGRATION=1 LEGION_CODEX_AUTH_FILE=~/.config/legion/provid
 ```
 
 `npm run test:coverage:integration` is shorthand for `LEGION_INTEGRATION=1 LEGION_MCP_INTEGRATION=1 vitest run --coverage`. It does **not** include `LEGION_OPENAI_INTEGRATION` since that requires external credentials.
+
+Docker provider integration tests are opt-in and use the local Docker Unix socket:
+
+```sh
+LEGION_DOCKER_INTEGRATION=1 npm test -- packages/core/src/workspace/providers/docker/DockerWorkspaceProvider.integration.test.ts
+# optional fixture override
+LEGION_DOCKER_INTEGRATION=1 LEGION_DOCKER_TEST_IMAGE=my-fixture:latest npx vitest run packages/core/src/workspace/providers/docker/DockerWorkspaceProvider.integration.test.ts
+```
 
 ---
 
