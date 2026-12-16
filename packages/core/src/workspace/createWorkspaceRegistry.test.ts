@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ParticipantConfig } from '@legion-collective/types';
@@ -48,7 +48,7 @@ describe('createWorkspaceRegistry', () => {
         processManager,
         providers: [
           { name: 'local', kind: 'memory' },
-          { name: 'mystery', kind: 'unknown' },
+          { name: 'mystery', kind: 'unknown', enabled: false },
         ],
       });
       const session = await registry.resolve(participant);
@@ -60,9 +60,32 @@ describe('createWorkspaceRegistry', () => {
     }
   });
 
-  it('registers configured Docker providers without connecting to the daemon', async () => {
+  it('registers an enabled external provider resolved from its configured module', async () => {
     const root = await mkdtemp(join(tmpdir(), 'legion-create-'));
     try {
+      const modulePath = join(root, 'external-provider.mjs');
+      await writeFile(
+        modulePath,
+        `export function createProvider(context) {
+          return {
+            name: context.name,
+            kind: context.kind,
+            capabilities: {
+              static: false,
+              create: true,
+              destroy: true,
+              start: true,
+              stop: true,
+              fs: true,
+              exec: true,
+              interactive: true,
+              tty: true,
+            },
+            async open() { throw new Error('unused'); },
+          };
+        }\n`,
+        'utf8',
+      );
       const processManager = new ProcessManager({
         storage: new MemoryStorage(),
         workspaceRoot: root,
@@ -72,29 +95,25 @@ describe('createWorkspaceRegistry', () => {
         storage: new MemoryStorage(),
         processManager,
         providers: [
-          { name: 'docker', kind: 'docker', options: { socketPath: join(root, 'docker.sock') } },
           {
-            name: 'docker-b',
-            kind: 'docker',
-            options: { socketPath: join(root, 'docker-b.sock') },
+            name: 'external',
+            kind: 'fixture',
+            module: modulePath,
+            options: { answer: 42 },
           },
         ],
       });
       const providers = registry.listProviders();
-      expect(providers.filter((item) => item.kind === 'docker').map((item) => item.name)).toEqual([
-        'docker',
-        'docker-b',
-      ]);
-      expect(providers.find((item) => item.name === 'docker')?.capabilities).toMatchObject({
-        create: true,
-        start: true,
-        stop: true,
-        destroy: true,
-        fs: true,
-        exec: true,
-        processes: true,
-        interactive: true,
-        tty: true,
+      expect(providers.find((item) => item.name === 'external')).toMatchObject({
+        name: 'external',
+        kind: 'fixture',
+        capabilities: {
+          create: true,
+          fs: true,
+          exec: true,
+          interactive: true,
+          tty: true,
+        },
       });
       await registry.close();
     } finally {
@@ -102,7 +121,7 @@ describe('createWorkspaceRegistry', () => {
     }
   });
 
-  it('rejects invalid Docker provider options with the provider name', async () => {
+  it('rejects an enabled non-built-in provider without module', async () => {
     const root = await mkdtemp(join(tmpdir(), 'legion-create-'));
     try {
       const processManager = new ProcessManager({
@@ -114,9 +133,12 @@ describe('createWorkspaceRegistry', () => {
           collectiveRoot: root,
           storage: new MemoryStorage(),
           processManager,
-          providers: [{ name: 'docker', kind: 'docker', options: { socketPath: 'relative.sock' } }],
+          providers: [{ name: 'mystery', kind: 'unknown' }],
         }),
-      ).rejects.toThrow("Invalid workspace provider 'docker' options");
+      ).rejects.toMatchObject({
+        name: 'WorkspaceValidationError',
+        message: expect.stringMatching(/workspace provider 'mystery'.*requires.*module/i),
+      });
     } finally {
       await rm(root, { recursive: true, force: true });
     }
