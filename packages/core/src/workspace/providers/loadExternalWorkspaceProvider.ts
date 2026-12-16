@@ -28,27 +28,26 @@ const REQUIRED_CAPABILITIES = [
   'tty',
 ] as const;
 
-function resolveFrom(baseFile: string, spec: string): string | undefined {
-  try {
-    return createRequire(baseFile).resolve(spec);
-  } catch {
-    return undefined;
-  }
+function isModuleNotFound(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'MODULE_NOT_FOUND';
 }
 
 function resolveModuleSpec(spec: string, collectiveRoot: string): string {
   if (isAbsolute(spec)) return pathToFileURL(spec).href;
   if (spec.startsWith('.')) return pathToFileURL(resolve(collectiveRoot, spec)).href;
 
-  const fromWorkspace = resolveFrom(join(collectiveRoot, 'package.json'), spec);
-  if (fromWorkspace) return pathToFileURL(fromWorkspace).href;
-
-  const fromInstallation = resolveFrom(import.meta.url, spec);
-  if (fromInstallation) return pathToFileURL(fromInstallation).href;
-
-  throw new Error(
-    `Cannot resolve module '${spec}' from workspace '${collectiveRoot}' or Legion installation`,
-  );
+  const workspace = createRequire(join(collectiveRoot, 'package.json'));
+  try {
+    return pathToFileURL(workspace.resolve(spec)).href;
+  } catch (workspaceError) {
+    if (!isModuleNotFound(workspaceError)) throw workspaceError;
+    try {
+      return pathToFileURL(createRequire(import.meta.url).resolve(spec)).href;
+    } catch (installationError) {
+      if (!isModuleNotFound(installationError)) throw installationError;
+      throw workspaceError;
+    }
+  }
 }
 
 function assertWorkspaceProvider(
@@ -93,8 +92,9 @@ export async function loadExternalWorkspaceProvider(
     );
   }
 
+  let moduleUrl: string | undefined;
   try {
-    const moduleUrl = resolveModuleSpec(moduleSpec, deps.collectiveRoot);
+    moduleUrl = resolveModuleSpec(moduleSpec, deps.collectiveRoot);
     const mod = (await import(moduleUrl)) as { createProvider?: unknown };
     if (typeof mod.createProvider !== 'function') {
       throw new Error("module does not export a named 'createProvider' function");
@@ -111,7 +111,10 @@ export async function loadExternalWorkspaceProvider(
     assertWorkspaceProvider(provider, config);
     return provider;
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
+    let detail = error instanceof Error ? error.message : String(error);
+    if (moduleUrl === undefined && isModuleNotFound(error)) {
+      detail = `Cannot resolve module '${moduleSpec}' from workspace '${deps.collectiveRoot}' or Legion installation: ${detail}`;
+    }
     throw new WorkspaceValidationError(
       `Failed to load workspace provider '${config.name}' from module '${moduleSpec}': ${detail}`,
       { cause: error },

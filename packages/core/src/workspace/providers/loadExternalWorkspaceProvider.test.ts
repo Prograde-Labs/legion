@@ -125,7 +125,28 @@ describe('loadExternalWorkspaceProvider', () => {
     expect(error).toBeInstanceOf(WorkspaceValidationError);
     expect((error as Error).message).toContain("workspace provider 'external'");
     expect((error as Error).message).toContain("module 'legion-missing-provider-module'");
-    expect((error as Error).cause).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain(
+      `Cannot resolve module 'legion-missing-provider-module' from workspace '${root}' or Legion installation`,
+    );
+    const cause = (error as Error).cause as Error;
+    expect(cause).toBeInstanceOf(Error);
+    expect(cause).toMatchObject({ code: 'MODULE_NOT_FOUND' });
+    expect(cause.message).toContain("Cannot find module 'legion-missing-provider-module'");
+    expect(cause.message).toContain(join(root, 'package.json'));
+    expect((error as Error).message).toContain(cause.message);
+  });
+
+  it.each([
+    ['{', 'ERR_INVALID_PACKAGE_CONFIG'],
+    ['{"exports":{"./other":"./other.js"}}', 'ERR_PACKAGE_PATH_NOT_EXPORTED'],
+  ])('does not bypass a broken workspace package (%s)', async (manifest, code) => {
+    const path = await writeFixture('node_modules/tar-stream/package.json', manifest);
+    const error = await load('tar-stream').catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(WorkspaceValidationError);
+    const cause = (error as Error).cause as Error;
+    expect(cause).toMatchObject({ code });
+    expect(cause.message).toContain(path);
+    expect((error as Error).message).toContain(cause.message);
   });
 
   it('rejects modules without a function createProvider export', async () => {
