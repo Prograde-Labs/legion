@@ -99,6 +99,7 @@ Definitions are JSON files under `.legion/workspaces/definitions/`. Instance rec
     {
       "name": "docker",
       "kind": "docker",
+      "module": "@legion-collective/workspace-provider-docker",
       "options": {
         "socketPath": "/var/run/docker.sock",
         "allowedMountRoots": ["/srv/legion-workspaces"]
@@ -107,6 +108,8 @@ Definitions are JSON files under `.legion/workspaces/definitions/`. Instance rec
   ]
 }
 ```
+
+Non-built-in providers require a non-empty `module` field. The default Legion Docker image omits `@legion-collective/workspace-provider-docker` and its dependencies (`dockerode`, tar/gRPC packages). To enable the Docker provider, make the package resolvable by installing or linking it in the Legion workspace's `node_modules`, by pointing `module` at an absolute or relative path to its built entry point, or by building a custom image that includes it. A configured provider whose module cannot be resolved fails startup with a workspace validation error.
 
 Docker providers use a local Unix socket only. Definitions declare `spec.image` and put Docker-specific fields under `providers.<name>.config` (workspace path, pull policy, mounts, shell, network mode, and optional HostConfig controls). Defaults are network `none`, non-privileged, and no host mounts; omitted `mounts` creates one managed volume at `/workspace`, while `mounts: []` keeps the container root filesystem only.
 
@@ -151,6 +154,7 @@ To build locally: `docker build -t legion .`
 packages/
   types/       — Shared TypeScript type definitions (tools, conversations, participants, config, events)
   core/        — Engine: runtimes, tools, auth, conversations, services, providers, storage
+  workspace-provider-docker/ — Optional Docker workspace provider add-on (omitted from default image)
   runtime/     — Process entry point, Fastify HTTP server, WebSocket connector
   web/         — Vue 3 + Vite + Tailwind SPA (workspace management console)
   e2e/         — Playwright end-to-end tests

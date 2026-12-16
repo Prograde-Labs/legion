@@ -18,6 +18,7 @@ const enabled = process.env.LEGION_DOCKER_INTEGRATION === '1';
 const describeDocker = enabled ? describe : describe.skip;
 const image = process.env.LEGION_DOCKER_TEST_IMAGE ?? 'debian:bookworm-slim';
 const socketPath = resolveDockerProviderOptions({}, process.env).socketPath;
+const providerModule = '@legion-collective/workspace-provider-docker';
 const alice = { id: 'alice', name: 'Alice', type: 'user', tools: {} } as ParticipantConfig;
 
 let available = false;
@@ -67,6 +68,7 @@ async function harness(options: { socketPath?: string } = {}): Promise<Harness> 
       {
         name: 'docker',
         kind: 'docker',
+        module: providerModule,
         options: { socketPath: options.socketPath ?? socketPath, allowedMountRoots: [root] },
       },
     ],
@@ -319,7 +321,12 @@ describeDocker('Docker workspace provider integration', () => {
         storage: h.storage,
         processManager: pm,
         providers: [
-          { name: 'docker', kind: 'docker', options: { socketPath, allowedMountRoots: [h.root] } },
+          {
+            name: 'docker',
+            kind: 'docker',
+            module: providerModule,
+            options: { socketPath, allowedMountRoots: [h.root] },
+          },
         ],
       });
     try {
@@ -383,6 +390,7 @@ describeDocker('Docker workspace provider integration', () => {
             {
               name: 'docker',
               kind: 'docker',
+              module: providerModule,
               options: { socketPath: badSocket, allowedMountRoots: [h.root] },
             },
           ],
@@ -402,6 +410,7 @@ describeDocker('Docker workspace provider integration', () => {
             {
               name: 'docker',
               kind: 'docker',
+              module: providerModule,
               options: { socketPath, allowedMountRoots: [h.root] },
             },
           ],

@@ -109,12 +109,14 @@ LEGION_OPENAI_CODEX_INTEGRATION=1 LEGION_CODEX_AUTH_FILE=~/.config/legion/provid
 
 `npm run test:coverage:integration` is shorthand for `LEGION_INTEGRATION=1 LEGION_MCP_INTEGRATION=1 vitest run --coverage`. It does **not** include `LEGION_OPENAI_INTEGRATION` since that requires external credentials.
 
+Build the workspace first with `npm run build` so the `@legion-collective/workspace-provider-docker` package specifier resolves to its compiled entry point.
+
 Docker provider integration tests are opt-in and use the local Docker Unix socket:
 
 ```sh
-LEGION_DOCKER_INTEGRATION=1 npm test -- packages/core/src/workspace/providers/docker/DockerWorkspaceProvider.integration.test.ts
+LEGION_DOCKER_INTEGRATION=1 npm test -- packages/workspace-provider-docker/src/DockerWorkspaceProvider.integration.test.ts
 # optional fixture override
-LEGION_DOCKER_INTEGRATION=1 LEGION_DOCKER_TEST_IMAGE=my-fixture:latest npx vitest run packages/core/src/workspace/providers/docker/DockerWorkspaceProvider.integration.test.ts
+LEGION_DOCKER_INTEGRATION=1 LEGION_DOCKER_TEST_IMAGE=my-fixture:latest npx vitest run packages/workspace-provider-docker/src/DockerWorkspaceProvider.integration.test.ts
 ```
 
 ---

@@ -18,6 +18,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/types/package.json packages/types/
 COPY packages/core/package.json packages/core/
+COPY packages/workspace-provider-docker/package.json packages/workspace-provider-docker/
 COPY packages/runtime/package.json packages/runtime/
 COPY packages/web/package.json packages/web/
 COPY packages/e2e/package.json packages/e2e/
@@ -38,8 +39,12 @@ COPY packages/types/package.json packages/types/
 COPY packages/core/package.json packages/core/
 COPY packages/runtime/package.json packages/runtime/
 COPY packages/web/package.json packages/web/
-COPY packages/e2e/package.json packages/e2e/
-RUN npm ci --omit=dev --no-audit --no-fund
+# Install only runtime workspaces; optional provider packages and their deps are excluded.
+RUN npm ci --omit=dev --no-audit --no-fund \
+    --workspace=packages/types \
+    --workspace=packages/core \
+    --workspace=packages/runtime \
+    --workspace=packages/web
 
 # ---------- runtime stage: compiled output + prod node_modules, no toolchain ----------
 FROM node:22-slim
@@ -54,7 +59,6 @@ COPY packages/types/package.json packages/types/
 COPY packages/core/package.json packages/core/
 COPY packages/runtime/package.json packages/runtime/
 COPY packages/web/package.json packages/web/
-COPY packages/e2e/package.json packages/e2e/
 
 # Compiled JS from the build stage (dist/ per package + web SPA assets)
 COPY --from=build /app/packages/types/dist packages/types/dist
