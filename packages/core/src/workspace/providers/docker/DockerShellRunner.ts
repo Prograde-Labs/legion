@@ -21,6 +21,20 @@ export interface DockerCommandRunner {
   signal(pid: number, signal: 'SIGTERM' | 'SIGKILL'): Promise<void>;
 }
 
+export class DockerShellSignalError extends Error {
+  readonly processMissing: boolean;
+
+  constructor(
+    readonly pid: number,
+    readonly signal: 'SIGTERM' | 'SIGKILL',
+    readonly detail: string,
+  ) {
+    super(`Failed to send ${signal} to process ${pid}: ${detail}`);
+    this.name = 'DockerShellSignalError';
+    this.processMissing = /\bno such process\b/i.test(detail);
+  }
+}
+
 export function formatDockerEnv(env: Record<string, string>): string[] {
   return Object.entries(env).map(([key, value]) => `${key}=${value}`);
 }
@@ -105,7 +119,7 @@ export class DockerShellRunner implements DockerCommandRunner {
     if (result.exitCode !== 0) {
       const stderr = result.stderr.toString('utf8').trim();
       const detail = stderr || `exit code ${result.exitCode ?? 'null'}`;
-      throw new Error(`Failed to send ${signal} to process ${pid}: ${detail}`);
+      throw new DockerShellSignalError(pid, signal, detail);
     }
   }
 
@@ -223,6 +237,7 @@ export class DockerShellRunner implements DockerCommandRunner {
     try {
       await this.signal(initial.pid, 'SIGTERM');
     } catch (error) {
+      if (error instanceof DockerShellSignalError && error.processMissing) return;
       const current = await this.client.inspectExec(execId);
       if (current.running) throw error;
       return;
@@ -237,6 +252,7 @@ export class DockerShellRunner implements DockerCommandRunner {
     try {
       await this.signal(current.pid, 'SIGKILL');
     } catch (error) {
+      if (error instanceof DockerShellSignalError && error.processMissing) return;
       const latest = await this.client.inspectExec(execId);
       if (latest.running) throw error;
       return;

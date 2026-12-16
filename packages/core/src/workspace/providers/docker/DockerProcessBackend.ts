@@ -10,6 +10,7 @@ import type {
   DockerExecSession,
   DockerExecSpec,
 } from './DockerClient.js';
+import { DockerShellSignalError } from './DockerShellRunner.js';
 import type { DockerShellRunner } from './DockerShellRunner.js';
 
 const EXEC_INSPECT_INTERVAL_MS = 50;
@@ -135,6 +136,7 @@ export class DockerProcessBackend implements ProcessBackend {
     try {
       await this.runner.signal(this.pid, signal);
     } catch (error) {
+      if (error instanceof DockerShellSignalError && error.processMissing) return;
       let stillRunning = false;
       try {
         stillRunning = (await this.client.inspectExec(this.execId)).running;

@@ -68,7 +68,7 @@ it('routes TTY combined output, resize, and stop signal escalation', async () =>
   const { root, pm, exec } = await setup();
   try {
     const tty = await exec.start('sh', {
-      args: ['-c', 'printf out; printf err >&2; sleep 5'],
+      args: ['-c', 'printf out; printf err >&2; exec sleep 5'],
       tty: true,
       cols: 80,
       rows: 24,

@@ -123,6 +123,10 @@ export function createLocalDockerClient(root: string): DockerClient {
         stdout.destroy(error);
         stderr.destroy(error);
       });
+      child.on('exit', (code) => {
+        record.running = false;
+        record.exitCode = code;
+      });
       child.on('close', (code) => {
         record.running = false;
         record.exitCode = code;

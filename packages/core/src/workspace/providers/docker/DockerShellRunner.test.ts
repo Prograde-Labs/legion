@@ -6,7 +6,7 @@ import type {
   DockerExecSession,
   DockerExecSpec,
 } from './DockerClient.js';
-import { DockerShellRunner } from './DockerShellRunner.js';
+import { DockerShellRunner, DockerShellSignalError } from './DockerShellRunner.js';
 
 function createStreams() {
   const stdout = new PassThrough();
@@ -216,7 +216,12 @@ it('validates pids and surfaces kill command failures', async () => {
   await expect(runner.signal(1.5, 'SIGTERM')).rejects.toThrow('Invalid container process id');
   expect(createExec).not.toHaveBeenCalled();
 
-  await expect(runner.signal(42, 'SIGTERM')).rejects.toThrow(/No such process/);
+  const error = await runner.signal(42, 'SIGTERM').catch((cause: unknown) => cause);
+  expect(error).toBeInstanceOf(DockerShellSignalError);
+  expect(error).toMatchObject({
+    message: expect.stringMatching(/No such process/),
+    processMissing: true,
+  });
   expect(createExec).toHaveBeenCalledWith({
     containerId: 'c1',
     cmd: ['/bin/sh', '-c', 'kill -s TERM 42'],
