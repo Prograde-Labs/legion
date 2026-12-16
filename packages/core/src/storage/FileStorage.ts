@@ -122,7 +122,11 @@ export class FileStorage implements Storage {
   }
 
   async withLock<T>(key: string, operation: () => Promise<T>): Promise<T> {
-    return withKeyedLock(fileLocks, await this.checkedPath(key), operation);
+    const target = this.path(key);
+    return withKeyedLock(fileLocks, target, async () => {
+      await this.rejectSymlinkComponents(target);
+      return operation();
+    });
   }
 
   scope(prefix: string): Storage {
