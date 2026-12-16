@@ -1315,7 +1315,7 @@ for i in $(seq 1 20); do
   sleep 0.5
 done
 LEGION_WORKSPACE=/tmp/opencode/teams-socket-live \
-LEGION_SECRETS_KEY=local-teams-socket-secrets-key-0123456789 \
+LEGION_SECRETS_KEY="${LEGION_SECRETS_KEY:?set LEGION_SECRETS_KEY}" \
 node packages/runtime/bin/legion.js >/tmp/opencode/teams-docker-provider.log 2>&1 &
 echo $! >/tmp/opencode/teams-docker-provider.pid
 for i in $(seq 1 30); do
