@@ -129,19 +129,25 @@ export class ProcessManager {
     });
   }
 
-  private async startProcess(
+  private async createProcessEntry(
     config: SpawnConfig,
     startedByParticipantId: string,
-    onOutput?: (stream: 'stdout' | 'stderr' | 'combined', chunk: Buffer) => void,
-  ): Promise<ProcessHandle> {
+  ): Promise<{
+    id: string;
+    meta: ProcessMeta;
+    entry: ProcessEntry;
+    cwd: string;
+    args: string[];
+    tty: boolean;
+    shell: boolean;
+    emitter: EventEmitter;
+    logStream: NonNullable<ProcessEntry['logStream']>;
+  }> {
     const id = createId('proc');
     const cwd = config.cwd ?? this.workspaceRoot;
     const args = config.args ?? [];
-    const env = config.env ? { ...process.env, ...config.env } : { ...process.env };
     const tty = config.tty ?? false;
     const shell = config.shell ?? false;
-    const cols = config.cols ?? 80;
-    const rows = config.rows ?? 24;
 
     // Create storage dir
     await mkdir(join(this.workspaceRoot, '.legion', 'processes', id), { recursive: true });
@@ -185,6 +191,20 @@ export class ProcessManager {
       logStream,
       logByteCount: 0,
     };
+
+    return { id, meta, entry, cwd, args, tty, shell, emitter, logStream };
+  }
+
+  private async startProcess(
+    config: SpawnConfig,
+    startedByParticipantId: string,
+    onOutput?: (stream: 'stdout' | 'stderr' | 'combined', chunk: Buffer) => void,
+  ): Promise<ProcessHandle> {
+    const env = config.env ? { ...process.env, ...config.env } : { ...process.env };
+    const cols = config.cols ?? 80;
+    const rows = config.rows ?? 24;
+    const { id, meta, entry, cwd, args, tty, shell, emitter, logStream } =
+      await this.createProcessEntry(config, startedByParticipantId);
 
     // Spawn
     let child: ChildProcess | IPty;
@@ -289,44 +309,8 @@ export class ProcessManager {
     starter: ProcessBackendStarter,
     onOutput?: (stream: 'stdout' | 'stderr' | 'combined', chunk: Buffer) => void,
   ): Promise<ProcessHandle> {
-    const id = createId('proc');
-    const cwd = config.cwd ?? this.workspaceRoot;
-    const args = config.args ?? [];
-    const tty = config.tty ?? false;
-    await mkdir(join(this.workspaceRoot, '.legion', 'processes', id), { recursive: true });
-    const meta: ProcessMeta = {
-      id,
-      name: config.name,
-      command: config.command,
-      args,
-      cwd,
-      tty,
-      shell: config.shell ?? false,
-      startedAt: nowIso(),
-      startedByParticipantId,
-      pid: 0,
-      status: 'starting',
-      exitCode: null,
-      exitedAt: null,
-      workspaceId: config.workspaceId,
-    };
-    await writeMeta(this.storage, meta);
-    const emitter = new EventEmitter();
-    emitter.on('error', () => undefined);
-    const ringBuffer = new RingBuffer();
-    const logStream = createWriteStream(
-      join(this.workspaceRoot, '.legion', 'processes', id, 'output.log'),
-      { flags: 'a' },
-    );
-    const entry: ProcessEntry = {
-      meta,
-      child: null,
-      backend: null,
-      emitter,
-      ringBuffer,
-      logStream,
-      logByteCount: 0,
-    };
+    const { id, meta, entry, tty } = await this.createProcessEntry(config, startedByParticipantId);
+    const { emitter } = entry;
     let started = false;
     let finalized = false;
     const pending: { exit: ProcessExitInfo | null; error: unknown } = { exit: null, error: null };
@@ -608,6 +592,40 @@ export class ProcessManager {
     return () => entry.emitter.off(event, cb);
   }
 
+  private async awaitExecution(
+    id: string,
+    entry: ProcessEntry,
+    exitPromise: Promise<{ exitCode: number | null }>,
+    timeoutMs: number,
+  ): Promise<{ exitCode: number | null; timedOut: boolean }> {
+    if (timeoutMs === 0) {
+      const { exitCode } = await exitPromise;
+      return { exitCode, timedOut: false };
+    }
+
+    const timeoutP = new Promise<'timeout'>((resolve) =>
+      setTimeout(() => resolve('timeout'), timeoutMs),
+    );
+    const result = await Promise.race([
+      exitPromise.then((r) => ({ ...r, _tag: 'exited' as const })),
+      timeoutP,
+    ]);
+    if (result !== 'timeout') return { exitCode: result.exitCode, timedOut: false };
+
+    let stopFailed = false;
+    try {
+      await this.stop(id, { signal: 'SIGTERM', graceMs: 5000 });
+    } catch {
+      // Process may have exited between the race and stop — best effort.
+      stopFailed = true;
+    }
+    // If it had already exited on its own, report its real result.
+    if (stopFailed && entry.meta.exitedAt != null) {
+      return { exitCode: entry.meta.exitCode, timedOut: false };
+    }
+    return { exitCode: null, timedOut: true };
+  }
+
   async execute(
     config: SpawnConfig,
     startedByParticipantId: string,
@@ -654,37 +672,12 @@ export class ProcessManager {
       cp.once('exit', (code) => resolve({ exitCode: code ?? null }));
     });
 
-    let timedOut = false;
-    let exitCode: number | null = null;
-
-    if (timeoutMs === 0) {
-      ({ exitCode } = await exitPromise);
-    } else {
-      const timeoutP = new Promise<'timeout'>((resolve) =>
-        setTimeout(() => resolve('timeout'), timeoutMs),
-      );
-      const result = await Promise.race([
-        exitPromise.then((r) => ({ ...r, _tag: 'exited' as const })),
-        timeoutP,
-      ]);
-      if (result === 'timeout') {
-        timedOut = true;
-        let stopFailed = false;
-        try {
-          await this.stop(handle.id, { signal: 'SIGTERM', graceMs: 5000 });
-        } catch {
-          // Process may have exited between the race and stop — best effort.
-          stopFailed = true;
-        }
-        // If it had already exited on its own, report its real result.
-        if (stopFailed && entry.meta.exitedAt != null) {
-          timedOut = false;
-          exitCode = entry.meta.exitCode;
-        }
-      } else {
-        exitCode = result.exitCode;
-      }
-    }
+    const { exitCode, timedOut } = await this.awaitExecution(
+      handle.id,
+      entry,
+      exitPromise,
+      timeoutMs,
+    );
 
     // Bounded drain: capture output that arrives between 'exit' and 'close'
     // without waiting indefinitely for a pipe held open by a background child.
@@ -732,37 +725,12 @@ export class ProcessManager {
       );
     });
 
-    let timedOut = false;
-    let exitCode: number | null = null;
-
-    if (timeoutMs === 0) {
-      ({ exitCode } = await exitPromise);
-    } else {
-      const timeoutP = new Promise<'timeout'>((resolve) =>
-        setTimeout(() => resolve('timeout'), timeoutMs),
-      );
-      const result = await Promise.race([
-        exitPromise.then((r) => ({ ...r, _tag: 'exited' as const })),
-        timeoutP,
-      ]);
-      if (result === 'timeout') {
-        timedOut = true;
-        let stopFailed = false;
-        try {
-          await this.stop(handle.id, { signal: 'SIGTERM', graceMs: 5000 });
-        } catch {
-          // Process may have exited between the race and stop — best effort.
-          stopFailed = true;
-        }
-        // If it had already exited on its own, report its real result.
-        if (stopFailed && entry.meta.exitedAt != null) {
-          timedOut = false;
-          exitCode = entry.meta.exitCode;
-        }
-      } else {
-        exitCode = result.exitCode;
-      }
-    }
+    const { exitCode, timedOut } = await this.awaitExecution(
+      handle.id,
+      entry,
+      exitPromise,
+      timeoutMs,
+    );
 
     return {
       processId: handle.id,
