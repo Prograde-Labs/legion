@@ -56,3 +56,18 @@ export class WorkspaceProviderReconcileError extends Error {
     this.name = 'WorkspaceProviderReconcileError';
   }
 }
+
+// Providers installed under the collective can have their own copy of core.
+export function hasWorkspaceErrorCode(
+  error: unknown,
+  code: 'workspace_provider_state' | 'workspace_provider_unavailable' | 'conflict',
+): error is Error & { code: string } {
+  return error instanceof Error && 'code' in error && error.code === code;
+}
+export function isProviderReconcileError(error: unknown): error is WorkspaceProviderReconcileError {
+  return (
+    hasWorkspaceErrorCode(error, 'workspace_provider_state') &&
+    'state' in error &&
+    (error.state === 'error' || error.state === 'stopped')
+  );
+}

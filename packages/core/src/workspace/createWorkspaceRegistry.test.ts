@@ -81,6 +81,10 @@ describe('createWorkspaceRegistry', () => {
               interactive: true,
               tty: true,
             },
+            async create() { return { providerState: {} }; },
+            async destroy() {},
+            async start() {},
+            async stop() {},
             async open() { throw new Error('unused'); },
           };
         }\n`,

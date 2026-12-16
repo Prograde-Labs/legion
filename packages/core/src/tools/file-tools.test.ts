@@ -33,6 +33,28 @@ describe('file tools', () => {
     await rm(dir, { recursive: true, force: true });
   });
 
+  it('preserves conflicts from an independently loaded provider error class', async () => {
+    class ExternalConflict extends Error {
+      readonly code = 'conflict';
+    }
+    const context = {
+      ...ctx(dir),
+      workspace: {
+        rootPath: dir,
+        fs: {
+          async conditionalWrite() {
+            throw new ExternalConflict('changed');
+          },
+        },
+      },
+    } as unknown as ToolContext;
+    await expect(
+      fileWriteTool.execute(
+        { path: 'note', mode: 'conditional', revision: 'r1', content: 'new' },
+        context,
+      ),
+    ).resolves.toMatchObject({ status: 'error', error: 'changed', data: { code: 'conflict' } });
+  });
   it('file_write then file_read round-trips', async () => {
     const w = await fileWriteTool.execute({ path: 'notes/a.txt', content: 'hello' }, ctx(dir));
     expect(w.status).toBe('success');

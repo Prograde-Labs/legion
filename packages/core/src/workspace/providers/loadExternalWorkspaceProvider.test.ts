@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import type { WorkspaceProviderConfig } from '@legion-collective/types';
 import { EventBus } from '../../events/EventBus.js';
 import { ProcessManager } from '../../process/ProcessManager.js';
@@ -35,6 +35,10 @@ function providerBody({
     name: ${name},
     kind: ${kind},
     capabilities: ${CAPABILITIES},
+    async create() { return { providerState: {} }; },
+    async destroy() {},
+    async start() {},
+    async stop() {},
     ${open ? "async open() { throw new Error('unused'); }," : ''}
   };`;
 }
@@ -48,15 +52,7 @@ export function createProvider(context) {
 }
 
 function asyncProviderSource(): string {
-  return `
-export async function createProvider(context) {
-  return {
-    name: context.name,
-    kind: context.kind,
-    capabilities: ${CAPABILITIES},
-    async open() { throw new Error('unused'); },
-  };
-}`;
+  return syncProviderSource().replace('export function', 'export async function');
 }
 
 function capturedContext(): WorkspaceProviderModuleContext | undefined {
@@ -112,7 +108,7 @@ describe('loadExternalWorkspaceProvider', () => {
   }
 
   it('rejects enabled providers without a non-empty module field', async () => {
-    for (const module of [undefined, '', '   ']) {
+    for (const module of [undefined, '', '   ', 7 as unknown as string]) {
       await expect(load(module)).rejects.toMatchObject({
         name: 'WorkspaceValidationError',
         message: expect.stringMatching(/workspace provider 'external'.*requires.*module/i),
@@ -231,6 +227,26 @@ describe('loadExternalWorkspaceProvider', () => {
     expect(((error as Error).cause as Error).message).toBe('factory exploded');
   });
 
+  it.each([
+    'undefined',
+    'null',
+    '{}',
+    '{...' + CAPABILITIES + ', fs:1}',
+    '{...' + CAPABILITIES + ', processes:"yes"}',
+  ])('rejects malformed capabilities %s', async (caps) => {
+    const path = await writeFixture(
+      'bad.mjs',
+      syncProviderSource(providerBody().replace(CAPABILITIES, caps)),
+    );
+    await expect(load(path)).rejects.toThrow('capabilities are invalid');
+  });
+  it.each(['create', 'destroy', 'start', 'stop'])('requires advertised %s', async (method) => {
+    const path = await writeFixture(
+      'bad.mjs',
+      syncProviderSource(providerBody().replace(`async ${method}()`, 'async renamed()')),
+    );
+    await expect(load(path)).rejects.toThrow(`does not implement ${method}()`);
+  });
   it('rejects invalid provider shapes and name/kind mismatches', async () => {
     const cases = [
       [
@@ -288,6 +304,12 @@ describe('loadExternalWorkspaceProvider', () => {
     );
     await writeFile(join(packageDir, 'index.js'), syncProviderSource(), 'utf8');
 
+    await expect(
+      loadExternalWorkspaceProvider(config('fixture-provider'), {
+        collectiveRoot: relative(process.cwd(), root),
+        processManager,
+      }),
+    ).resolves.toMatchObject({ name: 'external' });
     const provider = await load('fixture-provider');
     expect(provider.name).toBe('external');
   });

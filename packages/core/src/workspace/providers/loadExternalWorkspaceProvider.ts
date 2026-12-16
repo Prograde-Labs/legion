@@ -65,7 +65,7 @@ function resolveModuleSpec(spec: string, collectiveRoot: string): string | Error
   if (isAbsolute(spec)) return pathToFileURL(spec).href;
   if (spec.startsWith('.')) return pathToFileURL(resolve(collectiveRoot, spec)).href;
 
-  const workspace = resolvePackage(join(collectiveRoot, 'package.json'), spec);
+  const workspace = resolvePackage(resolve(collectiveRoot, 'package.json'), spec);
   if (typeof workspace === 'string') return workspace;
   const installation = resolvePackage(import.meta.url, spec);
   return typeof installation === 'string' ? installation : workspace;
@@ -96,9 +96,15 @@ function assertWorkspaceProvider(
   if (
     !capabilities ||
     typeof capabilities !== 'object' ||
+    Array.isArray(capabilities) ||
+    ('processes' in capabilities && typeof capabilities.processes !== 'boolean') ||
     REQUIRED_CAPABILITIES.some((key) => typeof capabilities[key] !== 'boolean')
   ) {
     throw new Error('provider capabilities are invalid');
+  }
+  for (const method of ['create', 'destroy', 'start', 'stop'] as const) {
+    if (capabilities[method] && typeof provider[method] !== 'function')
+      throw new Error(`provider does not implement ${method}()`);
   }
 }
 
@@ -106,7 +112,7 @@ export async function loadExternalWorkspaceProvider(
   config: WorkspaceProviderConfig,
   deps: LoadExternalWorkspaceProviderDeps,
 ): Promise<WorkspaceProvider> {
-  const moduleSpec = config.module?.trim();
+  const moduleSpec = typeof config.module === 'string' ? config.module.trim() : '';
   if (!moduleSpec) {
     throw new WorkspaceValidationError(
       `Workspace provider '${config.name}' (kind '${config.kind}') requires a non-empty module path`,

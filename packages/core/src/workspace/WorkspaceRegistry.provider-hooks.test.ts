@@ -171,25 +171,21 @@ it('allows explicit start from error and persists returned providerState', async
   }
 });
 
-it('maps provider-unavailable open failures to error during reconciliation', async () => {
+it.each([
+  [new WorkspaceProviderUnavailableError('daemon offline'), 'error'],
+  [Object.assign(new Error('duplicate SDK'), { code: 'workspace_provider_unavailable' }), 'error'],
+  [
+    Object.assign(new Error('unsupported'), { code: 'workspace_provider_state', state: 'error' }),
+    'error',
+  ],
+  [
+    Object.assign(new Error('invalid'), { code: 'workspace_provider_state', state: 'running' }),
+    'stopped',
+  ],
+] as const)('reconciles provider failure %s', async (failure, state) => {
   const unavailable = provider({
-    create: undefined,
-    destroy: undefined,
-    start: undefined,
-    stop: undefined,
-    capabilities: {
-      static: true,
-      create: false,
-      destroy: false,
-      start: false,
-      stop: false,
-      fs: true,
-      exec: true,
-      interactive: true,
-      tty: true,
-    },
     async open() {
-      throw new WorkspaceProviderUnavailableError('daemon offline');
+      throw failure;
     },
   });
   const root = await mkdtemp(join(tmpdir(), 'legion-hooks-'));
@@ -221,7 +217,7 @@ it('maps provider-unavailable open failures to error during reconciliation', asy
       providers: new Map([['hooks', unavailable]]),
     });
     await registry.load();
-    expect((await instances.get('ws-1'))?.state).toBe('error');
+    expect((await instances.get('ws-1'))?.state).toBe(state);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -23,8 +23,8 @@ import {
   WorkspaceConflictError,
   WorkspaceForbiddenError,
   WorkspaceNotFoundError,
-  WorkspaceProviderReconcileError,
-  WorkspaceProviderUnavailableError,
+  isProviderReconcileError,
+  hasWorkspaceErrorCode,
   WorkspaceValidationError,
 } from './errors.js';
 
@@ -168,16 +168,15 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
       try {
         await provider.open(instance);
       } catch (err) {
-        instance.state =
-          err instanceof WorkspaceProviderReconcileError
-            ? err.state
-            : err instanceof WorkspaceProviderUnavailableError
-              ? 'error'
-              : provider.capabilities.start
-                ? 'stopped'
-                : 'error';
+        instance.state = isProviderReconcileError(err)
+          ? err.state
+          : hasWorkspaceErrorCode(err, 'workspace_provider_unavailable')
+            ? 'error'
+            : provider.capabilities.start
+              ? 'stopped'
+              : 'error';
         instance.error =
-          err instanceof WorkspaceProviderReconcileError && !err.message
+          isProviderReconcileError(err) && !err.message
             ? undefined
             : err instanceof Error
               ? err.message
