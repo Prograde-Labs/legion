@@ -1,6 +1,8 @@
 import {
   WorkspaceCapabilityError,
   WorkspaceConflictError,
+  WorkspaceForbiddenError,
+  WorkspaceNotFoundError,
   WorkspaceProviderReconcileError,
   WorkspaceProviderUnavailableError,
   WorkspaceValidationError,
@@ -20,6 +22,8 @@ export function mapDockerError(error: unknown, socketPath: string): Error {
     error instanceof WorkspaceValidationError ||
     error instanceof WorkspaceCapabilityError ||
     error instanceof WorkspaceConflictError ||
+    error instanceof WorkspaceForbiddenError ||
+    error instanceof WorkspaceNotFoundError ||
     error instanceof WorkspaceProviderUnavailableError ||
     error instanceof WorkspaceProviderReconcileError
   ) {
