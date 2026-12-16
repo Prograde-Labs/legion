@@ -679,7 +679,10 @@ async function canonicalWithNearestAncestor(input: string): Promise<string> {
       return tail.length ? resolve(canonical, ...tail.reverse()) : canonical;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') return resolve(input);
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        const detail = error instanceof Error ? error.message : String(error);
+        fail(`failed to resolve bind mount path '${input}'${code ? ` (${code})` : ''}: ${detail}`);
+      }
       const parent = dirname(current);
       if (parent === current) return resolve(input);
       tail.push(basename(current));

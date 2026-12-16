@@ -2,6 +2,7 @@ import { mkdtemp, mkdir, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { WorkspaceDefinition } from '@legion-collective/types';
+import { WorkspaceValidationError } from '../../errors.js';
 import { assertBindAllowed, resolveDockerDefinition } from './DockerDefinitionConfig.js';
 
 const def = (
@@ -225,6 +226,24 @@ it('enforces the bind allowlist lexically and through existing symlinks', async 
       'not allowed',
     );
     await expect(assertBindAllowed('/etc/passwd', [])).rejects.toThrow('no bind mount roots');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('fails closed when bind path canonicalization hits an unexpected realpath error', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'legion-bind-loop-'));
+  try {
+    const allowed = join(root, 'allowed');
+    await mkdir(allowed);
+    await symlink(join(allowed, 'loop-b'), join(allowed, 'loop-a'));
+    await symlink(join(allowed, 'loop-a'), join(allowed, 'loop-b'));
+    const error = await assertBindAllowed(join(allowed, 'loop-a', 'x'), [allowed]).then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+    expect(error).toBeInstanceOf(WorkspaceValidationError);
+    expect((error as Error).message).toContain('ELOOP');
   } finally {
     await rm(root, { recursive: true, force: true });
   }
