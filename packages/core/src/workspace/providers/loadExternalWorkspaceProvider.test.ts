@@ -161,16 +161,19 @@ describe('loadExternalWorkspaceProvider', () => {
     expect((error as Error).message).not.toContain('or Legion installation');
   });
 
-  it('preserves a missing workspace self-reference target instead of loading the installed copy', async () => {
-    await writeFixture('package.json', '{"name":"tar-stream","exports":"./missing.js"}');
-    const error = await load('tar-stream').catch((cause: unknown) => cause);
-    expect(error).toBeInstanceOf(WorkspaceValidationError);
-    const cause = (error as Error).cause as Error;
-    expect(cause).toMatchObject({ code: 'MODULE_NOT_FOUND' });
-    expect(cause.message).toContain(join(root, 'missing.js'));
-    expect((error as Error).message).toContain(cause.message);
-    expect((error as Error).message).not.toContain('or Legion installation');
-  });
+  it.each(['', '\uFEFF'])(
+    'preserves a missing self-reference target with prefix %j',
+    async (prefix) => {
+      await writeFixture('package.json', `${prefix}{"name":"tar-stream","exports":"./missing.js"}`);
+      const error = await load('tar-stream').catch((cause: unknown) => cause);
+      expect(error).toBeInstanceOf(WorkspaceValidationError);
+      const cause = (error as Error).cause as Error;
+      expect(cause).toMatchObject({ code: 'MODULE_NOT_FOUND' });
+      expect(cause.message).toContain(join(root, 'missing.js'));
+      expect((error as Error).message).toContain(cause.message);
+      expect((error as Error).message).not.toContain('or Legion installation');
+    },
+  );
 
   it('rejects modules without a function createProvider export', async () => {
     for (const [file, source] of [
@@ -289,10 +292,16 @@ describe('loadExternalWorkspaceProvider', () => {
     expect(provider.name).toBe('external');
   });
 
-  it('falls back to packages resolvable from the Legion installation', async () => {
-    const error = await load('tar-stream').catch((cause: unknown) => cause);
-    expect(error).toBeInstanceOf(WorkspaceValidationError);
-    expect((error as Error).message).toContain("does not export a named 'createProvider' function");
-    expect((error as Error).message).not.toContain("Cannot resolve module 'tar-stream'");
-  });
+  it.each([undefined, '\uFEFF{"name":"fixture"}'])(
+    'falls back to the Legion installation with workspace manifest %j',
+    async (manifest) => {
+      if (manifest) await writeFixture('package.json', manifest);
+      const error = await load('tar-stream').catch((cause: unknown) => cause);
+      expect(error).toBeInstanceOf(WorkspaceValidationError);
+      expect((error as Error).message).toContain(
+        "does not export a named 'createProvider' function",
+      );
+      expect((error as Error).message).not.toContain("Cannot resolve module 'tar-stream'");
+    },
+  );
 });

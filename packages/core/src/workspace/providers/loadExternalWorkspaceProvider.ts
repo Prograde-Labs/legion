@@ -34,7 +34,7 @@ function isPackageSelfReference(base: string, packageName: string): boolean {
   while (basename(dir) !== 'node_modules') {
     const manifest = join(dir, 'package.json');
     if (existsSync(manifest)) {
-      const pkg = JSON.parse(readFileSync(manifest, 'utf8'));
+      const pkg = JSON.parse(readFileSync(manifest, 'utf8').replace(/^\uFEFF/, ''));
       return pkg.name === packageName && pkg.exports != null;
     }
     const parent = dirname(dir);
