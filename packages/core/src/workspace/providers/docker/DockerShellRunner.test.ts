@@ -20,7 +20,7 @@ function createStreams() {
 }
 
 function signalNameFromScript(script: string): string {
-  return script.split(' ')[1].replace(/^-/, '');
+  return `SIG${script.split(' ')[2]}`;
 }
 
 it('runs scripts with shell args, merged env, cwd, and collects output', async () => {
@@ -147,7 +147,7 @@ it('runs signal kill commands without recursive timeout escalation', async () =>
     await vi.advanceTimersByTimeAsync(0);
     await assertion;
     expect(createExec).toHaveBeenCalledTimes(1);
-    expect(createExec.mock.calls[0][0].cmd).toEqual(['/bin/sh', '-c', 'kill -SIGKILL 42']);
+    expect(createExec.mock.calls[0][0].cmd).toEqual(['/bin/sh', '-c', 'kill -s KILL 42']);
     expect(streams.close).toHaveBeenCalledTimes(1);
   } finally {
     vi.useRealTimers();
@@ -178,7 +178,7 @@ it('validates pids and surfaces kill command failures', async () => {
   await expect(runner.signal(42, 'SIGTERM')).rejects.toThrow(/No such process/);
   expect(createExec).toHaveBeenCalledWith({
     containerId: 'c1',
-    cmd: ['/bin/sh', '-c', 'kill -SIGTERM 42'],
+    cmd: ['/bin/sh', '-c', 'kill -s TERM 42'],
     workingDir: '/',
     env: [],
     tty: false,

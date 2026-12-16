@@ -88,7 +88,7 @@ export class DockerShellRunner implements DockerCommandRunner {
   async signal(pid: number, signal: 'SIGTERM' | 'SIGKILL'): Promise<void> {
     if (!Number.isInteger(pid) || pid <= 0) throw new Error('Invalid container process id');
     const result = await this.execute(
-      `kill -${signal} ${pid}`,
+      `kill -s ${signal.replace(/^SIG/, '')} ${pid}`,
       { cwd: '/', timeoutMs: SIGNAL_TIMEOUT_MS },
       'reject',
     );
