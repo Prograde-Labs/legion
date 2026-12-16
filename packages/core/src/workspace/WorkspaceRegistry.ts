@@ -23,6 +23,8 @@ import {
   WorkspaceConflictError,
   WorkspaceForbiddenError,
   WorkspaceNotFoundError,
+  WorkspaceProviderReconcileError,
+  WorkspaceProviderUnavailableError,
   WorkspaceValidationError,
 } from './errors.js';
 
@@ -88,6 +90,13 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
 
   registerProvider(provider: WorkspaceProvider): void {
     this.providers.set(provider.name, provider);
+  }
+
+  private validateDefinition(definition: WorkspaceDefinition): void {
+    validateWorkspaceDefinition(definition);
+    for (const providerName of Object.keys(definition.providers)) {
+      this.providers.get(providerName)?.validateDefinition?.(definition, providerName);
+    }
   }
 
   listProviders() {
@@ -159,8 +168,20 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
       try {
         await provider.open(instance);
       } catch (err) {
-        instance.state = provider.capabilities.start ? 'stopped' : 'error';
-        instance.error = err instanceof Error ? err.message : String(err);
+        instance.state =
+          err instanceof WorkspaceProviderReconcileError
+            ? err.state
+            : err instanceof WorkspaceProviderUnavailableError
+              ? 'error'
+              : provider.capabilities.start
+                ? 'stopped'
+                : 'error';
+        instance.error =
+          err instanceof WorkspaceProviderReconcileError && !err.message
+            ? undefined
+            : err instanceof Error
+              ? err.message
+              : String(err);
         instance.updatedAt = nowIso();
         await this.deps.instances.save(instance);
       }
@@ -358,7 +379,7 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
     definition: WorkspaceDefinition,
     participant: ParticipantConfig,
   ): Promise<WorkspaceDefinition> {
-    validateWorkspaceDefinition(definition);
+    this.validateDefinition(definition);
     return withKeyedLock(this.definitionLocks, definition.id, () =>
       this.createDefinitionLocked(definition, participant),
     );
@@ -444,7 +465,7 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
     const next = { ...definition, ...patch, id: definition.id };
     if (next.access === null) delete next.access;
     if (next.manage === null) delete next.manage;
-    validateWorkspaceDefinition(next);
+    this.validateDefinition(next);
     await this.deps.definitions.save(next);
     this.definitions.set(id, next);
     this.scheduleIdleSweep();
@@ -512,6 +533,7 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
     if (!provider) {
       throw new WorkspaceCapabilityError(`Provider '${providerName}' is not registered`);
     }
+    this.validateDefinition(definition);
     if (definition.lifecycle === 'persistent' && this.instanceFor(definition.id)) {
       throw new WorkspaceCapabilityError(
         `Persistent definition '${definition.id}' already has an instance`,
@@ -553,7 +575,21 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
       updatedAt: now,
       providerState: ref.providerState,
     };
-    await this.deps.instances.save(instance);
+    try {
+      await this.deps.instances.save(instance);
+    } catch (error) {
+      if (provider.capabilities.destroy) {
+        try {
+          await provider.destroy?.(instance);
+        } catch (cleanupError) {
+          console.error('workspace_instance_create_rollback_failed', {
+            instanceId: instance.id,
+            error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
+          });
+        }
+      }
+      throw error;
+    }
     this.instances.set(instance.id, instance);
     this.scheduleIdleSweep();
     this.deps.eventBus?.emit('workspace:instance-created', {
@@ -714,18 +750,23 @@ export class WorkspaceRegistry implements WorkspaceRegistryLike {
     const instanceId = instance.id;
     const next = verb === 'start' ? 'running' : 'stopped';
     if (instance.state === next) return instance;
-    if (instance.state !== (verb === 'start' ? 'stopped' : 'running')) {
+    const allowedFrom = verb === 'start' ? ['stopped', 'error'] : ['running'];
+    if (!allowedFrom.includes(instance.state)) {
       throw new WorkspaceConflictError(`Workspace instance '${instanceId}' is ${instance.state}`);
     }
+    if (verb === 'start') this.validateDefinition(definition);
     if (verb === 'start') await this.persistState(instance, 'starting');
     try {
-      await provider[verb]?.(instance);
+      const result = await provider[verb]?.(instance);
+      if (verb === 'start' && result && 'providerState' in result && result.providerState) {
+        instance.providerState = result.providerState;
+      }
     } catch (err) {
       await this.persistState(instance, 'error', err);
       this.emitInstanceError(definition, instance, err);
       throw err;
     }
-    await this.persistState(instance, next);
+    await this.persistState(instance, verb === 'start' ? 'running' : 'stopped');
     this.scheduleIdleSweep();
     this.deps.eventBus?.emit(
       verb === 'start' ? 'workspace:instance-started' : 'workspace:instance-stopped',

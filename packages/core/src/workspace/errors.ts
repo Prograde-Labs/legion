@@ -37,3 +37,22 @@ export class WorkspaceConflictError extends Error {
     this.name = 'WorkspaceConflictError';
   }
 }
+
+export class WorkspaceProviderUnavailableError extends Error {
+  readonly code = 'workspace_provider_unavailable';
+  constructor(message: string) {
+    super(message);
+    this.name = 'WorkspaceProviderUnavailableError';
+  }
+}
+
+export class WorkspaceProviderReconcileError extends Error {
+  readonly code = 'workspace_provider_state';
+  constructor(
+    readonly state: 'stopped' | 'error',
+    message = '',
+  ) {
+    super(message);
+    this.name = 'WorkspaceProviderReconcileError';
+  }
+}

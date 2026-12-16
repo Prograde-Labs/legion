@@ -14,6 +14,96 @@ export interface WorkspaceSpec {
   resources?: { cpu?: number; memoryMb?: number; diskMb?: number };
 }
 
+export interface DockerMountBind {
+  type: 'bind';
+  source: string;
+  target: string;
+  readOnly?: boolean;
+}
+
+export interface DockerMountVolume {
+  type: 'volume';
+  name?: string;
+  target: string;
+  readOnly?: boolean;
+}
+
+export type DockerMount = DockerMountBind | DockerMountVolume;
+
+export interface DockerShellConfig {
+  program?: string;
+  args?: string[];
+}
+
+export interface DockerNetworkAttachment {
+  name: string;
+  aliases?: string[];
+  ipv4Address?: string;
+  ipv6Address?: string;
+  linkLocalIps?: string[];
+  macAddress?: string;
+  links?: string[];
+  driverOpts?: Record<string, string>;
+}
+
+export interface DockerPortBinding {
+  containerPort: number;
+  protocol?: 'tcp' | 'udp' | 'sctp';
+  hostIp?: string;
+  hostPort?: number;
+}
+
+export type DockerNetworkMode = 'none' | 'bridge' | 'host' | `container:${string}` | 'custom';
+
+export interface DockerNetworkConfig {
+  mode?: DockerNetworkMode;
+  networks?: DockerNetworkAttachment[];
+  hostname?: string;
+  domainname?: string;
+  dns?: string[];
+  dnsSearch?: string[];
+  dnsOptions?: string[];
+  extraHosts?: string[];
+  macAddress?: string;
+  ports?: DockerPortBinding[];
+  publishAllPorts?: boolean;
+}
+
+export interface DockerDevice {
+  source: string;
+  target?: string;
+  permissions?: string;
+}
+
+export interface DockerWorkspaceConfig {
+  workspacePath?: string;
+  pullPolicy?: 'never' | 'missing' | 'always';
+  mounts?: DockerMount[];
+  shell?: DockerShellConfig;
+  network?: DockerNetworkConfig;
+  user?: string;
+  entrypoint?: string[];
+  command?: string[];
+  labels?: Record<string, string>;
+  privileged?: boolean;
+  capAdd?: string[];
+  capDrop?: string[];
+  securityOpt?: string[];
+  devices?: DockerDevice[];
+  readOnlyRootfs?: boolean;
+  pidMode?: string;
+  ipcMode?: string;
+  utsMode?: string;
+  usernsMode?: string;
+  shmSize?: number;
+  runtime?: string;
+  init?: boolean;
+  stopTimeout?: number;
+  stopSignal?: string;
+  setupTimeoutMs?: number;
+  hostConfig?: Record<string, unknown>;
+}
+
 export interface WorkspaceProviderOverride {
   spec?: Partial<WorkspaceSpec>;
   config?: Record<string, unknown>;
@@ -203,10 +293,11 @@ export interface WorkspaceProvider {
   readonly name: string;
   readonly kind: string;
   readonly capabilities: WorkspaceProviderCapabilities;
+  validateDefinition?(definition: WorkspaceDefinition, providerName: string): void;
   list?(definition: WorkspaceDefinition): Promise<ProviderInstanceRef[]>;
   create?(definition: WorkspaceDefinition, opts: CreateOpts): Promise<ProviderInstanceRef>;
   destroy?(instance: WorkspaceInstance): Promise<void>;
-  start?(instance: WorkspaceInstance): Promise<void>;
+  start?(instance: WorkspaceInstance): Promise<ProviderInstanceRef | void>;
   stop?(instance: WorkspaceInstance): Promise<void>;
   open(instance: WorkspaceInstance): Promise<WorkspaceSession>;
 }
