@@ -148,6 +148,9 @@ export function createLocalDockerClient(root: string): DockerClient {
       const record = execs.get(id)!;
       return { id, running: record.running, exitCode: record.exitCode, pid: record.pid };
     },
+    async streamArchive(_containerId, path) {
+      return Readable.from(await packTree(path));
+    },
     async getArchive(_containerId, path) {
       return packTree(path);
     },

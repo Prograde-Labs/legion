@@ -24,7 +24,7 @@ COPY packages/web/package.json packages/web/
 COPY packages/e2e/package.json packages/e2e/
 RUN npm ci --no-audit --no-fund
 
-# Compile: tsc --build for types/core/runtime, vite build for the web SPA
+# Compile: TypeScript workspace build, vite build for the web SPA
 COPY tsconfig*.json ./
 COPY packages packages
 RUN npm run build && npm run build --workspace=packages/web

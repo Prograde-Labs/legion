@@ -16,6 +16,7 @@ export interface ProcessBackendContext {
 
 export interface ProcessBackend {
   readonly pid: number;
+  readonly backendIdentity?: string;
   writeInput(data: string, eof?: boolean): Promise<void>;
   resize?(cols: number, rows: number): Promise<void> | void;
   stop(opts?: { signal?: 'SIGTERM' | 'SIGKILL'; graceMs?: number }): Promise<void>;

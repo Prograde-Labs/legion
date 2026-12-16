@@ -28,12 +28,15 @@ function createBackend(
     exited: vi.fn(),
     error: vi.fn(),
   } satisfies ProcessBackendContext;
-  const backend = new DockerProcessBackend(client, 'exec-1', session, false, context, runner);
-  backend.pid = 42;
+  const backend = new DockerProcessBackend(client, 'exec-1', session, false, context, runner, {
+    pid: 42,
+    ticks: '12345',
+  });
+
   return { backend, context, runner };
 }
 
-it('treats a missing process signal target as stopped even if inspect still reports running', async () => {
+it('rejects a missing signal target when inspect still reports running', async () => {
   vi.useFakeTimers();
   try {
     const { backend, context, runner } = createBackend(
@@ -43,10 +46,11 @@ it('treats a missing process signal target as stopped even if inspect still repo
       async () => ({ id: 'exec-1', running: true, exitCode: null, pid: 42 }),
     );
 
-    const stop = backend.stop({ signal: 'SIGKILL' });
+    const stop = expect(backend.stop({ signal: 'SIGKILL' })).rejects.toThrow(/No such process/);
     await vi.advanceTimersByTimeAsync(2000);
-    await expect(stop).resolves.toBeUndefined();
-    expect(runner.signal).toHaveBeenCalledWith(42, 'SIGKILL');
+    await stop;
+    expect(context.exited).not.toHaveBeenCalled();
+    expect(runner.signal).toHaveBeenCalledWith(42, 'SIGKILL', '12345');
     expect(context.error).not.toHaveBeenCalled();
   } finally {
     vi.useRealTimers();
@@ -62,4 +66,20 @@ it('propagates signal failures while the exec still reports running', async () =
   );
 
   await expect(backend.stop({ signal: 'SIGKILL' })).rejects.toThrow(/Operation not permitted/);
+});
+
+it('does not report success after a delivered KILL while inspection still reports running', async () => {
+  vi.useFakeTimers();
+  try {
+    const { backend, context } = createBackend(
+      async () => {},
+      async () => ({ id: 'exec-1', running: true, pid: 999, exitCode: null }),
+    );
+    const assertion = expect(backend.stop({ signal: 'SIGKILL' })).rejects.toThrow('did not exit');
+    await vi.advanceTimersByTimeAsync(2000);
+    await assertion;
+    expect(context.exited).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -20,7 +20,7 @@ function createStreams() {
 }
 
 function signalNameFromScript(script: string): string {
-  return `SIG${script.split(' ')[2]}`;
+  return `SIG${script.match(/kill -s (\w+)/)?.[1]}`;
 }
 
 it('runs scripts with shell args, merged env, cwd, and collects output', async () => {
@@ -51,7 +51,7 @@ it('runs scripts with shell args, merged env, cwd, and collects output', async (
     stdout: Buffer.from('out'),
     stderr: Buffer.from('err'),
     timedOut: false,
-    pid: 222,
+    pid: 0,
   });
   expect(createExec).toHaveBeenCalledWith({
     containerId: 'container-1',
@@ -110,6 +110,8 @@ it('escalates timed-out commands from SIGTERM to SIGKILL', async () => {
   vi.useFakeTimers();
   try {
     const original = createStreams();
+    original.stdout.write('legion:4');
+    original.stdout.write('2:12345\n');
     const sessions = new Map<string, ReturnType<typeof createStreams>>([['exec-1', original]]);
     const signalsSent: string[] = [];
     let originalRunning = true;
@@ -117,7 +119,8 @@ it('escalates timed-out commands from SIGTERM to SIGKILL', async () => {
 
     const createExec = vi.fn(async (spec: DockerExecSpec) => {
       const script = spec.cmd[spec.cmd.length - 1] ?? '';
-      if (!script.startsWith('kill -')) return { id: 'exec-1' };
+      if (!script.includes('kill -')) return { id: 'exec-1' };
+      expect(script).toContain('kill -s ' + signalNameFromScript(script).slice(3) + ' 42');
       const signalName = signalNameFromScript(script);
       signalsSent.push(signalName);
       const id = `kill-${++killCount}`;
@@ -153,7 +156,7 @@ it('escalates timed-out commands from SIGTERM to SIGKILL', async () => {
       stdout: Buffer.alloc(0),
       stderr: Buffer.alloc(0),
       timedOut: true,
-      pid: 123,
+      pid: 42,
     });
 
     await vi.advanceTimersByTimeAsync(100);
@@ -182,13 +185,17 @@ it('runs signal kill commands without recursive timeout escalation', async () =>
     const client = { createExec, startExec, inspectExec } as unknown as DockerClient;
     const runner = new DockerShellRunner(client, 'c1', { program: '/bin/sh', args: ['-c'] });
 
-    const promise = runner.signal(42, 'SIGKILL');
+    const promise = runner.signal(42, 'SIGKILL', '12345');
     const assertion = expect(promise).rejects.toThrow(/timed out after 5000ms/i);
     await vi.advanceTimersByTimeAsync(5000);
     await vi.advanceTimersByTimeAsync(0);
     await assertion;
     expect(createExec).toHaveBeenCalledTimes(1);
-    expect(createExec.mock.calls[0][0].cmd).toEqual(['/bin/sh', '-c', 'kill -s KILL 42']);
+    expect(createExec.mock.calls[0][0].cmd).toEqual([
+      '/bin/sh',
+      '-c',
+      expect.stringContaining('kill -s KILL 42'),
+    ]);
     expect(streams.close).toHaveBeenCalledTimes(1);
   } finally {
     vi.useRealTimers();
@@ -212,11 +219,15 @@ it('validates pids and surfaces kill command failures', async () => {
   const client = { createExec, startExec, inspectExec } as unknown as DockerClient;
   const runner = new DockerShellRunner(client, 'c1', { program: '/bin/sh', args: ['-c'] });
 
-  await expect(runner.signal(0, 'SIGTERM')).rejects.toThrow('Invalid container process id');
-  await expect(runner.signal(1.5, 'SIGTERM')).rejects.toThrow('Invalid container process id');
+  await expect(runner.signal(0, 'SIGTERM', '12345')).rejects.toThrow(
+    'Invalid container process id',
+  );
+  await expect(runner.signal(1.5, 'SIGTERM', '12345')).rejects.toThrow(
+    'Invalid container process id',
+  );
   expect(createExec).not.toHaveBeenCalled();
 
-  const error = await runner.signal(42, 'SIGTERM').catch((cause: unknown) => cause);
+  const error = await runner.signal(42, 'SIGTERM', '12345').catch((cause: unknown) => cause);
   expect(error).toBeInstanceOf(DockerShellSignalError);
   expect(error).toMatchObject({
     message: expect.stringMatching(/No such process/),
@@ -224,7 +235,7 @@ it('validates pids and surfaces kill command failures', async () => {
   });
   expect(createExec).toHaveBeenCalledWith({
     containerId: 'c1',
-    cmd: ['/bin/sh', '-c', 'kill -s TERM 42'],
+    cmd: ['/bin/sh', '-c', expect.stringContaining('kill -s TERM 42')],
     workingDir: '/',
     env: [],
     tty: false,
@@ -236,13 +247,15 @@ it('propagates escalation failures instead of swallowing them', async () => {
   vi.useFakeTimers();
   try {
     const original = createStreams();
+    original.stdout.write('legion:4');
+    original.stdout.write('2:12345\n');
     const sessions = new Map<string, ReturnType<typeof createStreams>>([['exec-1', original]]);
     const signalsSent: string[] = [];
     let killCount = 0;
 
     const createExec = vi.fn(async (spec: DockerExecSpec) => {
       const script = spec.cmd[spec.cmd.length - 1] ?? '';
-      if (!script.startsWith('kill -')) return { id: 'exec-1' };
+      if (!script.includes('kill -')) return { id: 'exec-1' };
       signalsSent.push(signalNameFromScript(script));
       const id = `kill-${++killCount}`;
       sessions.set(id, createStreams());
@@ -280,13 +293,15 @@ it('rejects instead of hanging when the process does not exit after SIGKILL', as
   vi.useFakeTimers();
   try {
     const original = createStreams();
+    original.stdout.write('legion:4');
+    original.stdout.write('2:12345\n');
     const sessions = new Map<string, ReturnType<typeof createStreams>>([['exec-1', original]]);
     const signalsSent: string[] = [];
     let killCount = 0;
 
     const createExec = vi.fn(async (spec: DockerExecSpec) => {
       const script = spec.cmd[spec.cmd.length - 1] ?? '';
-      if (!script.startsWith('kill -')) return { id: 'exec-1' };
+      if (!script.includes('kill -')) return { id: 'exec-1' };
       signalsSent.push(signalNameFromScript(script));
       const id = `kill-${++killCount}`;
       sessions.set(id, createStreams());
@@ -327,6 +342,7 @@ it('propagates inspect failures during timeout escalation', async () => {
     const streams = createStreams();
     const createExec = vi.fn(async () => ({ id: 'exec-1' }));
     const startExec = vi.fn(async () => streams.session);
+    streams.stdout.write('legion:42:12345\n');
     let inspectCalls = 0;
     const inspectExec = vi.fn(async (id: string): Promise<DockerExecInfo> => {
       inspectCalls += 1;

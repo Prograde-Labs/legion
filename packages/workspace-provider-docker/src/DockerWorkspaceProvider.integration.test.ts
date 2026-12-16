@@ -156,6 +156,76 @@ async function cleanupWorkspace(h: Harness, instanceId: string): Promise<void> {
 }
 
 describeDocker('Docker workspace provider integration', () => {
+  dockerIt('stops the reported container PID and escalates timed out execs', async () => {
+    const h = await harness();
+    try {
+      const { session, instance } = await createStarted(h, {});
+      const exec = session.exec!;
+      const handle = await exec.start!('sh', {
+        args: ['-c', 'echo $$ > pid; exec sleep 30'],
+        tty: true,
+      });
+      const pid = Number((await session.fs.read('pid')).data.toString());
+      expect(handle.pid).toBe(pid);
+      await exec.stop!(handle.id, { graceMs: 250 });
+      expect((await exec.exec('test', { args: ['!', '-d', `/proc/${pid}`] })).exitCode).toBe(0);
+      const result = await exec.exec('sh', {
+        args: ['-c', `trap '' TERM; echo $$; exec sleep 30`],
+        timeoutMs: 300,
+      });
+      expect(result.timedOut).toBe(true);
+      expect(result.stdout.trim()).toMatch(/^\d+$/);
+      expect(
+        (await exec.exec('test', { args: ['!', '-d', `/proc/${result.stdout.trim()}`] })).exitCode,
+      ).toBe(0);
+      await cleanupWorkspace(h, instance.id);
+    } finally {
+      await closeHarness(h);
+    }
+  });
+  dockerIt(
+    'terminates a TERM-resistant setup command on timeout',
+    async () => {
+      const h = await harness();
+      try {
+        await expect(
+          createStarted(h, { setupTimeoutMs: 300 }, { setup: [`trap '' TERM; exec sleep 20`] }),
+        ).rejects.toThrow('timed out after 300ms');
+      } finally {
+        await closeHarness(h);
+      }
+    },
+    15000,
+  );
+  dockerIt('cleans up the abandoned Docker exec on reopen', async () => {
+    const h = await harness();
+    const pm = new ProcessManager({ storage: h.storage, workspaceRoot: h.root });
+    try {
+      const { session, instance } = await createStarted(h, {});
+      const handle = await session.exec!.start!('sleep', { args: ['30'] });
+      await pm.reconcileOnStartup();
+      const registry = await createWorkspaceRegistry({
+        collectiveRoot: h.root,
+        storage: h.storage,
+        processManager: pm,
+        providers: [
+          { name: 'docker', kind: 'docker', module: providerModule, options: { socketPath } },
+        ],
+      });
+      try {
+        expect(
+          (await session.exec!.exec('test', { args: ['!', '-d', `/proc/${handle.pid}`] })).exitCode,
+        ).toBe(0);
+        expect((await h.processManager.inspect(handle.id))?.status).not.toBe('running');
+      } finally {
+        await registry.close();
+      }
+      await cleanupWorkspace(h, instance.id);
+    } finally {
+      await pm.shutdown();
+      await closeHarness(h);
+    }
+  });
   dockerIt(
     'covers lifecycle, setup-once, filesystem, exec, processes, and managed-volume cleanup',
     async () => {

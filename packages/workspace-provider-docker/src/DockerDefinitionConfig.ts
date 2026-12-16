@@ -156,6 +156,11 @@ const RESERVED_HOST_CONFIG_KEYS = [
   'ExtraHosts',
   'Links',
 ];
+// Unicode simple folding matches Go encoding/json, including long s.
+const RESERVED_HOST_CONFIG_PATTERN = new RegExp(
+  `^(?:${RESERVED_HOST_CONFIG_KEYS.join('|')})$`,
+  'iu',
+);
 
 function parseNetworkMode(value: unknown): DockerNetworkMode {
   if (value === undefined) return 'none';
@@ -616,8 +621,8 @@ export function resolveDockerDefinition(
   let hostConfig: Record<string, unknown> = {};
   if (rawHostConfig !== undefined) {
     if (!isRecord(rawHostConfig)) fail('hostConfig must be an object');
-    for (const key of RESERVED_HOST_CONFIG_KEYS) {
-      if (Object.prototype.hasOwnProperty.call(rawHostConfig, key)) {
+    for (const key of Object.keys(rawHostConfig)) {
+      if (RESERVED_HOST_CONFIG_PATTERN.test(key)) {
         fail(`hostConfig.${key} is a reserved provider-owned key`);
       }
     }

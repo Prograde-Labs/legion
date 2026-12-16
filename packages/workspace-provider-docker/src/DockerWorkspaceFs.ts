@@ -130,8 +130,11 @@ export class DockerWorkspaceFs implements WorkspaceFs {
     if (info.type !== 'directory') {
       throw fsError('ENOTDIR', `Not a directory: ${path}`);
     }
-    const tar = await this.getArchiveAt(target, `list ${path}`);
-    return listArchive(tar, target);
+    try {
+      return await listArchive(await this.client.streamArchive(this.containerId, target), target);
+    } catch (error) {
+      throw this.mapClientError(error, `list ${path}`);
+    }
   }
 
   async read(

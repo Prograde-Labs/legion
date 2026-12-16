@@ -1,3 +1,9 @@
+import {
+  identifiedCommand,
+  readIdentity,
+  readStartTime,
+  type DockerExecIdentity,
+} from './DockerExecIdentity.js';
 import type { DockerClient, DockerExecInfo, DockerExecSession } from './DockerClient.js';
 
 export interface DockerCommandResult {
@@ -18,7 +24,7 @@ export interface DockerCommandRunner {
       stdin?: Buffer | string;
     },
   ): Promise<DockerCommandResult>;
-  signal(pid: number, signal: 'SIGTERM' | 'SIGKILL'): Promise<void>;
+  signal(pid: number, signal: 'SIGTERM' | 'SIGKILL', ticks: string): Promise<void>;
 }
 
 export class DockerShellSignalError extends Error {
@@ -109,10 +115,13 @@ export class DockerShellRunner implements DockerCommandRunner {
     return this.execute(script, opts, 'escalate');
   }
 
-  async signal(pid: number, signal: 'SIGTERM' | 'SIGKILL'): Promise<void> {
-    if (!Number.isInteger(pid) || pid <= 0) throw new Error('Invalid container process id');
+  async signal(pid: number, signal: 'SIGTERM' | 'SIGKILL', ticks: string): Promise<void> {
+    if (!Number.isSafeInteger(pid) || pid <= 1 || !/^\d{1,20}$/.test(ticks))
+      throw new Error('Invalid container process id');
     const result = await this.execute(
-      `kill -s ${signal.replace(/^SIG/, '')} ${pid}`,
+      `${readStartTime}
+start_time ${pid} && [ "$ticks" = '${ticks}' ] || { echo 'No such process or identity changed' >&2; exit 1; }
+kill -s ${signal.replace(/^SIG/, '')} ${pid}`,
       { cwd: '/', timeoutMs: SIGNAL_TIMEOUT_MS },
       'reject',
     );
@@ -130,19 +139,21 @@ export class DockerShellRunner implements DockerCommandRunner {
   ): Promise<DockerCommandResult> {
     const stdin = opts?.stdin;
     const withStdin = stdin !== undefined;
+    const managed = timeoutMode === 'escalate' && (opts?.timeoutMs ?? 0) > 0;
     const { id } = await this.client.createExec({
       containerId: this.containerId,
-      cmd: this.cmd(script),
+      cmd: managed ? identifiedCommand(this.shell, this.cmd(script)) : this.cmd(script),
       workingDir: opts?.cwd,
       env: formatDockerEnv({ ...this.baseEnv, ...opts?.env }),
       tty: false,
       attachStdin: withStdin,
     });
     const session = await this.client.startExec(id, { tty: false, stdin: withStdin });
+    const identity = managed ? await readIdentity(session) : undefined;
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const resultPromise = this.collectResult(id, session, abort.signal);
+      const resultPromise = this.collectResult(id, session, abort.signal, identity?.pid ?? 0);
       const stdinPromise = withStdin
         ? this.writeStdin(session, Buffer.isBuffer(stdin) ? stdin : Buffer.from(stdin))
         : Promise.resolve();
@@ -161,11 +172,20 @@ export class DockerShellRunner implements DockerCommandRunner {
         }),
       ]);
       if (outcome.kind === 'result') return outcome.result;
-      if (timeoutMode === 'reject') {
+      if (!identity) {
         throw new Error(`Command timed out after ${timeoutMs}ms`);
       }
-      const termination = this.terminateExec(id);
-      const [result] = await Promise.all([resultPromise, termination]);
+      await this.terminateExec(id, identity);
+      // Descendants may keep inherited stdout open after the exec exits.
+      const result = await Promise.race([
+        resultPromise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error('Timed out draining Docker exec output')),
+            KILL_GRACE_MS,
+          );
+        }),
+      ]);
       return { ...result, timedOut: true };
     } finally {
       if (timer) clearTimeout(timer);
@@ -214,6 +234,7 @@ export class DockerShellRunner implements DockerCommandRunner {
     execId: string,
     session: DockerExecSession,
     abortSignal: AbortSignal,
+    pid: number,
   ): Promise<DockerCommandResult> {
     return Promise.all([
       collect(session.stdout),
@@ -224,43 +245,33 @@ export class DockerShellRunner implements DockerCommandRunner {
       stdout,
       stderr,
       timedOut: false,
-      pid: info.pid,
+      pid,
     }));
   }
 
-  private async terminateExec(execId: string): Promise<void> {
-    const initial = await this.client.inspectExec(execId);
-    if (!initial.running) return;
-    if (!Number.isInteger(initial.pid) || initial.pid <= 0) {
-      throw new Error('Timed out command is running without a valid process id');
+  async terminateExec(execId: string, identity: DockerExecIdentity, force = false): Promise<void> {
+    if (!(await this.client.inspectExec(execId)).running) return;
+    const signals = force ? (['SIGKILL'] as const) : (['SIGTERM', 'SIGKILL'] as const);
+    for (const signal of signals) {
+      try {
+        await this.signal(identity.pid, signal, identity.ticks);
+      } catch (error) {
+        if ((await this.client.inspectExec(execId)).running) throw error;
+        return;
+      }
+      if (
+        await this.waitForExitWithin(
+          execId,
+          signal === 'SIGTERM' ? TERMINATION_GRACE_MS : KILL_GRACE_MS,
+        )
+      )
+        return;
     }
-    try {
-      await this.signal(initial.pid, 'SIGTERM');
-    } catch (error) {
-      if (error instanceof DockerShellSignalError && error.processMissing) return;
-      const current = await this.client.inspectExec(execId);
-      if (current.running) throw error;
-      return;
-    }
-    const exitedAfterTerm = await this.waitForExitWithin(execId, TERMINATION_GRACE_MS);
-    if (exitedAfterTerm) return;
-    const current = await this.client.inspectExec(execId);
-    if (!current.running) return;
-    if (!Number.isInteger(current.pid) || current.pid <= 0) {
-      throw new Error('Timed out command is running without a valid process id');
-    }
-    try {
-      await this.signal(current.pid, 'SIGKILL');
-    } catch (error) {
-      if (error instanceof DockerShellSignalError && error.processMissing) return;
-      const latest = await this.client.inspectExec(execId);
-      if (latest.running) throw error;
-      return;
-    }
-    const exitedAfterKill = await this.waitForExitWithin(execId, KILL_GRACE_MS);
-    if (!exitedAfterKill) {
-      throw new Error(`Timed out command process ${current.pid} did not exit after SIGKILL`);
-    }
+    throw new Error(`Docker exec process ${identity.pid} did not exit after SIGKILL`);
+  }
+
+  identifiedCommand(argv: string[]) {
+    return identifiedCommand(this.shell, argv);
   }
 
   private async waitForExit(execId: string, abortSignal: AbortSignal): Promise<DockerExecInfo> {

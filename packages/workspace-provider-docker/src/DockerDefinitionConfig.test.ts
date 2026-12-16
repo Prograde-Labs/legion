@@ -248,3 +248,12 @@ it('fails closed when bind path canonicalization hits an unexpected realpath err
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it.each(['bInDs', 'Bindſ', 'mounts', 'VOLUMESFROM', 'autoREMOVE', 'networkMode', 'PortBindingS'])(
+  'rejects reserved hostConfig.%s',
+  (key) => {
+    expect(() =>
+      resolveDockerDefinition(def({ hostConfig: { [key]: true } }, { image: 'x' }), 'docker'),
+    ).toThrow('reserved');
+  },
+);

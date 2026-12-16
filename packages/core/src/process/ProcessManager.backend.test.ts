@@ -148,3 +148,51 @@ it('collects backend output for one-shot execute and stops on timeout', async ()
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it('propagates failed backend termination on timeout', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'legion-backend-'));
+  const manager = new ProcessManager({ storage: new MemoryStorage(), workspaceRoot: root });
+  try {
+    await expect(
+      manager.executeBackend(
+        { command: 'slow' },
+        'alice',
+        async (ctx) => {
+          const b = backend(ctx);
+          const stop = b.stop;
+          let failed = false;
+          b.stop = async (opts) => {
+            if (!failed) {
+              failed = true;
+              throw new Error('termination failed');
+            }
+            await stop(opts);
+          };
+          return b;
+        },
+        { timeoutMs: 10 },
+      ),
+    ).rejects.toThrow('termination failed');
+  } finally {
+    await manager.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('does not treat backend errors as confirmed stops', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'legion-backend-'));
+  const manager = new ProcessManager({ storage: new MemoryStorage(), workspaceRoot: root });
+  try {
+    const handle = await manager.startBackend({ command: 'slow' }, 'alice', async (ctx) => ({
+      ...backend(ctx),
+      async stop() {
+        ctx.error(new Error('lost transport'));
+      },
+    }));
+    await expect(manager.stop(handle.id)).rejects.toThrow('lost transport');
+    expect(manager.get(handle.id)?.status).toBe('abandoned');
+  } finally {
+    await manager.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+});

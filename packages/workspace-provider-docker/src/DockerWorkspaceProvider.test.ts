@@ -85,7 +85,15 @@ function fakeDocker() {
       }
       return {
         stdin: new PassThrough(),
-        stdout: Readable.from(outcome.stdout ? [Buffer.from(outcome.stdout)] : []),
+        stdout: Readable.from(
+          [
+            Buffer.from(
+              (record.spec.cmd.includes('legion-exec') ? 'legion:10:12345\n' : '') +
+                (outcome.stdout ?? ''),
+            ),
+          ],
+          { objectMode: false },
+        ),
         stderr: Readable.from(outcome.stderr ? [Buffer.from(outcome.stderr)] : []),
         close: () => undefined,
       };
@@ -97,6 +105,7 @@ function fakeDocker() {
       pid: 10,
     })),
     resizeExec: vi.fn(async () => undefined),
+    streamArchive: vi.fn(async () => Readable.from([])),
     getArchive: vi.fn(async () => Buffer.alloc(0)),
     putArchive: vi.fn(async () => undefined),
     headArchive: vi.fn(async () => null),
@@ -228,7 +237,7 @@ it('reconciles running, stopped, missing, unsupported, and unavailable container
     state: 'stopped',
     message: '',
   });
-  fake.containers.set(id!, { ...fake.containers.get(id)!, running: false, status: 'paused' });
+  fake.containers.set(id!, { ...fake.containers.get(id)!, running: true, status: 'paused' });
   await expect(docker.open(ws)).rejects.toMatchObject({
     code: 'workspace_provider_state',
     state: 'error',
@@ -307,7 +316,8 @@ it('signals abandoned processes once per container when opening a running worksp
   const fake = fakeDocker();
   const processManager = {
     list: vi.fn(async () => [
-      { id: 'p1', pid: 42 },
+      { id: 'p1', pid: 42, backendIdentity: 'docker:abc:12345' },
+      { id: 'legacy', pid: 42 },
       { id: 'p2', pid: 0 },
     ]),
   } as unknown as ProcessManager;
@@ -320,8 +330,15 @@ it('signals abandoned processes once per container when opening a running worksp
   const [id] = [...fake.containers.keys()];
   fake.containers.set(id!, { ...fake.containers.get(id)!, running: true, status: 'running' });
   const ws = instance(ref.providerState!);
+  const inspect = fake.client.inspectExec;
+  let checks = 0;
+  fake.client.inspectExec = async (execId) =>
+    execId === 'abc'
+      ? { id: execId, pid: 999, running: ++checks === 1, exitCode: null }
+      : inspect(execId);
   await docker.open(ws);
   await docker.open(ws);
+  expect(checks).toBe(2);
   expect(processManager.list).toHaveBeenCalledTimes(1);
   expect(processManager.list).toHaveBeenCalledWith({
     workspaceId: 'ws-1',

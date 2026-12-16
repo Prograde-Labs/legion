@@ -17,6 +17,8 @@ export interface ProcessMeta {
   startedAt: string; // ISO-8601
   startedByParticipantId: string;
   pid: number;
+  /** Opaque backend identity for safe reconciliation after restart. */
+  backendIdentity?: string;
   status: ProcessStatus;
   exitCode: number | null;
   exitedAt: string | null; // ISO-8601; null if running or abandoned without clean exit
@@ -35,6 +37,8 @@ export interface ProcessHandle {
   startedAt: string;
   startedByParticipantId: string;
   pid: number;
+  /** Opaque backend identity for safe reconciliation after restart. */
+  backendIdentity?: string;
   status: ProcessStatus;
   exitCode: number | null;
   exitedAt: string | null;

@@ -96,6 +96,7 @@ export class ProcessManager {
       startedAt: meta.startedAt,
       startedByParticipantId: meta.startedByParticipantId,
       pid: meta.pid,
+      ...(meta.backendIdentity ? { backendIdentity: meta.backendIdentity } : {}),
       status: meta.status,
       exitCode: meta.exitCode,
       exitedAt: meta.exitedAt,
@@ -349,6 +350,7 @@ export class ProcessManager {
     }
     entry.backend = backend;
     meta.pid = backend.pid;
+    if (backend.backendIdentity) meta.backendIdentity = backend.backendIdentity;
     meta.status = 'running';
     await writeMeta(this.storage, meta);
     this.live.set(id, entry);
@@ -485,8 +487,9 @@ export class ProcessManager {
         exitPromise.then(() => 'exited' as const),
         new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 3000)),
       ]);
+      if (entry.backendFailure) throw entry.backendFailure.error;
       if (result === 'timeout' && entry.meta.exitedAt == null) {
-        await this.finishEntry(entry, 'killed', null, signal);
+        throw new Error(`Backend did not confirm process ${id} exit`);
       }
       return;
     }
@@ -617,7 +620,8 @@ export class ProcessManager {
     let stopFailed = false;
     try {
       await this.stop(id, { signal: 'SIGTERM', graceMs: 5000 });
-    } catch {
+    } catch (error) {
+      if (entry.backend && entry.meta.exitedAt == null) throw error;
       // Process may have exited between the race and stop — best effort.
       stopFailed = true;
     }
@@ -933,7 +937,8 @@ export class ProcessManager {
           } catch {
             // best-effort
           }
-          await this.finishEntry(entry, 'killed', null, 'SIGKILL').catch(() => undefined);
+          if (entry.meta.exitedAt == null)
+            await this.finishEntry(entry, 'abandoned', null, null).catch(() => undefined);
           continue;
         }
         try {

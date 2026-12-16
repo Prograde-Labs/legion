@@ -113,7 +113,7 @@ it('demuxes non-TTY exec frames split across chunks', async () => {
 
   await expect(stdoutPromise).resolves.toEqual(Buffer.from('hello'));
   await expect(stderrPromise).resolves.toEqual(Buffer.from('err'));
-  expect(start).toHaveBeenCalledWith({ hijack: true, stdin: false });
+  expect(start).toHaveBeenCalledWith({ hijack: true, stdin: false, Tty: false });
 });
 
 it('parses the first tar header in headArchive and does not read the payload', async () => {

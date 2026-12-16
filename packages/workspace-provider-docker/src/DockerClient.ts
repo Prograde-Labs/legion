@@ -52,6 +52,7 @@ export interface DockerExecInfo {
   id: string;
   running: boolean;
   exitCode: number | null;
+  /** Daemon namespace only; never use as a container signal target. */
   pid: number;
 }
 
@@ -84,6 +85,7 @@ export interface DockerClient {
   startExec(execId: string, opts: { tty: boolean; stdin: boolean }): Promise<DockerExecSession>;
   inspectExec(execId: string): Promise<DockerExecInfo>;
   resizeExec(execId: string, cols: number, rows: number): Promise<void>;
+  streamArchive(containerId: string, path: string): Promise<Readable>;
   getArchive(containerId: string, path: string): Promise<Buffer>;
   putArchive(containerId: string, path: string, tar: Buffer): Promise<void>;
   headArchive(containerId: string, path: string): Promise<DockerArchiveStat | null>;

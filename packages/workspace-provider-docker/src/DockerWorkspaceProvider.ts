@@ -412,7 +412,7 @@ export class DockerWorkspaceProvider implements WorkspaceProvider {
     if (!this.ownsContainer(info, state)) {
       throw new WorkspaceProviderReconcileError('error', this.ownershipMessage(state));
     }
-    if (!info.running) {
+    if (!info.running || info.status !== 'running') {
       if (info.status === 'created' || info.status === 'exited' || info.status === 'stopped') {
         throw new WorkspaceProviderReconcileError('stopped', '');
       }
@@ -468,9 +468,16 @@ export class DockerWorkspaceProvider implements WorkspaceProvider {
         limit: 1000,
       });
       for (const handle of handles) {
-        if (handle.pid > 0) {
+        // Legacy handles stored daemon PIDs. Never signal without both the
+        // original Docker exec and its in-container start time.
+        const identity = /^docker:([a-f0-9]+):(\d{1,20})$/.exec(handle.backendIdentity ?? '');
+        if (identity && handle.pid > 1) {
           try {
-            await runner.signal(handle.pid, 'SIGKILL');
+            await runner.terminateExec(
+              identity[1]!,
+              { pid: handle.pid, ticks: identity[2]! },
+              true,
+            );
           } catch {
             // Best-effort cleanup of abandoned container processes.
           }

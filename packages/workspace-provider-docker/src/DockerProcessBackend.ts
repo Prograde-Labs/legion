@@ -1,3 +1,4 @@
+import { readIdentity, type DockerExecIdentity } from './DockerExecIdentity.js';
 import type { Readable } from 'node:stream';
 import type {
   ProcessBackend,
@@ -10,11 +11,9 @@ import type {
   DockerExecSession,
   DockerExecSpec,
 } from './DockerClient.js';
-import { DockerShellSignalError } from './DockerShellRunner.js';
 import type { DockerShellRunner } from './DockerShellRunner.js';
 
 const EXEC_INSPECT_INTERVAL_MS = 50;
-const PID_POLL_ATTEMPTS = 20;
 const STOP_WAIT_MS = 2000;
 
 function delay(ms: number): Promise<void> {
@@ -45,7 +44,12 @@ function waitForExitOrTimeout(promise: Promise<void>, timeoutMs: number): Promis
 }
 
 export class DockerProcessBackend implements ProcessBackend {
-  pid = 0;
+  get pid() {
+    return this.identity.pid;
+  }
+  get backendIdentity() {
+    return `docker:${this.execId}:${this.identity.ticks}`;
+  }
   private finished = false;
   private exitSignal: string | null = null;
   private remainingStreams = 0;
@@ -59,6 +63,7 @@ export class DockerProcessBackend implements ProcessBackend {
     private readonly tty: boolean,
     private readonly context: ProcessBackendContext,
     private readonly runner: DockerShellRunner,
+    private readonly identity: DockerExecIdentity,
   ) {
     this.exitPromise = new Promise<void>((resolve) => {
       this.resolveExit = resolve;
@@ -85,17 +90,6 @@ export class DockerProcessBackend implements ProcessBackend {
     }
   }
 
-  async initialisePid(): Promise<void> {
-    for (let attempt = 0; attempt < PID_POLL_ATTEMPTS; attempt += 1) {
-      const info = await this.client.inspectExec(this.execId);
-      if (!info.running || info.pid !== 0) {
-        this.pid = info.pid;
-        return;
-      }
-      if (attempt < PID_POLL_ATTEMPTS - 1) await delay(EXEC_INSPECT_INTERVAL_MS);
-    }
-  }
-
   async writeInput(data: string, eof = false): Promise<void> {
     if (data.length > 0) {
       await new Promise<void>((resolve, reject) => {
@@ -116,34 +110,34 @@ export class DockerProcessBackend implements ProcessBackend {
   async stop(opts?: { signal?: 'SIGTERM' | 'SIGKILL'; graceMs?: number }): Promise<void> {
     if (this.finished) return;
     const signal = opts?.signal ?? 'SIGTERM';
-    const graceMs = opts?.graceMs ?? 5000;
     this.exitSignal = signal;
-    await this.signalBestEffort(signal);
-    if (signal === 'SIGTERM') {
-      await waitForExitOrTimeout(this.exitPromise, graceMs);
-      if (!this.finished) {
-        this.exitSignal = 'SIGKILL';
-        await this.signalBestEffort('SIGKILL');
-        await waitForExitOrTimeout(this.exitPromise, STOP_WAIT_MS);
+    try {
+      await this.signalIfRunning(signal);
+      if (signal === 'SIGTERM') {
+        await waitForExitOrTimeout(this.exitPromise, opts?.graceMs ?? 5000);
+        if (!this.finished) {
+          this.exitSignal = 'SIGKILL';
+          await this.signalIfRunning('SIGKILL');
+        }
       }
-    } else {
       await waitForExitOrTimeout(this.exitPromise, STOP_WAIT_MS);
+      if (!this.finished) {
+        if ((await this.client.inspectExec(this.execId)).running)
+          throw new Error(`Docker exec ${this.execId} did not exit after SIGKILL`);
+        await this.finishFromInspect();
+      }
+    } catch (error) {
+      this.exitSignal = null;
+      throw error;
     }
   }
 
-  private async signalBestEffort(signal: 'SIGTERM' | 'SIGKILL'): Promise<void> {
-    if (this.pid <= 0) return;
+  private async signalIfRunning(signal: 'SIGTERM' | 'SIGKILL') {
+    if (!(await this.client.inspectExec(this.execId)).running) return;
     try {
-      await this.runner.signal(this.pid, signal);
+      await this.runner.signal(this.pid, signal, this.identity.ticks);
     } catch (error) {
-      if (error instanceof DockerShellSignalError && error.processMissing) return;
-      let stillRunning = false;
-      try {
-        stillRunning = (await this.client.inspectExec(this.execId)).running;
-      } catch {
-        stillRunning = false;
-      }
-      if (stillRunning) throw error;
+      if ((await this.client.inspectExec(this.execId)).running) throw error;
     }
   }
 
@@ -185,10 +179,21 @@ export async function startDockerProcess(
   context: ProcessBackendContext,
   runner: DockerShellRunner,
 ): Promise<DockerProcessBackend> {
-  const { id } = await client.createExec({ ...spec, containerId });
+  const { id } = await client.createExec({
+    ...spec,
+    containerId,
+    cmd: runner.identifiedCommand(spec.cmd),
+  });
   const session = await client.startExec(id, { tty: spec.tty, stdin: spec.attachStdin });
-  const backend = new DockerProcessBackend(client, id, session, spec.tty, context, runner);
+  const backend = new DockerProcessBackend(
+    client,
+    id,
+    session,
+    spec.tty,
+    context,
+    runner,
+    await readIdentity(session),
+  );
   backend.attach();
-  await backend.initialisePid();
   return backend;
 }

@@ -250,7 +250,7 @@ export class DockerodeDockerClient implements DockerClient {
     opts: { tty: boolean; stdin: boolean },
   ): Promise<DockerExecSession> {
     const exec = this.getExec(execId);
-    const stream = await exec.start({ hijack: true, stdin: opts.stdin });
+    const stream = await exec.start({ hijack: true, stdin: opts.stdin, Tty: opts.tty });
 
     if (opts.tty) {
       return {
@@ -333,8 +333,11 @@ export class DockerodeDockerClient implements DockerClient {
     await this.getExec(execId).resize({ h: rows, w: cols });
   }
 
+  async streamArchive(containerId: string, path: string): Promise<Readable> {
+    return (await this.getContainer(containerId).getArchive({ path })) as Readable;
+  }
   async getArchive(containerId: string, path: string): Promise<Buffer> {
-    const stream = await this.getContainer(containerId).getArchive({ path });
+    const stream = await this.streamArchive(containerId, path);
     return await new Promise<Buffer>((resolve, reject) => {
       const chunks: Buffer[] = [];
       stream.on('data', (chunk: Buffer | string) => {

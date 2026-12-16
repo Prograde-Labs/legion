@@ -1,3 +1,5 @@
+import type { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { posix } from 'node:path';
 import * as tar from 'tar-stream';
 
@@ -64,25 +66,54 @@ export async function extractFile(tarBuffer: Buffer): Promise<{ name: string; da
 }
 
 export async function listArchive(
-  tarBuffer: Buffer,
+  source: Readable,
   directoryPath: string,
+  { maxBytes = 512 * 1024 * 1024, maxEntries = 100_000, maxNameBytes = 16 * 1024 * 1024 } = {},
 ): Promise<ArchiveListEntry[]> {
   const rootName = posix.basename(posix.normalize(directoryPath));
-  const entries = await archiveEntries(tarBuffer);
+  let bytes = 0;
+  let count = 0;
+  let nameBytes = 0;
+  const extract = tar.extract();
   const segments = new Map<
     string,
     { ownType: ArchiveEntry['type'] | undefined; hasDescendant: boolean }
   >();
-  for (const entry of entries) {
-    let name = entry.name;
-    if (name === rootName || name === rootName + '/') continue;
+  extract.on('entry', (header, body, next) => {
+    if (++count > maxEntries) {
+      next(new Error('Directory listing limit exceeded: too many entries'));
+      return;
+    }
+    nameBytes += Buffer.byteLength(header.name);
+    if (nameBytes > maxNameBytes) {
+      next(new Error('Directory listing limit exceeded: too much path metadata'));
+      return;
+    }
+    record(header.name, mapType(header.type));
+    body.on('end', next);
+    body.resume();
+  });
+  await pipeline(
+    source,
+    async function* (chunks) {
+      for await (const chunk of chunks) {
+        bytes += chunk.length;
+        if (bytes > maxBytes)
+          throw new Error('Directory listing limit exceeded: archive too large');
+        yield chunk;
+      }
+    },
+    extract,
+  );
+  function record(name: string, type: ArchiveEntry['type']) {
+    if (name === rootName || name === rootName + '/') return;
     if (name.startsWith(rootName + '/')) name = name.slice(rootName.length + 1);
-    const segment = name.split('/')[0];
-    if (!segment) continue;
+    const segment = name.split('/', 1)[0];
+    if (!segment) return;
     const isOwnEntry = name === segment || name === segment + '/';
     const current = segments.get(segment) ?? { ownType: undefined, hasDescendant: false };
     if (isOwnEntry) {
-      current.ownType = entry.type;
+      current.ownType = type;
     } else {
       current.hasDescendant = true;
     }
