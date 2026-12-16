@@ -6,7 +6,7 @@ import {
   WorkspaceProviderReconcileError,
   WorkspaceProviderUnavailableError,
   WorkspaceValidationError,
-} from '../../errors.js';
+} from '@legion-collective/core';
 import { mapDockerError } from './DockerErrors.js';
 
 it('preserves workspace errors and maps daemon connection/runtime failures', () => {

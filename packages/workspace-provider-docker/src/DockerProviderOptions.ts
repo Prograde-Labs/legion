@@ -1,5 +1,5 @@
 import { posix } from 'node:path';
-import { WorkspaceValidationError } from '../../errors.js';
+import { WorkspaceValidationError } from '@legion-collective/core';
 import type { DockerWorkspaceProviderOptions } from './DockerWorkspaceProvider.js';
 
 export function resolveDockerProviderOptions(

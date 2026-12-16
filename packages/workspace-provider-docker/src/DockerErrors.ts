@@ -6,7 +6,7 @@ import {
   WorkspaceProviderReconcileError,
   WorkspaceProviderUnavailableError,
   WorkspaceValidationError,
-} from '../../errors.js';
+} from '@legion-collective/core';
 
 const UNAVAILABLE_CODES = new Set([
   'ENOENT',

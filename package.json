@@ -10,6 +10,7 @@
   "workspaces": [
     "packages/types",
     "packages/core",
+    "packages/workspace-provider-docker",
     "packages/runtime",
     "packages/web",
     "packages/e2e"

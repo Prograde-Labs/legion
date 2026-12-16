@@ -1,4 +1,4 @@
-import { WorkspaceCapabilityError } from '../../errors.js';
+import { WorkspaceCapabilityError } from '@legion-collective/core';
 
 export interface DockerProviderState {
   providerKey: string;

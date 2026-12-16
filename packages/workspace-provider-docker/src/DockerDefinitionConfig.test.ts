@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { WorkspaceDefinition } from '@legion-collective/types';
-import { WorkspaceValidationError } from '../../errors.js';
+import { WorkspaceValidationError } from '@legion-collective/core';
 import { assertBindAllowed, resolveDockerDefinition } from './DockerDefinitionConfig.js';
 
 const def = (

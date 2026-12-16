@@ -1,5 +1,5 @@
 import { posix } from 'node:path';
-import { WorkspaceCapabilityError } from '../../errors.js';
+import { WorkspaceCapabilityError } from '@legion-collective/core';
 import type { DockerCommandRunner } from './DockerShellRunner.js';
 
 export function shellQuote(value: string): string {

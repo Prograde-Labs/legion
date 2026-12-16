@@ -8,8 +8,8 @@ import type {
   WorkspaceProviderCapabilities,
   WorkspaceSession,
 } from '@legion-collective/types';
-import type { ProcessManager } from '../../../process/ProcessManager.js';
-import { WorkspaceCapabilityError, WorkspaceProviderReconcileError } from '../../errors.js';
+import type { ProcessManager } from '@legion-collective/core';
+import { WorkspaceCapabilityError, WorkspaceProviderReconcileError } from '@legion-collective/core';
 import type { DockerClient, DockerContainerInfo } from './DockerClient.js';
 import { buildDockerCreatePlan } from './DockerCreatePlan.js';
 import {

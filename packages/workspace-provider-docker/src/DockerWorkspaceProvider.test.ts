@@ -1,6 +1,6 @@
 import { PassThrough, Readable } from 'node:stream';
 import { vi } from 'vitest';
-import type { ProcessManager } from '../../../process/ProcessManager.js';
+import type { ProcessManager } from '@legion-collective/core';
 import type { WorkspaceDefinition, WorkspaceInstance } from '@legion-collective/types';
 import type {
   DockerClient,
@@ -9,7 +9,7 @@ import type {
   DockerExecInfo,
   DockerExecSpec,
 } from './DockerClient.js';
-import { WorkspaceProviderReconcileError } from '../../errors.js';
+import { WorkspaceProviderReconcileError } from '@legion-collective/core';
 import { DockerWorkspaceProvider } from './DockerWorkspaceProvider.js';
 
 type ExecOutcome = { exitCode: number | null; stdout?: string; stderr?: string };

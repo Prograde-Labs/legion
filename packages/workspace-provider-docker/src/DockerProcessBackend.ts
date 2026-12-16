@@ -3,7 +3,7 @@ import type {
   ProcessBackend,
   ProcessBackendContext,
   ProcessOutputStream,
-} from '../../../process/ProcessBackend.js';
+} from '@legion-collective/core';
 import type {
   DockerClient,
   DockerExecInfo,

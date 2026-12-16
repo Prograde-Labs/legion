@@ -7,10 +7,10 @@ import type {
   WorkspaceDefinition,
   WorkspaceInstance,
 } from '@legion-collective/types';
-import { ProcessManager } from '../../../process/ProcessManager.js';
-import { MemoryStorage } from '../../../storage/MemoryStorage.js';
-import { createWorkspaceRegistry } from '../../createWorkspaceRegistry.js';
-import type { WorkspaceRegistry } from '../../WorkspaceRegistry.js';
+import { ProcessManager } from '@legion-collective/core';
+import { MemoryStorage } from '@legion-collective/core';
+import { createWorkspaceRegistry } from '@legion-collective/core';
+import type { WorkspaceRegistry } from '@legion-collective/core';
 import { DockerodeDockerClient } from './DockerodeDockerClient.js';
 import { resolveDockerProviderOptions } from './DockerProviderOptions.js';
 

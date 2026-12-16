@@ -8,7 +8,7 @@ import type {
   WorkspaceOutputChunk,
   WorkspaceSession,
 } from '@legion-collective/types';
-import type { ProcessManager } from '../../../process/ProcessManager.js';
+import type { ProcessManager } from '@legion-collective/core';
 import type { DockerClient, DockerExecSpec } from './DockerClient.js';
 import { resolveContainerPath } from './DockerPaths.js';
 import { startDockerProcess } from './DockerProcessBackend.js';

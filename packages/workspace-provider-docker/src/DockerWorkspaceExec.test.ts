@@ -1,8 +1,8 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ProcessManager } from '../../../process/ProcessManager.js';
-import { MemoryStorage } from '../../../storage/MemoryStorage.js';
+import { ProcessManager } from '@legion-collective/core';
+import { MemoryStorage } from '@legion-collective/core';
 import { DockerShellRunner } from './DockerShellRunner.js';
 import { DockerWorkspaceExec } from './DockerWorkspaceExec.js';
 import { createLocalDockerClient } from './test-support/FakeLocalDockerClient.js';

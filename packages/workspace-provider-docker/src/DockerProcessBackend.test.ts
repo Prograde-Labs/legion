@@ -1,6 +1,6 @@
 import { PassThrough } from 'node:stream';
 import { vi } from 'vitest';
-import type { ProcessBackendContext } from '../../../process/ProcessBackend.js';
+import type { ProcessBackendContext } from '@legion-collective/core';
 import type { DockerClient, DockerExecInfo, DockerExecSession } from './DockerClient.js';
 import { DockerProcessBackend } from './DockerProcessBackend.js';
 import { DockerShellSignalError } from './DockerShellRunner.js';

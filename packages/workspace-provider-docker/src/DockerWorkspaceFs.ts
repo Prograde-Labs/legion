@@ -7,8 +7,8 @@ import type {
   WorkspaceStat,
   WorkspaceWriteResult,
 } from '@legion-collective/types';
-import { withKeyedLock } from '../../../storage/keyed-lock.js';
-import { WorkspaceCapabilityError, WorkspaceConflictError } from '../../errors.js';
+import { withKeyedLock } from '@legion-collective/core';
+import { WorkspaceCapabilityError, WorkspaceConflictError } from '@legion-collective/core';
 import { extractFile, listArchive, packSingleFile } from './DockerArchive.js';
 import type { DockerClient } from './DockerClient.js';
 import { mapDockerError } from './DockerErrors.js';

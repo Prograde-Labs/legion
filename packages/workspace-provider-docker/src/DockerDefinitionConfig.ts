@@ -5,7 +5,7 @@ import type {
   DockerNetworkMode,
   WorkspaceDefinition,
 } from '@legion-collective/types';
-import { WorkspaceValidationError } from '../../errors.js';
+import { WorkspaceValidationError } from '@legion-collective/core';
 
 export interface ResolvedDockerMount {
   type: 'bind' | 'volume';

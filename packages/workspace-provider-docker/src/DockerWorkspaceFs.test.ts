@@ -12,7 +12,10 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { WorkspaceCapabilityError, WorkspaceProviderUnavailableError } from '../../errors.js';
+import {
+  WorkspaceCapabilityError,
+  WorkspaceProviderUnavailableError,
+} from '@legion-collective/core';
 import type { DockerClient } from './DockerClient.js';
 import { DockerShellRunner } from './DockerShellRunner.js';
 import { DockerWorkspaceFs } from './DockerWorkspaceFs.js';
