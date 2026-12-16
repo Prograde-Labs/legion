@@ -18,7 +18,7 @@ import {
   guardedMkdir,
   guardedRename,
 } from './guarded-file-tools.js';
-import { WorkspaceConflictError } from '../workspace/errors.js';
+import { WorkspaceConflictError, hasWorkspaceErrorCode } from '../workspace/errors.js';
 import { sessionFor } from './session.js';
 
 const legacyMutationRefused: ToolResult = {
@@ -418,7 +418,7 @@ export const fileWriteTool: Tool = {
         return {
           status: 'error',
           error: err instanceof Error ? err.message : String(err),
-          ...(err instanceof WorkspaceConflictError ? { data: { code: 'conflict' } } : {}),
+          ...(hasWorkspaceErrorCode(err, 'conflict') ? { data: { code: 'conflict' } } : {}),
         };
       }
     }

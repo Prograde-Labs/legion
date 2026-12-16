@@ -80,6 +80,18 @@ describe('LegionProcess environment resolution', () => {
     );
   });
 
+  it('uses LEGION_HOST instead of the configured loopback host', async () => {
+    vi.stubEnv('LEGION_HOST', '0.0.0.0');
+    const warn = vi.spyOn(console, 'warn');
+    try {
+      process_ = await LegionProcess.start(workspaceRoot);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('binding to 0.0.0.0'));
+    } finally {
+      warn.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   afterEach(async () => {
     await process_?.stop();
     process_ = undefined;

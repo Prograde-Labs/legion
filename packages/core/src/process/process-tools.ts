@@ -326,7 +326,7 @@ export const writeProcessInputTool: Tool = {
         const handle = await pm(ctx).inspect(a.id);
         if (!handle) return err(`Process ${a.id} not found`);
         if (handle.workspaceId) await handleSession(ctx, handle);
-        pm(ctx).resize(a.id, a.resize.cols, a.resize.rows);
+        await pm(ctx).resize(a.id, a.resize.cols, a.resize.rows);
       } else {
         const data = a.data ?? (a.eof === true ? '' : undefined);
         if (typeof data !== 'string') return err('Provide input data, EOF, or terminal dimensions');

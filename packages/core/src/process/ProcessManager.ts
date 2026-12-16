@@ -13,6 +13,12 @@ import { readMeta, writeMeta, listProcessIds } from './process-storage.js';
 import { RingBuffer } from './RingBuffer.js';
 import type { ProcessEntry } from './ProcessEntry.js';
 import type {
+  ProcessBackend,
+  ProcessBackendContext,
+  ProcessBackendStarter,
+  ProcessExitInfo,
+} from './ProcessBackend.js';
+import type {
   ProcessMeta,
   ProcessHandle,
   ProcessListFilter,
@@ -90,6 +96,7 @@ export class ProcessManager {
       startedAt: meta.startedAt,
       startedByParticipantId: meta.startedByParticipantId,
       pid: meta.pid,
+      ...(meta.backendIdentity ? { backendIdentity: meta.backendIdentity } : {}),
       status: meta.status,
       exitCode: meta.exitCode,
       exitedAt: meta.exitedAt,
@@ -123,19 +130,25 @@ export class ProcessManager {
     });
   }
 
-  private async startProcess(
+  private async createProcessEntry(
     config: SpawnConfig,
     startedByParticipantId: string,
-    onOutput?: (stream: 'stdout' | 'stderr' | 'combined', chunk: Buffer) => void,
-  ): Promise<ProcessHandle> {
+  ): Promise<{
+    id: string;
+    meta: ProcessMeta;
+    entry: ProcessEntry;
+    cwd: string;
+    args: string[];
+    tty: boolean;
+    shell: boolean;
+    emitter: EventEmitter;
+    logStream: NonNullable<ProcessEntry['logStream']>;
+  }> {
     const id = createId('proc');
     const cwd = config.cwd ?? this.workspaceRoot;
     const args = config.args ?? [];
-    const env = config.env ? { ...process.env, ...config.env } : { ...process.env };
     const tty = config.tty ?? false;
     const shell = config.shell ?? false;
-    const cols = config.cols ?? 80;
-    const rows = config.rows ?? 24;
 
     // Create storage dir
     await mkdir(join(this.workspaceRoot, '.legion', 'processes', id), { recursive: true });
@@ -173,11 +186,26 @@ export class ProcessManager {
     const entry: ProcessEntry = {
       meta,
       child: null,
+      backend: null,
       emitter,
       ringBuffer,
       logStream,
       logByteCount: 0,
     };
+
+    return { id, meta, entry, cwd, args, tty, shell, emitter, logStream };
+  }
+
+  private async startProcess(
+    config: SpawnConfig,
+    startedByParticipantId: string,
+    onOutput?: (stream: 'stdout' | 'stderr' | 'combined', chunk: Buffer) => void,
+  ): Promise<ProcessHandle> {
+    const env = config.env ? { ...process.env, ...config.env } : { ...process.env };
+    const cols = config.cols ?? 80;
+    const rows = config.rows ?? 24;
+    const { id, meta, entry, cwd, args, tty, shell, emitter, logStream } =
+      await this.createProcessEntry(config, startedByParticipantId);
 
     // Spawn
     let child: ChildProcess | IPty;
@@ -260,24 +288,140 @@ export class ProcessManager {
     return this.toHandle(meta);
   }
 
+  async startBackend(
+    config: SpawnConfig,
+    startedByParticipantId: string,
+    starter: ProcessBackendStarter,
+    onOutput?: (stream: 'stdout' | 'stderr' | 'combined', chunk: Buffer) => void,
+  ): Promise<ProcessHandle> {
+    const workspaceId = config.workspaceId;
+    if (!workspaceId)
+      return this.startBackendProcess(config, startedByParticipantId, starter, onOutput);
+    return withKeyedLock(this.workspaceLocks, workspaceId, () => {
+      if (this.removedWorkspaces.has(workspaceId))
+        throw new WorkspaceConflictError('Workspace was removed');
+      return this.startBackendProcess(config, startedByParticipantId, starter, onOutput);
+    });
+  }
+
+  private async startBackendProcess(
+    config: SpawnConfig,
+    startedByParticipantId: string,
+    starter: ProcessBackendStarter,
+    onOutput?: (stream: 'stdout' | 'stderr' | 'combined', chunk: Buffer) => void,
+  ): Promise<ProcessHandle> {
+    const { id, meta, entry, tty } = await this.createProcessEntry(config, startedByParticipantId);
+    const { emitter } = entry;
+    let started = false;
+    let finalized = false;
+    const pending: { exit: ProcessExitInfo | null; error: unknown } = { exit: null, error: null };
+    const finalize = async (status: 'exited' | 'killed' | 'abandoned', info: ProcessExitInfo) => {
+      if (finalized) return;
+      finalized = true;
+      await this.finishEntry(entry, status, info.exitCode, info.signal ?? null);
+    };
+    const context: ProcessBackendContext = {
+      output: (stream, chunk) => this.writeChunk(entry, tty ? 'combined' : stream, chunk, onOutput),
+      exited: (info) => {
+        if (!started) {
+          pending.exit = info;
+          return;
+        }
+        void finalize(info.signal ? 'killed' : 'exited', info);
+      },
+      error: (error) => {
+        if (!started) {
+          pending.error = error;
+          return;
+        }
+        if (!finalized) entry.backendFailure = { error };
+        emitter.emit('error', { id, error: String(error) });
+        void finalize('abandoned', { exitCode: null });
+      },
+    };
+    let backend: ProcessBackend;
+    try {
+      backend = await starter(context);
+    } catch (error) {
+      finalized = true;
+      await this.finishEntry(entry, 'abandoned', null, null).catch(() => undefined);
+      emitter.emit('error', { id, error: String(error) });
+      throw error;
+    }
+    entry.backend = backend;
+    meta.pid = backend.pid;
+    if (backend.backendIdentity) meta.backendIdentity = backend.backendIdentity;
+    meta.status = 'running';
+    await writeMeta(this.storage, meta);
+    this.live.set(id, entry);
+    started = true;
+    emitter.emit('started', { id, pid: meta.pid, startedAt: meta.startedAt });
+    if (pending.error !== null) {
+      entry.backendFailure = { error: pending.error };
+      emitter.emit('error', { id, error: String(pending.error) });
+      await finalize('abandoned', { exitCode: null });
+    } else if (pending.exit) {
+      await finalize(pending.exit.signal ? 'killed' : 'exited', pending.exit);
+    }
+    return this.toHandle(meta);
+  }
+
+  private writeChunk(
+    entry: ProcessEntry,
+    stream: 'stdout' | 'stderr' | 'combined',
+    chunk: Buffer,
+    onOutput?: (stream: 'stdout' | 'stderr' | 'combined', chunk: Buffer) => void,
+  ): void {
+    if (!entry.logStream) return;
+    const offset = entry.logByteCount;
+    entry.ringBuffer.push(chunk);
+    entry.logStream.write(chunk, (err) => {
+      if (err) entry.emitter.emit('error', { id: entry.meta.id, error: String(err) });
+    });
+    entry.logByteCount += chunk.length;
+    entry.emitter.emit('output', {
+      id: entry.meta.id,
+      stream,
+      data: chunk,
+      offset,
+      timestamp: nowIso(),
+    });
+    onOutput?.(stream, chunk);
+  }
+
+  private async finishEntry(
+    entry: ProcessEntry,
+    status: 'exited' | 'killed' | 'abandoned',
+    exitCode: number | null,
+    signal: string | null,
+  ): Promise<void> {
+    const meta = entry.meta;
+    if (meta.exitedAt) return;
+    const durationMs = Date.now() - new Date(meta.startedAt).getTime();
+    meta.status = status;
+    meta.exitCode = exitCode;
+    meta.exitedAt = nowIso();
+    const logStream = entry.logStream;
+    entry.logStream = null;
+    if (logStream) {
+      await new Promise<void>((resolve) => {
+        logStream.once('error', () => resolve());
+        logStream.end(() => resolve());
+      });
+    }
+    entry.child = null;
+    entry.backend = null;
+    await writeMeta(this.storage, meta).catch(() => undefined);
+    entry.emitter.emit('exited', { id: meta.id, exitCode, signal, durationMs });
+  }
+
   private attachOutputHandlers(
     entry: ProcessEntry,
     tty: boolean,
     onOutput?: (stream: 'stdout' | 'stderr' | 'combined', chunk: Buffer) => void,
   ): void {
-    const { ringBuffer, emitter } = entry;
-    const id = entry.meta.id;
-
     const onChunk = (stream: 'stdout' | 'stderr' | 'combined', chunk: Buffer): void => {
-      if (!entry.logStream) return;
-      const offset = entry.logByteCount;
-      ringBuffer.push(chunk);
-      entry.logStream.write(chunk, (err) => {
-        if (err) emitter.emit('error', { id, error: String(err) });
-      });
-      entry.logByteCount += chunk.length;
-      emitter.emit('output', { id, stream, data: chunk, offset, timestamp: nowIso() });
-      onOutput?.(stream, chunk);
+      this.writeChunk(entry, stream, chunk, onOutput);
     };
 
     if (tty) {
@@ -291,24 +435,15 @@ export class ProcessManager {
   }
 
   private attachExitHandler(entry: ProcessEntry): void {
-    const { meta, emitter } = entry;
-    const id = meta.id;
-    const startedAt = new Date(meta.startedAt).getTime();
+    const { meta } = entry;
 
     const onExit = async (
       code: number | null,
       signal: NodeJS.Signals | number | null,
     ): Promise<void> => {
       await this.drainStdio(entry.child, meta.tty);
-      const durationMs = Date.now() - startedAt;
-      meta.status = signal !== null ? 'killed' : 'exited';
-      meta.exitCode = code ?? null;
-      meta.exitedAt = nowIso();
-      entry.logStream?.end();
-      entry.logStream = null;
-      entry.child = null;
-      await writeMeta(this.storage, meta).catch(() => undefined);
-      emitter.emit('exited', { id, exitCode: code, signal, durationMs });
+      const status = signal !== null ? 'killed' : 'exited';
+      await this.finishEntry(entry, status, code ?? null, signal === null ? null : String(signal));
     };
 
     if (meta.tty) {
@@ -338,6 +473,27 @@ export class ProcessManager {
     }
     const signal = opts?.signal ?? 'SIGTERM';
     const graceMs = opts?.graceMs ?? 5000;
+
+    if (entry.backend) {
+      const exitPromise = new Promise<void>((resolve) =>
+        entry.emitter.once('exited', () => resolve()),
+      );
+      try {
+        await entry.backend.stop({ signal, graceMs });
+      } catch (error) {
+        if (entry.meta.exitedAt == null) throw error;
+      }
+      const result = await Promise.race([
+        exitPromise.then(() => 'exited' as const),
+        new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 3000)),
+      ]);
+      if (entry.backendFailure) throw entry.backendFailure.error;
+      if (result === 'timeout' && entry.meta.exitedAt == null) {
+        throw new Error(`Backend did not confirm process ${id} exit`);
+      }
+      return;
+    }
+
     const child = entry.child!;
     const tty = entry.meta.tty;
 
@@ -392,8 +548,12 @@ export class ProcessManager {
 
   async writeInput(id: string, data: string, eof = false): Promise<void> {
     const entry = this.live.get(id);
-    if (!entry || entry.meta.status !== 'running' || !entry.child) {
+    if (!entry || entry.meta.status !== 'running' || (!entry.child && !entry.backend)) {
       throw new Error(`Process ${id} is not running`);
+    }
+    if (entry.backend) {
+      await entry.backend.writeInput(data, eof);
+      return;
     }
     if (entry.meta.tty) {
       (entry.child as IPty).write(eof ? '\x04' : data);
@@ -410,14 +570,18 @@ export class ProcessManager {
     }
   }
 
-  resize(id: string, cols: number, rows: number): void {
+  resize(id: string, cols: number, rows: number): void | Promise<void> {
     const entry = this.live.get(id);
-    if (!entry || entry.meta.status !== 'running' || !entry.child) {
+    if (!entry || entry.meta.status !== 'running' || (!entry.child && !entry.backend)) {
       throw new Error(`Process ${id} is not running`);
     }
     if (!entry.meta.tty) throw new Error(`Process ${id} has no interactive terminal`);
     if (![cols, rows].every((size) => Number.isInteger(size) && size >= 1 && size <= 1000)) {
       throw new Error('Terminal dimensions must be integers from 1 through 1000');
+    }
+    if (entry.backend) {
+      if (!entry.backend.resize) throw new Error(`Process ${id} has no interactive terminal`);
+      return Promise.resolve(entry.backend.resize(cols, rows)).then(() => undefined);
     }
     (entry.child as IPty).resize(cols, rows);
   }
@@ -431,6 +595,41 @@ export class ProcessManager {
     if (!entry) throw new Error(`Process ${id} not found`);
     entry.emitter.on(event, cb);
     return () => entry.emitter.off(event, cb);
+  }
+
+  private async awaitExecution(
+    id: string,
+    entry: ProcessEntry,
+    exitPromise: Promise<{ exitCode: number | null }>,
+    timeoutMs: number,
+  ): Promise<{ exitCode: number | null; timedOut: boolean }> {
+    if (timeoutMs === 0) {
+      const { exitCode } = await exitPromise;
+      return { exitCode, timedOut: false };
+    }
+
+    const timeoutP = new Promise<'timeout'>((resolve) =>
+      setTimeout(() => resolve('timeout'), timeoutMs),
+    );
+    const result = await Promise.race([
+      exitPromise.then((r) => ({ ...r, _tag: 'exited' as const })),
+      timeoutP,
+    ]);
+    if (result !== 'timeout') return { exitCode: result.exitCode, timedOut: false };
+
+    let stopFailed = false;
+    try {
+      await this.stop(id, { signal: 'SIGTERM', graceMs: 5000 });
+    } catch (error) {
+      if (entry.backend && entry.meta.exitedAt == null) throw error;
+      // Process may have exited between the race and stop — best effort.
+      stopFailed = true;
+    }
+    // If it had already exited on its own, report its real result.
+    if (stopFailed && entry.meta.exitedAt != null) {
+      return { exitCode: entry.meta.exitCode, timedOut: false };
+    }
+    return { exitCode: null, timedOut: true };
   }
 
   async execute(
@@ -479,41 +678,66 @@ export class ProcessManager {
       cp.once('exit', (code) => resolve({ exitCode: code ?? null }));
     });
 
-    let timedOut = false;
-    let exitCode: number | null = null;
-
-    if (timeoutMs === 0) {
-      ({ exitCode } = await exitPromise);
-    } else {
-      const timeoutP = new Promise<'timeout'>((resolve) =>
-        setTimeout(() => resolve('timeout'), timeoutMs),
-      );
-      const result = await Promise.race([
-        exitPromise.then((r) => ({ ...r, _tag: 'exited' as const })),
-        timeoutP,
-      ]);
-      if (result === 'timeout') {
-        timedOut = true;
-        let stopFailed = false;
-        try {
-          await this.stop(handle.id, { signal: 'SIGTERM', graceMs: 5000 });
-        } catch {
-          // Process may have exited between the race and stop — best effort.
-          stopFailed = true;
-        }
-        // If it had already exited on its own, report its real result.
-        if (stopFailed && entry.meta.exitedAt != null) {
-          timedOut = false;
-          exitCode = entry.meta.exitCode;
-        }
-      } else {
-        exitCode = result.exitCode;
-      }
-    }
+    const { exitCode, timedOut } = await this.awaitExecution(
+      handle.id,
+      entry,
+      exitPromise,
+      timeoutMs,
+    );
 
     // Bounded drain: capture output that arrives between 'exit' and 'close'
     // without waiting indefinitely for a pipe held open by a background child.
     await this.drainStdio(child, entry.meta.tty);
+
+    return {
+      processId: handle.id,
+      exitCode,
+      stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+      stderr: Buffer.concat(stderrChunks).toString('utf8'),
+      durationMs: Date.now() - startMs,
+      timedOut,
+    };
+  }
+
+  async executeBackend(
+    config: SpawnConfig,
+    startedByParticipantId: string,
+    starter: ProcessBackendStarter,
+    opts?: { timeoutMs?: number },
+  ): Promise<ExecuteResult> {
+    const timeoutMs = opts?.timeoutMs ?? 60_000;
+    const startMs = Date.now();
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+
+    const handle = await this.startBackend(
+      config,
+      startedByParticipantId,
+      starter,
+      (stream, chunk) => {
+        if (stream === 'stdout' || stream === 'combined') stdoutChunks.push(chunk);
+        if (stream === 'stderr') stderrChunks.push(chunk);
+      },
+    );
+    const entry = this.live.get(handle.id)!;
+
+    const exitPromise = new Promise<{ exitCode: number | null }>((resolve) => {
+      if (entry.meta.exitedAt != null) {
+        resolve({ exitCode: entry.meta.exitCode });
+        return;
+      }
+      entry.emitter.once('exited', (evt: { exitCode: number | null }) =>
+        resolve({ exitCode: evt.exitCode }),
+      );
+    });
+
+    const { exitCode, timedOut } = await this.awaitExecution(
+      handle.id,
+      entry,
+      exitPromise,
+      timeoutMs,
+    );
+    if (entry.backendFailure) throw entry.backendFailure.error;
 
     return {
       processId: handle.id,
@@ -681,7 +905,11 @@ export class ProcessManager {
     // SIGTERM all
     for (const entry of running) {
       try {
-        this.killChild(entry.child!, 'SIGTERM', entry.meta.tty);
+        if (entry.backend) {
+          void entry.backend.stop({ signal: 'SIGTERM', graceMs }).catch(() => undefined);
+        } else {
+          this.killChild(entry.child!, 'SIGTERM', entry.meta.tty);
+        }
       } catch {
         // best-effort
       }
@@ -703,6 +931,16 @@ export class ProcessManager {
     // SIGKILL stragglers; write meta directly for any still running
     for (const entry of running) {
       if (entry.meta.status === 'running') {
+        if (entry.backend) {
+          try {
+            await entry.backend.stop({ signal: 'SIGKILL', graceMs: 0 });
+          } catch {
+            // best-effort
+          }
+          if (entry.meta.exitedAt == null)
+            await this.finishEntry(entry, 'abandoned', null, null).catch(() => undefined);
+          continue;
+        }
         try {
           this.killChild(entry.child!, 'SIGKILL', entry.meta.tty);
         } catch {

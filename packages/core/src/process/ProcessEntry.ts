@@ -4,6 +4,7 @@ import type { Writable } from 'node:stream';
 import type { IPty } from 'node-pty';
 import type { ProcessMeta } from '@legion-collective/types';
 import type { RingBuffer } from './RingBuffer.js';
+import type { ProcessBackend } from './ProcessBackend.js';
 
 /**
  * Internal per-process handle. Never exposed outside ProcessManager.
@@ -13,6 +14,10 @@ export interface ProcessEntry {
   meta: ProcessMeta;
   /** null after exit */
   child: ChildProcess | IPty | null;
+  /** Provider-supplied live backend; null for local processes or after exit. */
+  backend?: ProcessBackend | null;
+  /** First backend-reported error, captured for executeBackend callers. */
+  backendFailure?: { error: unknown } | null;
   /** Per-process event channel. Subscribers attach via ProcessManager.subscribe(). */
   emitter: EventEmitter;
   ringBuffer: RingBuffer;

@@ -92,6 +92,20 @@ describe('FileStorage', () => {
     expect(await new FileStorage(dir).read('services/svc-1/state.json')).toBe('x');
   });
 
+  it('queues sibling locks in invocation order despite different path check depths', async () => {
+    const first = new FileStorage(dir);
+    const second = new FileStorage(join(dir, 'shared/nested/deep'));
+    await second.write('state.json', '{}');
+    const order: string[] = [];
+
+    await Promise.all([
+      first.withLock('shared/nested/deep/state.json', async () => order.push('first')),
+      second.withLock('state.json', async () => order.push('second')),
+    ]);
+
+    expect(order).toEqual(['first', 'second']);
+  });
+
   it('coordinates locks by absolute path across instances and scopes', async () => {
     const first = new FileStorage(dir).scope('shared');
     const second = new FileStorage(join(dir, 'shared'));

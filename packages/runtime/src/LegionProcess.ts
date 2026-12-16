@@ -434,6 +434,7 @@ export class LegionProcess {
       throw new Error(`Invalid PORT env var: "${process.env.PORT}" — must be a number`);
     }
     const webConnectorConfig = { ...(mergedConfig.server ?? {}), port };
+    if (process.env.LEGION_HOST) webConnectorConfig.host = process.env.LEGION_HOST;
     const _dirname = fileURLToPath(new URL('.', import.meta.url));
 
     const dev = options.dev ?? false;

@@ -91,6 +91,30 @@ Open **Workspaces** in the web UI to manage definitions and instances and browse
 
 Definitions are JSON files under `.legion/workspaces/definitions/`. Instance records use the configured file or SQL storage backend. Additional workspace providers are configured under `workspaceProviders` in `.legion/config.json`.
 
+#### Docker workspace provider
+
+```json
+{
+  "workspaceProviders": [
+    {
+      "name": "docker",
+      "kind": "docker",
+      "module": "@legion-collective/workspace-provider-docker",
+      "options": {
+        "socketPath": "/var/run/docker.sock",
+        "allowedMountRoots": ["/srv/legion-workspaces"]
+      }
+    }
+  ]
+}
+```
+
+Non-built-in providers require a non-empty `module` field. The default Legion Docker image omits `@legion-collective/workspace-provider-docker` and its dependencies (`dockerode`, tar/gRPC packages). To enable the Docker provider, make the package resolvable by installing or linking it in the Legion workspace's `node_modules`, by pointing `module` at an absolute or relative path to its built entry point, or by building a custom image that includes it. A configured provider whose module cannot be resolved fails startup with a workspace validation error.
+
+Docker providers use a local Unix socket only. Definitions declare `spec.image` and put Docker-specific fields under `providers.<name>.config` (workspace path, pull policy, mounts, shell, network mode, and optional HostConfig controls). Defaults are network `none`, non-privileged, and no host mounts; omitted `mounts` creates one managed volume at `/workspace`, while `mounts: []` keeps the container root filesystem only.
+
+Host bind mounts require an absolute source beneath `allowedMountRoots` and are disabled when the allowlist is empty. When Legion runs on the Docker host, bind paths are canonicalized against existing ancestors; when Legion runs in a container with only the Docker socket, bind sources are daemon-host paths checked lexically and daemon-side symlink behavior is outside the provider's control. A nested mount target beneath a read-only bind parent must already exist in the bind source. Docker socket access is host-root-equivalent; manage workspace definitions with that trust boundary in mind.
+
 Workspace definitions can grant `access` and `manage` separately by participant ID or group. An omitted rule is open; empty grant lists grant nobody. These rules apply to operators too, and participants still need the corresponding tool grants.
 
 Workspace-aware file, command, and process tools accept an optional `workspace` instance ID. When omitted, Legion uses the caller's conversation override, then their configured `defaultWorkspace`, then the legacy fallback. With the corresponding tool grants:
@@ -130,6 +154,7 @@ To build locally: `docker build -t legion .`
 packages/
   types/       — Shared TypeScript type definitions (tools, conversations, participants, config, events)
   core/        — Engine: runtimes, tools, auth, conversations, services, providers, storage
+  workspace-provider-docker/ — Optional Docker workspace provider add-on (omitted from default image)
   runtime/     — Process entry point, Fastify HTTP server, WebSocket connector
   web/         — Vue 3 + Vite + Tailwind SPA (workspace management console)
   e2e/         — Playwright end-to-end tests

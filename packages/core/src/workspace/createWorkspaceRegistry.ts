@@ -6,6 +6,7 @@ import { WorkspaceDefinitionStore } from './WorkspaceDefinitionStore.js';
 import { WorkspaceInstanceStore } from './WorkspaceInstanceStore.js';
 import { InMemoryWorkspaceProvider } from './providers/InMemoryWorkspaceProvider.js';
 import { LocalWorkspaceProvider } from './providers/LocalWorkspaceProvider.js';
+import { loadExternalWorkspaceProvider } from './providers/loadExternalWorkspaceProvider.js';
 import { WorkspaceRegistry } from './WorkspaceRegistry.js';
 
 export interface CreateWorkspaceRegistryOptions {
@@ -54,6 +55,13 @@ export async function createWorkspaceRegistry(
       );
     } else if (config.kind === 'memory') {
       registry.registerProvider(new InMemoryWorkspaceProvider(config.name));
+    } else {
+      const provider = await loadExternalWorkspaceProvider(config, {
+        collectiveRoot: options.collectiveRoot,
+        processManager: options.processManager,
+        eventBus: options.eventBus,
+      });
+      registry.registerProvider(provider);
     }
   }
 
