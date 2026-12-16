@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -28,26 +29,30 @@ const REQUIRED_CAPABILITIES = [
   'tty',
 ] as const;
 
-function isModuleNotFound(error: unknown): boolean {
-  return error instanceof Error && 'code' in error && error.code === 'MODULE_NOT_FOUND';
+// Return the lookup error only for an absent package. Broken packages must fail immediately.
+function resolvePackage(base: string, spec: string): string | Error {
+  const { resolve } = createRequire(base);
+  try {
+    return pathToFileURL(resolve(spec)).href;
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'MODULE_NOT_FOUND')) {
+      throw error;
+    }
+    // Node also reports MODULE_NOT_FOUND for missing main, exports and subpath targets.
+    const packageName = spec.split('/', spec.startsWith('@') ? 2 : 1).join('/');
+    if (resolve.paths(spec)?.some((dir) => existsSync(join(dir, packageName)))) throw error;
+    return error;
+  }
 }
 
-function resolveModuleSpec(spec: string, collectiveRoot: string): string {
+function resolveModuleSpec(spec: string, collectiveRoot: string): string | Error {
   if (isAbsolute(spec)) return pathToFileURL(spec).href;
   if (spec.startsWith('.')) return pathToFileURL(resolve(collectiveRoot, spec)).href;
 
-  const workspace = createRequire(join(collectiveRoot, 'package.json'));
-  try {
-    return pathToFileURL(workspace.resolve(spec)).href;
-  } catch (workspaceError) {
-    if (!isModuleNotFound(workspaceError)) throw workspaceError;
-    try {
-      return pathToFileURL(createRequire(import.meta.url).resolve(spec)).href;
-    } catch (installationError) {
-      if (!isModuleNotFound(installationError)) throw installationError;
-      throw workspaceError;
-    }
-  }
+  const workspace = resolvePackage(join(collectiveRoot, 'package.json'), spec);
+  if (typeof workspace === 'string') return workspace;
+  const installation = resolvePackage(import.meta.url, spec);
+  return typeof installation === 'string' ? installation : workspace;
 }
 
 function assertWorkspaceProvider(
@@ -92,9 +97,13 @@ export async function loadExternalWorkspaceProvider(
     );
   }
 
-  let moduleUrl: string | undefined;
+  let resolutionDetail = '';
   try {
-    moduleUrl = resolveModuleSpec(moduleSpec, deps.collectiveRoot);
+    const moduleUrl = resolveModuleSpec(moduleSpec, deps.collectiveRoot);
+    if (moduleUrl instanceof Error) {
+      resolutionDetail = `Cannot resolve module '${moduleSpec}' from workspace '${deps.collectiveRoot}' or Legion installation: `;
+      throw moduleUrl;
+    }
     const mod = (await import(moduleUrl)) as { createProvider?: unknown };
     if (typeof mod.createProvider !== 'function') {
       throw new Error("module does not export a named 'createProvider' function");
@@ -111,12 +120,9 @@ export async function loadExternalWorkspaceProvider(
     assertWorkspaceProvider(provider, config);
     return provider;
   } catch (error) {
-    let detail = error instanceof Error ? error.message : String(error);
-    if (moduleUrl === undefined && isModuleNotFound(error)) {
-      detail = `Cannot resolve module '${moduleSpec}' from workspace '${deps.collectiveRoot}' or Legion installation: ${detail}`;
-    }
+    const detail = error instanceof Error ? error.message : String(error);
     throw new WorkspaceValidationError(
-      `Failed to load workspace provider '${config.name}' from module '${moduleSpec}': ${detail}`,
+      `Failed to load workspace provider '${config.name}' from module '${moduleSpec}': ${resolutionDetail}${detail}`,
       { cause: error },
     );
   }
