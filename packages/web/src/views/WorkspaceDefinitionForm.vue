@@ -155,7 +155,11 @@ function buildDockerNetwork(existing: DockerNetworkConfig | undefined): DockerNe
       ...(source.extraHosts ? { extraHosts: source.extraHosts } : {}),
       ...(source.ports ? { ports: source.ports } : {}),
       ...(source.publishAllPorts !== undefined ? { publishAllPorts: source.publishAllPorts } : {}),
-      networks: [{ ...(source.networks?.[0] ?? {}), name: dockerNetworkName.value.trim() }],
+      networks: source.networks?.length
+        ? source.networks.map((attachment, index) =>
+            index === 0 ? { ...attachment, name: dockerNetworkName.value.trim() } : attachment,
+          )
+        : [{ name: dockerNetworkName.value.trim() }],
     };
   }
   if (mode === 'host') {

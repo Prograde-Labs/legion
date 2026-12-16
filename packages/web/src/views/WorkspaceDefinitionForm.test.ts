@@ -173,3 +173,52 @@ it('preserves advanced Docker config and override fields when editing', async ()
     },
   });
 });
+
+it('preserves trailing custom network attachments when editing another Docker field', async () => {
+  const initial = {
+    id: 'dev',
+    name: 'Dev',
+    lifecycle: 'ephemeral' as const,
+    spec: { image: 'old' },
+    providers: {
+      docker: {
+        config: {
+          workspacePath: '/workspace',
+          pullPolicy: 'missing' as const,
+          mounts: [{ type: 'volume' as const, target: '/workspace' }],
+          network: {
+            mode: 'custom' as const,
+            networks: [
+              { name: 'backend', aliases: ['workspace'] },
+              { name: 'monitoring', ipv4Address: '172.20.0.10', aliases: ['metrics'] },
+              { name: 'admin' },
+            ],
+          },
+        },
+      },
+    },
+    defaultProvider: 'docker',
+  };
+  const wrapper = mount(WorkspaceDefinitionForm, {
+    props: { providers: [docker], busy: false, initial },
+  });
+  await wrapper.get('[data-test="definition-image"]').setValue('new');
+  await wrapper.get('form').trigger('submit');
+  expect(wrapper.emitted('save')?.[0]?.[0]).toMatchObject({
+    spec: { image: 'new' },
+    providers: {
+      docker: {
+        config: {
+          network: {
+            mode: 'custom',
+            networks: [
+              { name: 'backend', aliases: ['workspace'] },
+              { name: 'monitoring', ipv4Address: '172.20.0.10', aliases: ['metrics'] },
+              { name: 'admin' },
+            ],
+          },
+        },
+      },
+    },
+  });
+});
