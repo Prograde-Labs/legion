@@ -51,7 +51,8 @@ function networkChoice(
 ): 'none' | 'bridge' | 'host' | 'custom' | 'container' {
   if (mode === 'custom') return 'custom';
   if (mode?.startsWith('container:')) return 'container';
-  return mode ?? 'none';
+  if (mode === 'bridge' || mode === 'host') return mode;
+  return 'none';
 }
 const dockerImage = ref(initialOverride?.spec?.image ?? props.initial?.spec.image ?? '');
 const dockerWorkspacePath = ref(initialConfig.workspacePath ?? '/workspace');
@@ -254,7 +255,7 @@ function definition(): WorkspaceDefinition {
       ...base.providers,
       [providerName.value]: {
         ...existingOverride,
-        config: buildDockerConfig((existingOverride.config ?? {}) as DockerWorkspaceConfig),
+        config: { ...buildDockerConfig((existingOverride.config ?? {}) as DockerWorkspaceConfig) },
         ...(existingOverride.spec?.image !== undefined
           ? { spec: { ...existingOverride.spec, image } }
           : {}),

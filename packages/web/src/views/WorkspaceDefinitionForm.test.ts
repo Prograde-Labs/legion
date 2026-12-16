@@ -104,7 +104,21 @@ it('labels Docker providers as Docker container in the provider picker', () => {
   const wrapper = mount(WorkspaceDefinitionForm, {
     props: {
       providers: [
-        { name: 'local', kind: 'local', capabilities: { static: true, fs: true } },
+        {
+          name: 'local',
+          kind: 'local',
+          capabilities: {
+            static: true,
+            create: false,
+            destroy: false,
+            start: false,
+            stop: false,
+            fs: true,
+            exec: false,
+            interactive: false,
+            tty: false,
+          },
+        },
         docker,
       ],
       busy: false,
