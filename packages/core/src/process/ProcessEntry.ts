@@ -16,6 +16,8 @@ export interface ProcessEntry {
   child: ChildProcess | IPty | null;
   /** Provider-supplied live backend; null for local processes or after exit. */
   backend?: ProcessBackend | null;
+  /** First backend-reported error, captured for executeBackend callers. */
+  backendFailure?: { error: unknown } | null;
   /** Per-process event channel. Subscribers attach via ProcessManager.subscribe(). */
   emitter: EventEmitter;
   ringBuffer: RingBuffer;

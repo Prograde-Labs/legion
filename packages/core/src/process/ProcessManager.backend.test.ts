@@ -64,6 +64,47 @@ it('records backend output in the process log and routes input, resize, and stop
   }
 });
 
+it('rejects executeBackend on pre-start and post-start backend errors', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'legion-backend-'));
+  const manager = new ProcessManager({ storage: new MemoryStorage(), workspaceRoot: root });
+  try {
+    const preStart = new Error('backend failed before start');
+    await expect(
+      manager.executeBackend(
+        { command: 'pre', workspaceId: 'ws-1' },
+        'alice',
+        async (ctx) => {
+          ctx.error(preStart);
+          return backend(ctx, { exitOnStop: false });
+        },
+        { timeoutMs: 1000 },
+      ),
+    ).rejects.toBe(preStart);
+
+    const postStart = new Error('backend failed after start');
+    await expect(
+      manager.executeBackend(
+        { command: 'post', workspaceId: 'ws-1' },
+        'alice',
+        async (ctx) => {
+          const instance = backend(ctx, { exitOnStop: false });
+          setImmediate(() => ctx.error(postStart));
+          return instance;
+        },
+        { timeoutMs: 1000 },
+      ),
+    ).rejects.toBe(postStart);
+
+    const recorded = await manager.list({ workspaceId: 'ws-1' });
+    expect(recorded).toHaveLength(2);
+    expect(recorded.every((process) => process.status === 'abandoned')).toBe(true);
+    expect(recorded.every((process) => process.exitCode === null)).toBe(true);
+  } finally {
+    await manager.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('collects backend output for one-shot execute and stops on timeout', async () => {
   const root = await mkdtemp(join(tmpdir(), 'legion-backend-'));
   const manager = new ProcessManager({ storage: new MemoryStorage(), workspaceRoot: root });

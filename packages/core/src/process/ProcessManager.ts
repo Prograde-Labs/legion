@@ -333,6 +333,7 @@ export class ProcessManager {
           pending.error = error;
           return;
         }
+        if (!finalized) entry.backendFailure = { error };
         emitter.emit('error', { id, error: String(error) });
         void finalize('abandoned', { exitCode: null });
       },
@@ -354,6 +355,7 @@ export class ProcessManager {
     started = true;
     emitter.emit('started', { id, pid: meta.pid, startedAt: meta.startedAt });
     if (pending.error !== null) {
+      entry.backendFailure = { error: pending.error };
       emitter.emit('error', { id, error: String(pending.error) });
       await finalize('abandoned', { exitCode: null });
     } else if (pending.exit) {
@@ -731,6 +733,7 @@ export class ProcessManager {
       exitPromise,
       timeoutMs,
     );
+    if (entry.backendFailure) throw entry.backendFailure.error;
 
     return {
       processId: handle.id,
