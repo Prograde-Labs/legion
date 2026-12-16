@@ -1,4 +1,4 @@
-import type { DockerClient } from './DockerClient.js';
+import type { DockerClient, DockerExecInfo, DockerExecSession } from './DockerClient.js';
 
 export interface DockerCommandResult {
   exitCode: number | null;
@@ -20,6 +20,55 @@ export function formatDockerEnv(env: Record<string, string>): string[] {
   return Object.entries(env).map(([key, value]) => `${key}=${value}`);
 }
 
+const EXIT_POLL_INTERVAL_MS = 50;
+const TERMINATION_GRACE_MS = 1000;
+const KILL_GRACE_MS = 1000;
+const SIGNAL_TIMEOUT_MS = 5000;
+
+type ExecOptions = { cwd?: string; env?: Record<string, string>; timeoutMs?: number };
+type TimeoutMode = 'escalate' | 'reject';
+
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('Exec wait aborted'));
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout>;
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('Exec wait aborted'));
+    };
+    timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function collect(stream: NodeJS.ReadableStream | undefined): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    if (!stream) {
+      resolve(Buffer.alloc(0));
+      return;
+    }
+    const chunks: Buffer[] = [];
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      fn();
+    };
+    stream.on('data', (chunk: Buffer | string) =>
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)),
+    );
+    stream.on('end', () => finish(() => resolve(Buffer.concat(chunks))));
+    stream.on('close', () => finish(() => resolve(Buffer.concat(chunks))));
+    stream.on('error', (error) => finish(() => reject(error)));
+  });
+}
+
 export class DockerShellRunner implements DockerCommandRunner {
   constructor(
     private readonly client: DockerClient,
@@ -32,9 +81,28 @@ export class DockerShellRunner implements DockerCommandRunner {
     return [this.shell.program, ...this.shell.args, script];
   }
 
-  async run(
+  async run(script: string, opts?: ExecOptions): Promise<DockerCommandResult> {
+    return this.execute(script, opts, 'escalate');
+  }
+
+  async signal(pid: number, signal: 'SIGTERM' | 'SIGKILL'): Promise<void> {
+    if (!Number.isInteger(pid) || pid <= 0) throw new Error('Invalid container process id');
+    const result = await this.execute(
+      `kill -${signal} ${pid}`,
+      { cwd: '/', timeoutMs: SIGNAL_TIMEOUT_MS },
+      'reject',
+    );
+    if (result.exitCode !== 0) {
+      const stderr = result.stderr.toString('utf8').trim();
+      const detail = stderr || `exit code ${result.exitCode ?? 'null'}`;
+      throw new Error(`Failed to send ${signal} to process ${pid}: ${detail}`);
+    }
+  }
+
+  private async execute(
     script: string,
-    opts?: { cwd?: string; env?: Record<string, string>; timeoutMs?: number },
+    opts: ExecOptions | undefined,
+    timeoutMode: TimeoutMode,
   ): Promise<DockerCommandResult> {
     const { id } = await this.client.createExec({
       containerId: this.containerId,
@@ -45,58 +113,111 @@ export class DockerShellRunner implements DockerCommandRunner {
       attachStdin: false,
     });
     const session = await this.client.startExec(id, { tty: false, stdin: false });
-    const collect = (stream: NodeJS.ReadableStream | undefined): Promise<Buffer> =>
-      new Promise((resolve, reject) => {
-        if (!stream) return resolve(Buffer.alloc(0));
-        const chunks: Buffer[] = [];
-        stream.on('data', (chunk: Buffer | string) =>
-          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)),
-        );
-        stream.on('end', () => resolve(Buffer.concat(chunks)));
-        stream.on('error', reject);
-      });
-    let timedOut = false;
+    const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let escalation: ReturnType<typeof setTimeout> | undefined;
-    if (opts?.timeoutMs !== undefined && opts.timeoutMs > 0) {
-      timer = setTimeout(() => {
-        timedOut = true;
-        void this.client
-          .inspectExec(id)
-          .then((info) => (info.pid > 0 ? this.signal(info.pid, 'SIGTERM') : undefined))
-          .catch(() => undefined);
-        escalation = setTimeout(() => {
-          void this.client
-            .inspectExec(id)
-            .then((info) => (info.pid > 0 ? this.signal(info.pid, 'SIGKILL') : undefined))
-            .catch(() => undefined);
-        }, 1000);
-      }, opts.timeoutMs);
-    }
     try {
-      const [stdout, stderr, info] = await Promise.all([
-        collect(session.stdout),
-        collect(session.stderr),
-        this.waitForExit(id),
+      const resultPromise = this.collectResult(id, session, abort.signal);
+      const timeoutMs = opts?.timeoutMs;
+      if (timeoutMs === undefined || timeoutMs <= 0) {
+        return await resultPromise;
+      }
+      const outcome = await Promise.race([
+        resultPromise.then((result) => ({ kind: 'result' as const, result })),
+        new Promise<{ kind: 'timeout' }>((resolve) => {
+          timer = setTimeout(() => resolve({ kind: 'timeout' }), timeoutMs);
+        }),
       ]);
-      return { exitCode: info.exitCode, stdout, stderr, timedOut, pid: info.pid };
+      if (outcome.kind === 'result') return outcome.result;
+      if (timeoutMode === 'reject') {
+        throw new Error(`Command timed out after ${timeoutMs}ms`);
+      }
+      const termination = this.terminateExec(id);
+      const [result] = await Promise.all([resultPromise, termination]);
+      return { ...result, timedOut: true };
     } finally {
       if (timer) clearTimeout(timer);
-      if (escalation) clearTimeout(escalation);
+      abort.abort();
       session.close();
     }
   }
 
-  async signal(pid: number, signal: 'SIGTERM' | 'SIGKILL'): Promise<void> {
-    if (!Number.isInteger(pid) || pid <= 0) throw new Error('Invalid container process id');
-    await this.run(`kill -${signal} ${pid} >/dev/null 2>&1 || true`, { cwd: '/', timeoutMs: 5000 });
+  private collectResult(
+    execId: string,
+    session: DockerExecSession,
+    abortSignal: AbortSignal,
+  ): Promise<DockerCommandResult> {
+    return Promise.all([
+      collect(session.stdout),
+      collect(session.stderr),
+      this.waitForExit(execId, abortSignal),
+    ]).then(([stdout, stderr, info]) => ({
+      exitCode: info.exitCode,
+      stdout,
+      stderr,
+      timedOut: false,
+      pid: info.pid,
+    }));
   }
 
-  private async waitForExit(execId: string) {
+  private async terminateExec(execId: string): Promise<void> {
+    const initial = await this.client.inspectExec(execId);
+    if (!initial.running) return;
+    if (!Number.isInteger(initial.pid) || initial.pid <= 0) {
+      throw new Error('Timed out command is running without a valid process id');
+    }
+    try {
+      await this.signal(initial.pid, 'SIGTERM');
+    } catch (error) {
+      const current = await this.client.inspectExec(execId);
+      if (current.running) throw error;
+      return;
+    }
+    const exitedAfterTerm = await this.waitForExitWithin(execId, TERMINATION_GRACE_MS);
+    if (exitedAfterTerm) return;
+    const current = await this.client.inspectExec(execId);
+    if (!current.running) return;
+    if (!Number.isInteger(current.pid) || current.pid <= 0) {
+      throw new Error('Timed out command is running without a valid process id');
+    }
+    try {
+      await this.signal(current.pid, 'SIGKILL');
+    } catch (error) {
+      const latest = await this.client.inspectExec(execId);
+      if (latest.running) throw error;
+      return;
+    }
+    const exitedAfterKill = await this.waitForExitWithin(execId, KILL_GRACE_MS);
+    if (!exitedAfterKill) {
+      throw new Error(`Timed out command process ${current.pid} did not exit after SIGKILL`);
+    }
+  }
+
+  private async waitForExit(execId: string, abortSignal: AbortSignal): Promise<DockerExecInfo> {
     for (;;) {
       const info = await this.client.inspectExec(execId);
       if (!info.running) return info;
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      if (abortSignal.aborted) throw new Error('Exec wait aborted');
+      await delay(EXIT_POLL_INTERVAL_MS, abortSignal);
+    }
+  }
+
+  private async waitForExitWithin(
+    execId: string,
+    timeoutMs: number,
+  ): Promise<DockerExecInfo | null> {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        resolve(null);
+      }, timeoutMs);
+    });
+    try {
+      return await Promise.race([this.waitForExit(execId, controller.signal), deadline]);
+    } finally {
+      if (timer) clearTimeout(timer);
+      controller.abort();
     }
   }
 }
