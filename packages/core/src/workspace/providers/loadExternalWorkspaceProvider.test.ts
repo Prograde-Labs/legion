@@ -161,6 +161,17 @@ describe('loadExternalWorkspaceProvider', () => {
     expect((error as Error).message).not.toContain('or Legion installation');
   });
 
+  it('preserves a missing workspace self-reference target instead of loading the installed copy', async () => {
+    await writeFixture('package.json', '{"name":"tar-stream","exports":"./missing.js"}');
+    const error = await load('tar-stream').catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(WorkspaceValidationError);
+    const cause = (error as Error).cause as Error;
+    expect(cause).toMatchObject({ code: 'MODULE_NOT_FOUND' });
+    expect(cause.message).toContain(join(root, 'missing.js'));
+    expect((error as Error).message).toContain(cause.message);
+    expect((error as Error).message).not.toContain('or Legion installation');
+  });
+
   it('rejects modules without a function createProvider export', async () => {
     for (const [file, source] of [
       ['no-export.mjs', 'export const other = true;'],

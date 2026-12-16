@@ -1,7 +1,7 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { isAbsolute, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { WorkspaceProvider, WorkspaceProviderConfig } from '@legion-collective/types';
 import type { EventBus } from '../../events/EventBus.js';
 import type { ProcessManager } from '../../process/ProcessManager.js';
@@ -29,6 +29,21 @@ const REQUIRED_CAPABILITIES = [
   'tty',
 ] as const;
 
+function isPackageSelfReference(base: string, packageName: string): boolean {
+  let dir = dirname(isAbsolute(base) ? base : fileURLToPath(base));
+  while (basename(dir) !== 'node_modules') {
+    const manifest = join(dir, 'package.json');
+    if (existsSync(manifest)) {
+      const pkg = JSON.parse(readFileSync(manifest, 'utf8'));
+      return pkg.name === packageName && pkg.exports != null;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return false;
+}
+
 // Return the lookup error only for an absent package. Broken packages must fail immediately.
 function resolvePackage(base: string, spec: string): string | Error {
   const { resolve } = createRequire(base);
@@ -40,6 +55,7 @@ function resolvePackage(base: string, spec: string): string | Error {
     }
     // Node also reports MODULE_NOT_FOUND for missing main, exports and subpath targets.
     const packageName = spec.split('/', spec.startsWith('@') ? 2 : 1).join('/');
+    if (isPackageSelfReference(base, packageName)) throw error;
     if (resolve.paths(spec)?.some((dir) => existsSync(join(dir, packageName)))) throw error;
     return error;
   }
