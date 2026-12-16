@@ -24,8 +24,8 @@ export class WorkspaceForbiddenError extends Error {
 
 export class WorkspaceValidationError extends Error {
   readonly code = 'workspace_validation';
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'WorkspaceValidationError';
   }
 }
