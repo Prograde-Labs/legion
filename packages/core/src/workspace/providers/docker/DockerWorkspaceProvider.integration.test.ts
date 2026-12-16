@@ -158,7 +158,7 @@ describeDocker('Docker workspace provider integration', () => {
         const { definitionId, instance, session } = await createStarted(
           h,
           { mounts: undefined },
-          { setup: ['printf ready > setup.txt'], env: { FOO: 'bar' } },
+          { setup: ['printf ready >> setup.txt'], env: { FOO: 'bar' } },
         );
         expect((await session.fs.read('setup.txt')).data.toString()).toBe('ready');
         expect((await session.fs.write('dir/a.txt', 'hello')).created).toBe(true);
