@@ -2,6 +2,7 @@ import {
   identifiedCommand,
   readIdentity,
   readStartTime,
+  releaseCommand,
   type DockerExecIdentity,
 } from './DockerExecIdentity.js';
 import type { DockerClient, DockerExecInfo, DockerExecSession } from './DockerClient.js';
@@ -146,14 +147,15 @@ kill -s ${signal.replace(/^SIG/, '')} ${pid}`,
       workingDir: opts?.cwd,
       env: formatDockerEnv({ ...this.baseEnv, ...opts?.env }),
       tty: false,
-      attachStdin: withStdin,
+      attachStdin: managed || withStdin,
     });
-    const session = await this.client.startExec(id, { tty: false, stdin: withStdin });
+    const session = await this.client.startExec(id, { tty: false, stdin: managed || withStdin });
     const identity = managed ? await readIdentity(session) : undefined;
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const resultPromise = this.collectResult(id, session, abort.signal, identity?.pid ?? 0);
+      if (identity) releaseCommand(session, identity, withStdin);
       const stdinPromise = withStdin
         ? this.writeStdin(session, Buffer.isBuffer(stdin) ? stdin : Buffer.from(stdin))
         : Promise.resolve();

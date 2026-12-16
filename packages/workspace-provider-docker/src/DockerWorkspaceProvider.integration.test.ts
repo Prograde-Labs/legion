@@ -2,6 +2,8 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { vi } from 'vitest';
 import type {
   ParticipantConfig,
   WorkspaceDefinition,
@@ -12,6 +14,8 @@ import { MemoryStorage } from '@legion-collective/core';
 import { createWorkspaceRegistry } from '@legion-collective/core';
 import type { WorkspaceRegistry } from '@legion-collective/core';
 import { DockerodeDockerClient } from './DockerodeDockerClient.js';
+import { startDockerProcess } from './DockerProcessBackend.js';
+import { DockerShellRunner } from './DockerShellRunner.js';
 import { resolveDockerProviderOptions } from './DockerProviderOptions.js';
 
 const enabled = process.env.LEGION_DOCKER_INTEGRATION === '1';
@@ -156,6 +160,57 @@ async function cleanupWorkspace(h: Harness, instanceId: string): Promise<void> {
 }
 
 describeDocker('Docker workspace provider integration', () => {
+  dockerIt(
+    'does not launch commands after a traced TTY header or a lost setup header',
+    async () => {
+      const h = await harness();
+      try {
+        const { instance } = await createStarted(h, {});
+        const containerId = instance.providerState!.containerId as string;
+        const client = new DockerodeDockerClient(socketPath);
+        const start = client.startExec.bind(client);
+        const started = vi.spyOn(client, 'startExec');
+        const command = 'touch /tmp/untracked; exec sleep 30';
+        const tracing = new DockerShellRunner(client, containerId, {
+          program: '/bin/sh',
+          args: ['-xc'],
+        });
+        await expect(
+          startDockerProcess(
+            client,
+            containerId,
+            { containerId, cmd: ['sh', '-c', command], tty: true, attachStdin: true },
+            { output: vi.fn(), exited: vi.fn(), error: vi.fn() },
+            tracing,
+          ),
+        ).rejects.toThrow(/invalid in-container/);
+
+        started.mockImplementationOnce(async (id, opts) => {
+          const session = await start(id, opts);
+          session.stdout.resume();
+          return { ...session, stdout: new PassThrough() };
+        });
+        const runner = new DockerShellRunner(client, containerId, {
+          program: '/bin/sh',
+          args: ['-c'],
+        });
+        await expect(runner.run(command, { timeoutMs: 10000 })).rejects.toThrow('identity timeout');
+        for (const [id] of started.mock.calls) {
+          await vi.waitFor(async () => expect((await client.inspectExec(id)).running).toBe(false), {
+            timeout: 3000,
+          });
+        }
+        expect(await client.headArchive(containerId, '/tmp/untracked')).toBeNull();
+        const payload = Buffer.from('hello\nsecond line\0');
+        const result = await runner.run('cat', { stdin: payload, timeoutMs: 2000 });
+        expect(result.stdout).toEqual(payload);
+        await cleanupWorkspace(h, instance.id);
+      } finally {
+        await closeHarness(h);
+      }
+    },
+  );
+
   dockerIt('stops the reported container PID and escalates timed out execs', async () => {
     const h = await harness();
     try {
@@ -167,6 +222,7 @@ describeDocker('Docker workspace provider integration', () => {
       });
       const pid = Number((await session.fs.read('pid')).data.toString());
       expect(handle.pid).toBe(pid);
+      expect((await exec.readOutput!(handle.id)).data.toString()).toBe('');
       await exec.stop!(handle.id, { graceMs: 250 });
       expect((await exec.exec('test', { args: ['!', '-d', `/proc/${pid}`] })).exitCode).toBe(0);
       const result = await exec.exec('sh', {

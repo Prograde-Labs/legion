@@ -1,4 +1,4 @@
-import { readIdentity, type DockerExecIdentity } from './DockerExecIdentity.js';
+import { readIdentity, releaseCommand, type DockerExecIdentity } from './DockerExecIdentity.js';
 import type { Readable } from 'node:stream';
 import type {
   ProcessBackend,
@@ -182,9 +182,11 @@ export async function startDockerProcess(
   const { id } = await client.createExec({
     ...spec,
     containerId,
+    attachStdin: true,
     cmd: runner.identifiedCommand(spec.cmd),
   });
-  const session = await client.startExec(id, { tty: spec.tty, stdin: spec.attachStdin });
+  const session = await client.startExec(id, { tty: spec.tty, stdin: true });
+  const identity = await readIdentity(session);
   const backend = new DockerProcessBackend(
     client,
     id,
@@ -192,8 +194,9 @@ export async function startDockerProcess(
     spec.tty,
     context,
     runner,
-    await readIdentity(session),
+    identity,
   );
   backend.attach();
+  releaseCommand(session, identity, spec.attachStdin);
   return backend;
 }
