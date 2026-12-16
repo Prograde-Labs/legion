@@ -6,6 +6,9 @@ import { WorkspaceDefinitionStore } from './WorkspaceDefinitionStore.js';
 import { WorkspaceInstanceStore } from './WorkspaceInstanceStore.js';
 import { InMemoryWorkspaceProvider } from './providers/InMemoryWorkspaceProvider.js';
 import { LocalWorkspaceProvider } from './providers/LocalWorkspaceProvider.js';
+import { DockerodeDockerClient } from './providers/docker/DockerodeDockerClient.js';
+import { resolveDockerProviderOptions } from './providers/docker/DockerProviderOptions.js';
+import { DockerWorkspaceProvider } from './providers/docker/DockerWorkspaceProvider.js';
 import { WorkspaceRegistry } from './WorkspaceRegistry.js';
 
 export interface CreateWorkspaceRegistryOptions {
@@ -54,6 +57,20 @@ export async function createWorkspaceRegistry(
       );
     } else if (config.kind === 'memory') {
       registry.registerProvider(new InMemoryWorkspaceProvider(config.name));
+    } else if (config.kind === 'docker') {
+      let dockerOptions;
+      try {
+        dockerOptions = resolveDockerProviderOptions(config.options);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`Invalid workspace provider '${config.name}' options: ${message}`);
+      }
+      registry.registerProvider(
+        new DockerWorkspaceProvider(config.name, dockerOptions, {
+          processManager: options.processManager,
+          clientFactory: () => new DockerodeDockerClient(dockerOptions.socketPath),
+        }),
+      );
     }
   }
 

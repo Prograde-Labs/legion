@@ -5,4 +5,6 @@ export * from './WorkspaceRegistry.js';
 export * from './createWorkspaceRegistry.js';
 export * from './providers/LocalWorkspaceProvider.js';
 export * from './providers/InMemoryWorkspaceProvider.js';
+export * from './providers/docker/DockerProviderOptions.js';
+export * from './providers/docker/DockerWorkspaceProvider.js';
 export * from './workspace-tools.js';
