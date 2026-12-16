@@ -40,6 +40,16 @@ async function view(grants: Record<string, string> = { file_list: 'auto', file_r
                 ]
               : [],
       };
+    if (name === 'list_workspaces')
+      return {
+        workspaces: [
+          {
+            definition: { id: 'team', name: 'Team' },
+            instances: [{ id: 'team-1', state: 'running' }],
+          },
+        ],
+        default: { instanceId: 'collective-local', rootPath: '/', legacy: false },
+      };
     if (name === 'file_read')
       return { rootId: 'root', revision: 'r1', text: 'one\ntwo\n', bom: true, eol: 'crlf' };
     if (name === 'file_write') return { revision: 'r2' };
@@ -85,6 +95,18 @@ it('lazily expands nested folders while keeping siblings visible and links inert
   });
   expect(wrapper.find('[data-test="create-file"]').exists()).toBe(false);
   wrapper.unmount();
+});
+
+it('passes the selected workspace to file tools', async () => {
+  const wrapper = await view();
+  const select = wrapper.get('[data-test="workspace-select"]');
+  await select.setValue('team-1');
+  await flushPromises();
+  expect(
+    mocks.execute.mock.calls.some(
+      ([name, args]) => name === 'file_list' && args.workspace === 'team-1',
+    ),
+  ).toBe(true);
 });
 
 it('retains a dirty draft on conflict and serializes BOM and CRLF', async () => {

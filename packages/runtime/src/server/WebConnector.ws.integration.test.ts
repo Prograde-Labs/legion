@@ -118,7 +118,7 @@ describe.skipIf(!LIVE)('WebConnector: WebSocket (integration)', () => {
     ws.close();
   });
 
-  it('receives EventBus events as {"type":"event",...} after auth', async () => {
+  it('does not forward raw EventBus events to authenticated sockets', async () => {
     const { connector: c, eventBus: eb } = await setup(4323);
     connector = c;
     eventBus = eb;
@@ -132,25 +132,26 @@ describe.skipIf(!LIVE)('WebConnector: WebSocket (integration)', () => {
 
     const ws = new WebSocket('ws://127.0.0.1:4323/ws');
     const events: unknown[] = [];
-    const eventBusRef = eb;
-
-    await new Promise<void>((resolve, reject) => {
-      ws.on('open', () => ws.send(JSON.stringify({ type: 'auth', token })));
-      ws.on('message', (raw) => {
-        const msg = JSON.parse(raw.toString());
-        if ((msg as any).type === 'connected') {
-          eventBusRef.emit('process:ready', { workspaceRoot: '/test', environment: null });
-        } else if ((msg as any).type === 'event') {
-          events.push(msg);
-          resolve();
-        }
+    try {
+      await new Promise<void>((resolve, reject) => {
+        ws.on('open', () => ws.send(JSON.stringify({ type: 'auth', token })));
+        ws.on('message', (raw) => {
+          const msg = JSON.parse(raw.toString()) as { type: string };
+          if (msg.type === 'connected') {
+            eb.emit('process:ready', { workspaceRoot: '/test', environment: null });
+            ws.send(JSON.stringify({ type: 'ping' }));
+          } else if (msg.type === 'pong') {
+            resolve();
+          } else if (msg.type === 'event') {
+            events.push(msg);
+          }
+        });
+        ws.on('error', reject);
       });
-      ws.on('error', reject);
-      setTimeout(() => reject(new Error('timeout')), 5000);
-    });
-
-    expect((events[0] as any).event).toBe('process:ready');
-    ws.close();
+      expect(events).toEqual([]);
+    } finally {
+      ws.close();
+    }
   });
 
   it('respond to ping with pong', async () => {

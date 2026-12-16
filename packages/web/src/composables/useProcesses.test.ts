@@ -124,7 +124,7 @@ describe('useProcesses', () => {
     const executeMock = vi.fn().mockReturnValue(promise);
     useLegionApi.mockReturnValue({ execute: executeMock });
     const { useProcesses } = await import('./useProcesses.js');
-    const w = mount(defineComponent({ setup: useProcesses, template: '<div/>' }));
+    const w = mount(defineComponent({ setup: () => useProcesses(), template: '<div/>' }));
     try {
       await vi.advanceTimersByTimeAsync(6000);
       expect(executeMock).toHaveBeenCalledTimes(1);

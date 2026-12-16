@@ -121,6 +121,19 @@ export const migrations: Migration[] = [
       });
     },
   },
+  {
+    name: '003-conversation-workspaces',
+    async up(db) {
+      await db.schema.alterTable('conversations', (t) => {
+        t.text('workspace_by_participant_json');
+      });
+    },
+    async down(db) {
+      await db.schema.alterTable('conversations', (t) => {
+        t.dropColumn('workspace_by_participant_json');
+      });
+    },
+  },
 ];
 
 export const migrationSource = {

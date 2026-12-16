@@ -1,4 +1,5 @@
-import { access, lstat, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { access, lstat, mkdir, open, readFile, readdir, rename, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { Storage } from './Storage.js';
 import { withKeyedLock } from './keyed-lock.js';
@@ -64,7 +65,25 @@ export class FileStorage implements Storage {
   async write(key: string, value: string): Promise<void> {
     const target = await this.checkedPath(key);
     await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, value, 'utf8');
+    const existing = await lstat(target).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== 'ENOENT') throw err;
+      return undefined;
+    });
+    if (existing && !existing.isFile()) throw new Error(`Invalid storage file: ${target}`);
+    const temporary = `${target}.${randomBytes(8).toString('hex')}.tmp`;
+    const handle = await open(temporary, 'wx', 0o600);
+    try {
+      try {
+        await handle.writeFile(value, 'utf8');
+        if (existing) await handle.chmod(existing.mode & 0o777);
+      } finally {
+        await handle.close();
+      }
+      await rename(temporary, target);
+    } catch (err) {
+      await rm(temporary, { force: true }).catch(() => undefined);
+      throw err;
+    }
   }
 
   async delete(key: string): Promise<void> {

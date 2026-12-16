@@ -31,10 +31,12 @@ export interface BaseParticipant {
   /**
    * Base directory for file tools and default process execution. Absolute or
    * relative to the collective workspace root. Absent inherits
-   * `WorkspaceConfig.workspaceRoot`, else the collective (launch) root. This is
+   * `CollectiveConfig.workspaceRoot`, else the collective (launch) root. This is
    * a default base, not a sandbox.
    */
   workspaceRoot?: string;
+  /** Instance ID of the participant's default workspace. */
+  defaultWorkspace?: string;
   /** Group tags this participant belongs to. */
   groups?: string[];
   /** Participant IDs this participant may reach. */

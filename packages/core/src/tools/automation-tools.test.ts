@@ -550,6 +550,8 @@ describe('compact_conversation automation tool', () => {
 
   it('rejects middleware compaction outside the target conversation context', async () => {
     const { context, conversationStore, parent } = await setup();
+    const before = await conversationStore.load(parent.id);
+    expect(before).not.toBeNull();
     const send = vi.fn();
 
     const result = await createCompactConversationTool().execute(args(parent.id), {
@@ -563,7 +565,7 @@ describe('compact_conversation automation tool', () => {
       error: 'Parent conversation does not match tool context',
     });
     expect(send).not.toHaveBeenCalled();
-    expect(await conversationStore.load(parent.id)).toEqual(parent);
+    expect(await conversationStore.load(parent.id)).toEqual(before);
   });
 });
 

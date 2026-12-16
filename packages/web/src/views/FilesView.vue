@@ -7,9 +7,13 @@ import { useWorkspaceFiles, type FileEntry } from '../composables/useWorkspaceFi
 import { icons } from './files-icons.js';
 
 const auth = useAuth();
-const files = useWorkspaceFiles();
+const props = defineProps<{ managed?: boolean; workspaceId?: string }>();
+const files = useWorkspaceFiles(props);
 const {
   access,
+  workspace,
+  workspaces,
+  setWorkspace,
   rootId,
   directory,
   editor,
@@ -129,7 +133,7 @@ watch(auth.getToken, () => {
 watch([access, rootId], ([next, root], [, previous]) => {
   if (next !== 'ready' || root !== previous) action.value = undefined;
 });
-onBeforeRouteLeave(() => {
+function canLeave() {
   if (!auth.getToken()) return true;
   if (
     (unknown.value || busy.value) &&
@@ -137,7 +141,9 @@ onBeforeRouteLeave(() => {
   )
     return false;
   return files.discardAllowed();
-});
+}
+onBeforeRouteLeave(canLeave);
+defineExpose({ canLeave });
 function findNext() {
   const area = textArea.value;
   if (!area || !find.value) return;
@@ -278,6 +284,20 @@ function confirm() {
                   placeholder="Filter visible tree…"
                   aria-label="Filter tree"
                 />
+              </label>
+              <label v-if="!managed" class="text-xs text-muted">
+                Workspace
+                <select
+                  data-test="workspace-select"
+                  class="ml-2 rounded border border-line bg-surface px-2 py-1 text-sm"
+                  :value="workspace ?? ''"
+                  @change="setWorkspace(($event.target as HTMLSelectElement).value || undefined)"
+                >
+                  <option value="">Default</option>
+                  <option v-for="option in workspaces" :key="option.id" :value="option.id">
+                    {{ option.name }}
+                  </option>
+                </select>
               </label>
               <div
                 v-if="files.canMutate('file_write') || files.canMutate('file_mkdir')"

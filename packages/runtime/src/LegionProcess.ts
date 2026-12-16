@@ -35,6 +35,9 @@ import {
   loadWorkspaceMiddleware,
   registerBuiltinMiddleware,
   SkillRegistry,
+  createWorkspaceRegistry,
+  conversationWorkspaceResolver,
+  type WorkspaceRegistry,
   // External connectors
   loadExternalConnectors,
   // Global tools
@@ -46,6 +49,7 @@ import {
   setApprovalAuthorityTool,
   fileTools,
   processTools,
+  workspaceTools,
   // Streaming / subscription tools
   cancelStreamTool,
   watchConversationsTool,
@@ -59,6 +63,7 @@ import {
   type ToolSource,
   // Types
   type WorkspaceConfig,
+  type WorkspaceSession,
   type ToolContext,
   type Connector,
   type ConnectorContext,
@@ -91,6 +96,7 @@ import {
 } from './config.js';
 import { WebConnector } from './server/WebConnector.js';
 import { createRuntimeTools } from './server/runtime-tools.js';
+import { authorizeWorkspaceTool } from './server/workspace-auth.js';
 
 export interface StartOptions {
   dev?: boolean;
@@ -115,6 +121,7 @@ export class LegionProcess {
     readonly middlewareDiagnostics: readonly MiddlewareDiagnostic[],
     private readonly mcpSources: ToolSource[],
     private readonly processManager: ProcessManager,
+    private readonly workspaceRegistry: WorkspaceRegistry,
     readonly connectorContext: ConnectorContext,
     private readonly connectorTools: Map<string, string[]>,
     readonly environment: string | null,
@@ -243,6 +250,7 @@ export class LegionProcess {
     validateMiddlewareConfiguration(collective, middlewareRegistry, middlewareDiagnostics);
 
     let router!: MessageRouter;
+    let workspaceRegistry!: WorkspaceRegistry;
     const middlewareRunner = new MiddlewareRunner({
       registry: middlewareRegistry,
       authEngine,
@@ -256,6 +264,7 @@ export class LegionProcess {
       environment,
       resolveWorkspaceRoot: (participant) =>
         resolveParticipantWorkspaceRoot(participant, mergedConfig, workspaceRoot),
+      openWorkspace: (participant, id) => workspaceRegistry.resolve(participant, id),
       buildToolContext: (participant, conversation, signal) =>
         buildMiddlewareToolContext({
           participant,
@@ -266,6 +275,7 @@ export class LegionProcess {
           eventBus,
           storage,
           collectiveWorkspaceRoot: workspaceRoot,
+          workspaceRegistry,
           authEngine,
           pendingApprovalRegistry,
           messageRouter: router,
@@ -307,6 +317,15 @@ export class LegionProcess {
     const processManager = new ProcessManager({ storage, workspaceRoot });
     await processManager.reconcileOnStartup();
 
+    workspaceRegistry = await createWorkspaceRegistry({
+      collectiveRoot: workspaceRoot,
+      storage,
+      processManager,
+      providers: mergedConfig.workspaceProviders,
+      legacyWorkspaceRoot: mergedConfig.workspaceRoot,
+      eventBus,
+    });
+
     // ── Step 6: Register global tools ────────────────────────────────────────
     toolRegistry.register(communicateTool);
     for (const tool of builtins.tools) {
@@ -324,6 +343,9 @@ export class LegionProcess {
       toolRegistry.register(tool);
     }
     for (const tool of processTools) {
+      toolRegistry.register(tool);
+    }
+    for (const tool of workspaceTools) {
       toolRegistry.register(tool);
     }
     // Streaming / subscription tools
@@ -450,6 +472,7 @@ export class LegionProcess {
       workspaceRoot,
       serviceManager,
       processManager,
+      workspaceRegistry,
       middlewareRegistry,
       secrets,
       credentials,
@@ -503,6 +526,7 @@ export class LegionProcess {
       middlewareDiagnostics,
       mcpSources,
       processManager,
+      workspaceRegistry,
       connectorContext,
       connectorTools,
       environment,
@@ -536,6 +560,7 @@ export class LegionProcess {
         // Best-effort.
       }
     }
+    await this.workspaceRegistry.close();
     await this.backend.close();
   }
 }
@@ -844,6 +869,7 @@ interface MiddlewareToolContextDeps {
   eventBus: EventBus;
   storage: Storage;
   collectiveWorkspaceRoot: string;
+  workspaceRegistry: WorkspaceRegistry;
   authEngine: AuthEngine;
   pendingApprovalRegistry: PendingApprovalRegistry;
   messageRouter: MessageRouter;
@@ -871,7 +897,13 @@ function buildMiddlewareToolContext(deps: MiddlewareToolContextDeps): ToolContex
       deps.config,
       deps.collectiveWorkspaceRoot,
     ),
+    collectiveRoot: deps.collectiveWorkspaceRoot,
     collectiveWorkspaceRoot: deps.collectiveWorkspaceRoot,
+    workspaceRegistry: deps.workspaceRegistry,
+    resolveWorkspace: conversationWorkspaceResolver({
+      ...deps,
+      conversationId: deps.conversation.id,
+    }),
     authEngine: deps.authEngine,
     pendingApprovalRegistry: deps.pendingApprovalRegistry,
     messageRouter: deps.messageRouter,
@@ -932,6 +964,7 @@ interface ConnectorContextDeps {
   workspaceRoot: string;
   serviceManager: ServiceManager;
   processManager: ProcessManager;
+  workspaceRegistry: WorkspaceRegistry;
   middlewareRegistry: MiddlewareRegistry;
   secrets?: SecretStore;
   credentials: FileCredentialStore;
@@ -955,6 +988,7 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
     workspaceRoot,
     serviceManager,
     processManager,
+    workspaceRegistry,
     middlewareRegistry,
     secrets,
     credentials,
@@ -967,6 +1001,7 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
     effectiveRoot: string,
     conversationId: string,
     conversation?: ConversationThread,
+    workspace?: WorkspaceSession,
   ): ToolContext {
     return {
       participant,
@@ -978,8 +1013,17 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
       config,
       eventBus,
       storage,
-      workspaceRoot: effectiveRoot,
+      workspaceRoot: workspace?.rootPath ?? effectiveRoot,
+      collectiveRoot: workspaceRoot,
       collectiveWorkspaceRoot: workspaceRoot,
+      workspaceRegistry,
+      workspace,
+      resolveWorkspace: conversationWorkspaceResolver({
+        workspaceRegistry,
+        participant,
+        conversationId,
+        conversationStore: store,
+      }),
       authEngine,
       pendingApprovalRegistry,
       messageRouter: router,
@@ -994,24 +1038,26 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
     };
   }
 
-  function authorize(participantId: string, toolName: string, args: unknown) {
-    const participant = collective.get(participantId);
-    if (!participant)
-      return { ok: false, error: `Participant not found: ${participantId}` } as const;
-    if ((participant.status ?? 'active') !== 'active')
-      return { ok: false, error: `Participant '${participantId}' is retired` } as const;
-
-    const effectiveRoot = resolveParticipantWorkspaceRoot(participant, config, workspaceRoot);
-    const result = authEngine.authorize(participantId, toolName, args, participant.tools, {
-      workspaceRoot: effectiveRoot,
-    });
-    if (result.authorized) return { ok: true, participant, effectiveRoot } as const;
-
-    const error =
-      result.reason === 'scope'
-        ? (result.detail ?? `argument scope violation: ${toolName}`)
-        : (result.reason ?? 'Not authorized');
-    return { ok: false, error } as const;
+  async function authorize(
+    participantId: string,
+    toolName: string,
+    args: unknown,
+    conversationId?: string,
+  ) {
+    return authorizeWorkspaceTool(
+      {
+        collective,
+        authEngine,
+        workspaceRegistry,
+        conversationStore: store,
+        workspaceRoot: (participant) =>
+          resolveParticipantWorkspaceRoot(participant, config, workspaceRoot),
+      },
+      participantId,
+      toolName,
+      args,
+      conversationId,
+    );
   }
 
   async function openToolConversation(conversationId: string | undefined) {
@@ -1054,10 +1100,10 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
     },
 
     async callTool(participantId, toolName, args, opts) {
-      const caller = authorize(participantId, toolName, args);
+      const caller = await authorize(participantId, toolName, args, opts?.conversationId);
       if (!caller.ok) {
         return {
-          result: { status: 'error', error: caller.error },
+          result: { status: 'error', error: caller.error ?? 'Not authorized' },
           conversationId: '',
         };
       }
@@ -1081,7 +1127,14 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
 
       const conversationId = requestedId ?? thread.id;
       const context = {
-        ...buildToolContext(caller.participant, caller.effectiveRoot, conversationId, thread),
+        ...buildToolContext(
+          caller.participant!,
+          caller.effectiveRoot!,
+          conversationId,
+          thread,
+          caller.workspace,
+        ),
+        resolveWorkspace: caller.resolveWorkspace,
         cancelStream: opts?.cancelStream,
       };
       const result = await toolRegistry.execute(toolName, args, context);
@@ -1089,9 +1142,9 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
     },
 
     async streamTool(participantId, toolName, args, opts) {
-      const caller = authorize(participantId, toolName, args);
+      const caller = await authorize(participantId, toolName, args, opts?.conversationId);
       if (!caller.ok) {
-        return { gen: streamError(caller.error), conversationId: '' };
+        return { gen: streamError(caller.error ?? 'Not authorized'), conversationId: '' };
       }
 
       const requestedId = opts?.conversationId;
@@ -1105,7 +1158,14 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
 
       const conversationId = requestedId ?? thread.id;
       const context = {
-        ...buildToolContext(caller.participant, caller.effectiveRoot, conversationId, thread),
+        ...buildToolContext(
+          caller.participant!,
+          caller.effectiveRoot!,
+          conversationId,
+          thread,
+          caller.workspace,
+        ),
+        resolveWorkspace: caller.resolveWorkspace,
         signal: opts?.signal,
         cancelStream: opts?.cancelStream,
       };

@@ -61,7 +61,7 @@ elsewhere, manage its ignore entries yourself. Run `legion db migrate` to apply
 migrations manually, and `legion db import` once to copy an existing file-backed
 workspace into SQL. `legion db import --force` replaces a non-empty database.
 
-Providers are system-wide. Configure one with the operator's `save_provider` tool, which writes
+Model providers are system-wide. Configure one with the operator's `save_provider` tool, which writes
 `~/.config/legion/providers/<name>.json`. Keep API keys out of workspace files. For example,
 these tool arguments configure retries for a local provider:
 
@@ -85,7 +85,21 @@ On updates, omitting `retry` keeps the saved policy, including when editing in t
 `retry` replaces the policy; omitted fields use their defaults, so `"retry": {}` restores all three
 defaults. `maxRetries` must be between 0 and 10. Delay fields take nonnegative integers and cannot exceed 2147483647 ms. Fields other than `retry` are replaced as supplied, so include `apiKey` when editing a provider that uses one.
 
-Each participant may set an optional `workspaceRoot` — a default base directory for its file and process tools, not a sandbox. It does not relocate `.legion/` storage, which always stays at the launch root. `WorkspaceConfig.workspaceRoot` supplies the default tool/process base when a participant does not set one.
+### Workspaces
+
+Open **Workspaces** in the web UI to manage definitions and instances and browse their **Files** and **Processes**. Existing `/files` and `/processes` bookmarks still work. A definition describes a named workspace; an instance is the workspace participants actually use. The built-in Local provider uses a directory on the Legion host. Available file, process, and lifecycle operations depend on the provider.
+
+Definitions are JSON files under `.legion/workspaces/definitions/`. Instance records use the configured file or SQL storage backend. Additional workspace providers are configured under `workspaceProviders` in `.legion/config.json`.
+
+Workspace definitions can grant `access` and `manage` separately by participant ID or group. An omitted rule is open; empty grant lists grant nobody. These rules apply to operators too, and participants still need the corresponding tool grants.
+
+Workspace-aware file, command, and process tools accept an optional `workspace` instance ID. When omitted, Legion uses the caller's conversation override, then their configured `defaultWorkspace`, then the legacy fallback. With the corresponding tool grants:
+
+- `list_workspaces({})` lists visible definitions and instances.
+- `get_current_workspace({})` returns `{ "workspace": "<instance-id>" }` for the caller without starting the instance.
+- `set_workspace({ "workspace": "<instance-id>" })` sets the caller's override for the conversation across its branches. Use `set_workspace({ "workspace": null })` to clear it without changing the participant's configured default.
+
+Existing `workspaceRoot` settings require no migration. The legacy fallback checks the participant's `workspaceRoot`, then the collective's `workspaceRoot`, then the launch directory. These settings provide a base directory, not a sandbox, and do not relocate `.legion/` storage.
 
 ### Environment variables
 
@@ -248,9 +262,9 @@ Runs against a live Legion server with a mock LLM provider in an isolated temp w
 - Prettier: single quotes, semicolons, trailing commas, 100 char print width, 2-space indent
 - Tests: Vitest with globals; unit tests as `*.test.ts`; integration tests as `*.integration.test.ts`
 
-### Guarded web Files workspace (Linux)
+### Guarded web workspace files (Linux)
 
-**Files** uses the signed-in participant’s effective workspace, not the server’s launch directory. Direct `list_tools`, `file_list`, and `file_read` grants are required even for read-only access. Grant `file_write`, `file_edit`, `file_mkdir`, `file_rename`, and `file_delete` independently as needed; interactive approval grants do not enable web controls. The web editor saves through `file_write`; `file_edit` remains available to native callers and is refused in an enrolled guarded root. The checked-in repository operator has these grants, but bootstrap grants are unchanged. Authorization and argument scopes are enforced by the server on every call. A scoped rename must authorize both exact relative `path` and `destination`; granting a directory move relocates its subtree, but does not grant separate access to its descendants.
+The **Files** tab in **Workspaces** uses the selected instance, or the signed-in participant’s effective workspace when no instance is selected. Direct `list_tools`, `file_list`, and `file_read` grants are required even for read-only access. Grant `file_write`, `file_edit`, `file_mkdir`, `file_rename`, and `file_delete` independently as needed; interactive approval grants do not enable web controls. The web editor saves through `file_write`; `file_edit` remains available to native callers and is refused in an enrolled guarded root. The checked-in repository operator has these grants, but bootstrap grants are unchanged. Authorization and argument scopes are enforced by the server on every call. A scoped rename must authorize both exact relative `path` and `destination`; granting a directory move relocates its subtree, but does not grant separate access to its descendants.
 
 Guarded access is **off by default**. It is supported only when a nonprivileged Legion instance is the sole writer, through the guarded queue, on a dedicated local Linux filesystem mounted at each enrolled root. Do not enroll an active shared checkout. Before enabling:
 

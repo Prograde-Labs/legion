@@ -2,6 +2,20 @@ import { stat } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 import type { BaseParticipant, WorkspaceConfig } from '@legion-collective/types';
 
+export const defaultWorkspaceSchema = {
+  type: ['string', 'null'],
+  description:
+    'Default workspace instance ID. Omit to keep the current value; null uses the legacy workspace root.',
+};
+
+export function parseDefaultWorkspace(value: unknown): string | undefined {
+  if (value === null || value === undefined) return undefined;
+  if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/u.test(value)) {
+    throw new Error('defaultWorkspace must be a workspace instance ID or null');
+  }
+  return value;
+}
+
 /**
  * Resolve the effective workspace root for a participant.
  *

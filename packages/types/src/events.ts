@@ -47,6 +47,17 @@ export interface LegionEventMap {
   };
   'participant:active': { participantId: string };
   'participant:retired': { participantId: string };
+  'workspace:definition-changed': { definitionId: string };
+  'workspace:instance-created': { definitionId: string; instanceId: string; state: string };
+  'workspace:instance-started': { definitionId: string; instanceId: string; state: string };
+  'workspace:instance-stopped': { definitionId: string; instanceId: string; state: string };
+  'workspace:instance-destroyed': { definitionId: string; instanceId: string; state: string };
+  'workspace:instance-error': {
+    definitionId: string;
+    instanceId: string;
+    state: string;
+    error: string;
+  };
   iteration: { conversationId: string; participantId: string; iteration: number };
   error: { conversationId?: string; error: { name: string; message: string } };
 }

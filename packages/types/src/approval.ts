@@ -5,5 +5,6 @@ export interface ApprovalRequestView {
   requesterId: string;
   tool: string;
   args: unknown;
+  workspaceId?: string;
   createdAt: string;
 }

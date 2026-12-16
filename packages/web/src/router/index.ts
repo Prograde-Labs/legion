@@ -1,7 +1,8 @@
 import { createRouter, createWebHashHistory } from 'vue-router';
+import type { RouteRecordRaw } from 'vue-router';
 import { useAuth } from '../composables/useAuth.js';
 
-const routes = [
+const routes: RouteRecordRaw[] = [
   { path: '/', redirect: '/chat' },
   { path: '/chat', component: () => import('../chat/ChatView.vue'), meta: { requiresAuth: true } },
   {
@@ -18,13 +19,18 @@ const routes = [
   },
   {
     path: '/processes',
-    component: () => import('../views/ProcessesView.vue'),
-    meta: { requiresAuth: true },
+    redirect: (to) => ({
+      path: '/workspaces',
+      query: { ...to.query, tab: 'processes' },
+      hash: to.hash,
+    }),
   },
   {
     path: '/processes/:id',
-    component: () => import('../views/ProcessesView.vue'),
-    meta: { requiresAuth: true },
+    redirect: (to) => ({
+      path: '/workspaces',
+      query: { tab: 'processes', process: to.params.id, legacyProcess: '1' },
+    }),
   },
   {
     path: '/config',
@@ -33,7 +39,15 @@ const routes = [
   },
   {
     path: '/files',
-    component: () => import('../views/FilesView.vue'),
+    redirect: (to) => ({
+      path: '/workspaces',
+      query: { ...to.query, tab: 'files' },
+      hash: to.hash,
+    }),
+  },
+  {
+    path: '/workspaces',
+    component: () => import('../views/WorkspacesView.vue'),
     meta: { requiresAuth: true },
   },
   // Unknown paths fall back to the chat surface; the guard still forces login

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { FileStorage } from './FileStorage.js';
@@ -33,6 +33,18 @@ describe('FileStorage', () => {
     await s.write('..cache', 'ok');
     expect(await s.read('..cache')).toBe('ok');
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'preserves private permissions on replacement',
+    async () => {
+      const path = join(dir, 'record.json');
+      await writeFile(path, '{}');
+      await chmod(path, 0o600);
+      await new FileStorage(dir).write('record.json', '{"updated":true}');
+      expect((await stat(path)).mode & 0o777).toBe(0o600);
+      expect(await readFile(path, 'utf8')).toBe('{"updated":true}');
+    },
+  );
 
   it('round-trips JSON', async () => {
     const s = new FileStorage(dir);

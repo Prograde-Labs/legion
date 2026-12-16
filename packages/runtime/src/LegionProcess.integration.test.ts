@@ -375,7 +375,7 @@ describe.skipIf(!LIVE)('LegionProcess (integration)', () => {
     expect(token).toBeTruthy();
 
     // Execute list_participants
-    const execRes = await fetch('http://127.0.0.1:3001/api/execute', {
+    const execRes = await fetch('http://127.0.0.1:3001/api/execute?stream=false', {
       method: 'POST',
       headers: {
         'content-type': 'application/json',

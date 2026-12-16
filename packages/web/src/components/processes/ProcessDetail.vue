@@ -6,12 +6,12 @@ import ProcessStatusDot from './ProcessStatusDot.vue';
 import AnsiOutput from './AnsiOutput.vue';
 import { friendlyToolError } from '../../composables/friendlyToolError.js';
 
-const props = defineProps<{ processId: string }>();
+const props = defineProps<{ processId: string; workspaceId?: string }>();
 const emit = defineEmits<{ deleted: [] }>();
 const ProcessTerminal = defineAsyncComponent(() => import('./ProcessTerminal.vue'));
 
 const { handle, chunks, subscribeTerminal, truncated, connected, error, stop, send, resize, del } =
-  useProcess(props.processId);
+  useProcess(props.processId, props.workspaceId);
 const toolAccess = useToolAccess();
 const canStop = computed(() => toolAccess.can('stop_process') === 'auto');
 const canDelete = computed(() => toolAccess.can('delete_process') === 'auto');

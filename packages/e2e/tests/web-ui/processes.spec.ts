@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test, expect } from '../../fixtures/index.js';
 
@@ -22,6 +22,64 @@ test.beforeEach(async ({ authPage, api }) => {
     });
     expect(result.status, result.error).toBe('success');
   }
+});
+
+test('starts and finds a process in the selected workspace', async ({
+  authPage,
+  api,
+  connInfo,
+}) => {
+  const { page, token, participantId } = authPage;
+  for (const tool of ['list_workspaces', 'create_workspace_definition']) {
+    const { result } = await api.execute(token, 'set_tool_policy', {
+      participantId,
+      policy: 'auto',
+      tool,
+    });
+    expect(result.status, result.error).toBe('success');
+  }
+  await mkdir(join(connInfo.workspaceDir, 'process-workspace'), { recursive: true });
+  const { result } = await api.execute(token, 'create_workspace_definition', {
+    definition: {
+      id: 'process-workspace',
+      name: 'Process workspace',
+      lifecycle: 'persistent',
+      providers: { local: {} },
+      defaultProvider: 'local',
+      spec: { path: './process-workspace' },
+    },
+  });
+  expect(result.status, result.error).toBe('success');
+  await page.goto('/#/workspaces');
+  const definition = page.locator('[data-test="open-definition-process-workspace"]');
+  const instance = definition.locator('..').locator('ul button').first();
+  await instance.click();
+  await page.getByRole('link', { name: 'Processes', exact: true }).click();
+  await page.getByRole('link', { name: 'New process' }).click();
+  await page.getByLabel('Command', { exact: true }).fill('pwd');
+  await page.getByLabel('Name (optional)').fill('Workspace CWD');
+  await page.getByRole('button', { name: 'Start process' }).click();
+  await expect(page.getByLabel('Process output')).toContainText('/process-workspace');
+  const id = new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('process');
+  expect(id).toBeTruthy();
+  const workspace = new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('workspace');
+  expect(workspace).toBeTruthy();
+
+  await expect(page.getByRole('link', { name: /Workspace CWD/ })).toBeVisible();
+  await page.goto(`/#/workspaces?tab=processes&workspace=collective-local&process=${id}`);
+  await expect(
+    page.getByText('This process does not belong to the selected workspace.'),
+  ).toBeVisible();
+  await expect(page.getByLabel('Process output')).toHaveCount(0);
+
+  await page.goto('/#/processes');
+  await expect(page.getByRole('searchbox', { name: 'Search processes' })).toBeVisible();
+  await expect(page.getByRole('link', { name: /Workspace CWD/ })).toHaveCount(0);
+  await page.goto(`/#/processes/${id}`);
+  await expect(page.getByLabel('Process output')).toContainText('/process-workspace');
+  await expect
+    .poll(() => new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('workspace'))
+    .toBe(workspace);
 });
 
 test('accepts terminal input and replays output after a socket reconnect', async ({
@@ -107,7 +165,7 @@ test('accepts terminal input and replays output after a socket reconnect', async
   await page.getByRole('link', { name: /bash.*Running/ }).click();
   await expect(lines).toContainText(/Size \d+ x \d+/);
 
-  const processId = page.url().split('/').at(-1)!;
+  const processId = new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('process');
   await disconnect!();
   const result = await api.execute(token, 'write_process_input', { id: processId, data: 'z' });
   expect(result.result.status, result.result.error).toBe('success');
@@ -137,7 +195,7 @@ test('launches and manages ordinary output on mobile', async ({ authPage }) => {
   const output = page.getByLabel('Process output');
   await expect(output).toContainText('café ┌─┐ 中文 🙂');
   await expect(page.getByRole('searchbox', { name: 'Search processes' })).toBeHidden();
-  await page.getByRole('link', { name: 'All processes' }).click();
+  await page.getByRole('link', { name: 'Process list' }).click();
   await page.getByRole('searchbox', { name: 'Search processes' }).fill('mobile output');
   await page.getByLabel('Process status').selectOption('running');
   await page.getByRole('link', { name: /Mobile output/ }).focus();

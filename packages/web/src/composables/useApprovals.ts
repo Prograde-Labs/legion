@@ -7,6 +7,7 @@ export interface PendingApproval {
   requesterId: string;
   tool: string;
   args: Record<string, unknown>;
+  workspaceId?: string;
   createdAt: string;
 }
 

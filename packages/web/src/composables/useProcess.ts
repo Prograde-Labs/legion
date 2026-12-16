@@ -5,7 +5,7 @@ import { useToolStream } from './useToolStream.js';
 import { useWebSocket } from './useWebSocket.js';
 import type { ProcessChunk, ProcessHandle } from '@legion-collective/types';
 
-export function useProcess(processId: string) {
+export function useProcess(processId: string, workspaceId?: string) {
   const { execute } = useLegionApi();
   const ws = useWebSocket();
 
@@ -141,6 +141,10 @@ export function useProcess(processId: string) {
     try {
       const process = await execute<ProcessHandle>('get_process', { id: processId });
       if (disposed) return;
+      if (workspaceId && (process.workspaceId ?? 'collective-local') !== workspaceId) {
+        error.value = 'This process does not belong to the selected workspace.';
+        return;
+      }
       handle.value = process;
       follow = process.status === 'running' || process.status === 'starting';
     } catch (e) {

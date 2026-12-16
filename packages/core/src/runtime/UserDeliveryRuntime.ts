@@ -96,6 +96,7 @@ export class UserDeliveryRuntime implements Runtime {
         requesterId: pending.requesterId,
         tool: pending.tool,
         args: pending.args,
+        ...(pending.workspaceId ? { workspaceId: pending.workspaceId } : {}),
         createdAt: pending.createdAt,
       });
     }

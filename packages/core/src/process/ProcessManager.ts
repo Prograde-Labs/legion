@@ -6,6 +6,8 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import type { IPty, IBasePtyForkOptions } from 'node-pty';
 import type { Storage } from '../storage/Storage.js';
+import { withKeyedLock } from '../storage/keyed-lock.js';
+import { WorkspaceConflictError } from '../workspace/errors.js';
 import { createId, nowIso } from '../util/ids.js';
 import { readMeta, writeMeta, listProcessIds } from './process-storage.js';
 import { RingBuffer } from './RingBuffer.js';
@@ -13,7 +15,7 @@ import type { ProcessEntry } from './ProcessEntry.js';
 import type {
   ProcessMeta,
   ProcessHandle,
-  ProcessStatus,
+  ProcessListFilter,
   SpawnConfig,
   ExecuteResult,
 } from '@legion-collective/types';
@@ -44,6 +46,8 @@ export class ProcessManager {
   private readonly spawnFn: (cmd: string, args: string[], opts: SpawnOptions) => ChildProcess;
   private readonly ptySpawnFn: NonNullable<ProcessManagerDeps['ptySpawn']>;
   private readonly live = new Map<string, ProcessEntry>();
+  private readonly workspaceLocks = new Map<string, Promise<void>>();
+  private readonly removedWorkspaces = new Set<string>();
 
   constructor(deps: ProcessManagerDeps) {
     this.storage = deps.storage.scope('processes');
@@ -89,6 +93,7 @@ export class ProcessManager {
       status: meta.status,
       exitCode: meta.exitCode,
       exitedAt: meta.exitedAt,
+      workspaceId: meta.workspaceId,
     };
   }
 
@@ -105,6 +110,20 @@ export class ProcessManager {
   }
 
   async start(
+    config: SpawnConfig,
+    startedByParticipantId: string,
+    onOutput?: (stream: 'stdout' | 'stderr' | 'combined', chunk: Buffer) => void,
+  ): Promise<ProcessHandle> {
+    const workspaceId = config.workspaceId;
+    if (!workspaceId) return this.startProcess(config, startedByParticipantId, onOutput);
+    return withKeyedLock(this.workspaceLocks, workspaceId, () => {
+      if (this.removedWorkspaces.has(workspaceId))
+        throw new WorkspaceConflictError('Workspace was removed');
+      return this.startProcess(config, startedByParticipantId, onOutput);
+    });
+  }
+
+  private async startProcess(
     config: SpawnConfig,
     startedByParticipantId: string,
     onOutput?: (stream: 'stdout' | 'stderr' | 'combined', chunk: Buffer) => void,
@@ -135,6 +154,7 @@ export class ProcessManager {
       status: 'starting',
       exitCode: null,
       exitedAt: null,
+      workspaceId: config.workspaceId,
     };
 
     // Persist initial meta (status: starting)
@@ -528,11 +548,25 @@ export class ProcessManager {
     });
   }
 
-  async list(filter?: {
-    status?: ProcessStatus | 'all';
-    limit?: number;
-    offset?: number;
-  }): Promise<ProcessHandle[]> {
+  hasActiveWorkspaceProcesses(workspaceId: string): boolean {
+    return [...this.live.values()].some(
+      ({ meta }) =>
+        meta.workspaceId === workspaceId &&
+        (meta.status === 'starting' || meta.status === 'running'),
+    );
+  }
+
+  async withWorkspaceRemoval(workspaceId: string, remove: () => Promise<void>): Promise<void> {
+    return withKeyedLock(this.workspaceLocks, workspaceId, async () => {
+      if (this.hasActiveWorkspaceProcesses(workspaceId)) {
+        throw new WorkspaceConflictError('Stop running processes before removing this workspace');
+      }
+      await remove();
+      this.removedWorkspaces.add(workspaceId);
+    });
+  }
+
+  async list(filter?: ProcessListFilter & { workspaceId?: string }): Promise<ProcessHandle[]> {
     const ids = await listProcessIds(this.storage);
     const metas: ProcessMeta[] = [];
 
@@ -550,7 +584,15 @@ export class ProcessManager {
     );
 
     const status = filter?.status ?? 'all';
-    const filtered = status === 'all' ? metas : metas.filter((m) => m.status === status);
+    const filtered = metas.filter(
+      (meta) =>
+        (status === 'all' || meta.status === status) &&
+        (filter?.workspaceId === undefined ||
+          meta.workspaceId === filter.workspaceId ||
+          (!meta.workspaceId &&
+            (filter.workspaceId === 'collective-local' ||
+              filter.workspaceId.startsWith('legacy:')))),
+    );
     filtered.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
 
     const offset = filter?.offset ?? 0;

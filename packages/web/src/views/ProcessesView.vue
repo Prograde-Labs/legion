@@ -6,11 +6,25 @@ import ProcessStartForm from '../components/processes/ProcessStartForm.vue';
 import ProcessDetail from '../components/processes/ProcessDetail.vue';
 import { useProcesses } from '../composables/useProcesses.js';
 
+const props = withDefaults(
+  defineProps<{
+    workspaceId?: string;
+    workspaceName?: string;
+    ttyAvailable?: boolean;
+    canList?: boolean;
+  }>(),
+  { canList: true, ttyAvailable: true },
+);
 const route = useRoute();
 const router = useRouter();
-const { processes, loading, error, refresh } = useProcesses();
+const { processes, loading, error, refresh } = useProcesses(
+  props.workspaceId,
+  () => props.canList !== false,
+);
 
-const activeId = computed(() => (route.params.id as string | undefined) ?? null);
+const activeId = computed(() =>
+  typeof route.query.process === 'string' ? route.query.process : null,
+);
 const showStart = computed(() => !activeId.value && route.query.new === '1');
 const showDetail = computed(() => Boolean(activeId.value || showStart.value));
 const directory = ref<HTMLElement | null>(null);
@@ -30,14 +44,19 @@ watch(showDetail, async (opened) => {
 });
 
 async function onStarted(id: string): Promise<void> {
-  await router.replace(`/processes/${id}`);
+  if (!showStart.value) return;
+  await router.replace({ query: { ...listQuery(), process: id } });
   void refresh();
 }
 
 async function onDeleted(): Promise<void> {
   opener = null;
-  await router.replace('/processes');
+  await router.replace({ query: listQuery() });
   void refresh();
+}
+
+function listQuery() {
+  return { tab: 'processes', workspace: props.workspaceId };
 }
 </script>
 
@@ -53,6 +72,8 @@ async function onDeleted(): Promise<void> {
         :active-id="activeId"
         :loading="loading"
         :error="error"
+        :workspace-id="workspaceId"
+        :can-list="canList !== false"
         @refresh="refresh"
       />
     </aside>
@@ -63,16 +84,27 @@ async function onDeleted(): Promise<void> {
     >
       <RouterLink
         v-if="showDetail"
-        to="/processes"
+        :to="{ query: listQuery() }"
         data-test="processes-back"
         class="shrink-0 border-b border-line px-4 py-2 text-sm text-accent md:hidden"
       >
-        ← All processes
+        ← Process list
       </RouterLink>
       <div v-if="activeId" class="min-h-0 flex-1">
-        <ProcessDetail :key="activeId" :process-id="activeId" @deleted="onDeleted" />
+        <ProcessDetail
+          :key="activeId"
+          :process-id="activeId"
+          :workspace-id="workspaceId"
+          @deleted="onDeleted"
+        />
       </div>
-      <ProcessStartForm v-else-if="showStart" @started="onStarted" />
+      <ProcessStartForm
+        v-else-if="showStart"
+        :workspace-id="workspaceId"
+        :workspace-name="workspaceName"
+        :tty-available="ttyAvailable"
+        @started="onStarted"
+      />
       <div v-else class="grid flex-1 place-content-center px-6 text-center text-sm text-muted">
         Select a process to see its output.
       </div>

@@ -104,6 +104,8 @@ export interface ConversationData {
   tags?: string[];
   origin?: ConversationOrigin;
   middlewareState?: Record<string, Record<string, JSONValue>>;
+  /** Participant-specific workspace instance overrides shared across message branches. */
+  workspaceByParticipant?: Record<string, string>;
   activeBranchHead: string;
   messages: Record<string, MessageData>;
   parentConversationId?: string;

@@ -1,5 +1,11 @@
 export type ProcessStatus = 'starting' | 'running' | 'exited' | 'killed' | 'abandoned';
 
+export interface ProcessListFilter {
+  status?: ProcessStatus | 'all';
+  limit?: number;
+  offset?: number;
+}
+
 export interface ProcessMeta {
   id: string;
   name?: string;
@@ -15,6 +21,7 @@ export interface ProcessMeta {
   exitCode: number | null;
   exitedAt: string | null; // ISO-8601; null if running or abandoned without clean exit
   abandonedReason?: 'parent_unclean_shutdown';
+  workspaceId?: string;
 }
 
 export interface ProcessHandle {
@@ -31,6 +38,8 @@ export interface ProcessHandle {
   status: ProcessStatus;
   exitCode: number | null;
   exitedAt: string | null;
+  workspaceId?: string;
+  workspaceArchived?: boolean;
 }
 
 export interface ExecuteResult {
@@ -59,4 +68,5 @@ export interface SpawnConfig {
   name?: string;
   cols?: number; // tty only, default 80
   rows?: number; // tty only, default 24
+  workspaceId?: string;
 }

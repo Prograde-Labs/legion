@@ -49,6 +49,7 @@ describe('SqlConversationStore', () => {
       tags: ['one', 'two'],
       origin: { kind: 'tool', participantId: 'agent' },
       middlewareState: { agent: { instance: { enabled: true } } },
+      workspaceByParticipant: { agent: 'ws-1' },
       messages: {
         m2: {
           id: 'm2',

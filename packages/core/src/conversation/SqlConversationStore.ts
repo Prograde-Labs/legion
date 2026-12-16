@@ -105,6 +105,19 @@ export class SqlConversationStore implements ConversationStore {
     return this.db.transaction((trx) => this.loadWith(trx, conversationId));
   }
 
+  async loadWorkspaceOverride(
+    conversationId: string,
+    participantId: string,
+  ): Promise<string | undefined> {
+    const row = await this.db<ConversationRow>('conversations')
+      .where({ id: conversationId })
+      .first('workspace_by_participant_json');
+    const overrides = row && parseJson<Record<string, string>>(row.workspace_by_participant_json);
+    return overrides && Object.hasOwn(overrides, participantId)
+      ? overrides[participantId]
+      : undefined;
+  }
+
   async exists(conversationId: string): Promise<boolean> {
     const row = await this.db('conversations').where({ id: conversationId }).first('id');
     return Boolean(row);
@@ -397,6 +410,7 @@ interface ConversationRow {
   titles_json: string | null;
   tags_json: string | null;
   middleware_state_json: string | null;
+  workspace_by_participant_json: string | null;
 }
 
 interface MessageRow {
@@ -465,6 +479,10 @@ function conversationRow(data: ConversationData): Record<string, unknown> {
     tags_json: data.tags === undefined ? null : JSON.stringify(data.tags),
     middleware_state_json:
       data.middlewareState === undefined ? null : JSON.stringify(data.middlewareState),
+    workspace_by_participant_json:
+      data.workspaceByParticipant === undefined
+        ? null
+        : JSON.stringify(data.workspaceByParticipant),
   };
 }
 
@@ -492,6 +510,11 @@ function rowToConversation(
     row.middleware_state_json,
   );
   if (middlewareState !== undefined) conversation.middlewareState = middlewareState;
+  const workspaceByParticipant = parseJson<Record<string, string>>(
+    row.workspace_by_participant_json,
+  );
+  if (workspaceByParticipant !== undefined)
+    conversation.workspaceByParticipant = workspaceByParticipant;
   if (row.parent_conversation_id !== null) {
     conversation.parentConversationId = row.parent_conversation_id;
   }
