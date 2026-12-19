@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentConfig } from '@legion-collective/types';
-import { mergeParticipantPatch, validateEffectiveParticipant } from './participant-merge.js';
+import {
+  mergeParticipantPatch,
+  validateEffectiveParticipant,
+  validateParticipantShape,
+} from './participant-merge.js';
 
 const base: AgentConfig = {
   id: 'assistant',
@@ -104,5 +108,32 @@ describe('validateEffectiveParticipant', () => {
     expect(
       validateEffectiveParticipant({ ...base, tools: { file_write: 'nope' as never } }).join(' '),
     ).toMatch(/tools\.file_write/);
+  });
+});
+
+describe('external participant validation', () => {
+  const base = {
+    id: 'external-1',
+    name: 'External One',
+    type: 'external' as const,
+    tools: { communicate: 'auto' as const },
+    harness: { adapter: 'opencode', timeoutMs: 60000 },
+  };
+
+  it('accepts an external participant with a harness config', () => {
+    expect(validateParticipantShape(base)).toEqual([]);
+    expect(validateEffectiveParticipant(base)).toEqual([]);
+  });
+
+  it('requires harness.adapter and a positive integer timeout', () => {
+    expect(validateEffectiveParticipant({ ...base, harness: { adapter: '' } })).toContain(
+      'external.harness.adapter is required',
+    );
+    expect(
+      validateEffectiveParticipant({
+        ...base,
+        harness: { adapter: 'opencode', timeoutMs: 0 },
+      }),
+    ).toContain('external.harness.timeoutMs must be a positive integer');
   });
 });

@@ -4,7 +4,7 @@ import { validateToolPolicy } from '../auth/validateToolPolicy.js';
 export type ParticipantPatch = Record<string, unknown>;
 
 const PARTICIPANT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
-const PARTICIPANT_TYPES = new Set(['agent', 'service', 'user', 'mock']);
+const PARTICIPANT_TYPES = new Set(['agent', 'service', 'user', 'mock', 'external']);
 
 export function mergeParticipantPatch(
   base: ParticipantConfig | undefined,
@@ -63,7 +63,7 @@ export function validateParticipantShape(config: ParticipantConfig): string[] {
     errors.push('name must be a non-empty string');
   }
   if (!PARTICIPANT_TYPES.has(config.type)) {
-    errors.push('type must be one of agent, service, user, mock');
+    errors.push('type must be one of agent, service, user, mock, external');
   }
   if (typeof config.tools !== 'object' || config.tools === null || Array.isArray(config.tools)) {
     errors.push('tools must be an object');
@@ -96,6 +96,38 @@ export function validateEffectiveParticipant(config: ParticipantConfig): string[
   }
   if (config.type === 'mock') {
     if (!Array.isArray(config.responses)) errors.push('mock.responses must be an array');
+  }
+  if (config.type === 'external') {
+    const harness = config.harness;
+    if (typeof harness?.adapter !== 'string' || harness.adapter.trim() === '') {
+      errors.push('external.harness.adapter is required');
+    }
+    if (
+      harness?.command !== undefined &&
+      (typeof harness.command !== 'string' || harness.command.trim() === '')
+    ) {
+      errors.push('external.harness.command must be a non-empty string');
+    }
+    if (
+      harness?.model !== undefined &&
+      (typeof harness.model !== 'string' || harness.model.trim() === '')
+    ) {
+      errors.push('external.harness.model must be a non-empty string');
+    }
+    if (
+      harness?.timeoutMs !== undefined &&
+      (!Number.isInteger(harness.timeoutMs) || harness.timeoutMs < 1)
+    ) {
+      errors.push('external.harness.timeoutMs must be a positive integer');
+    }
+    if (
+      harness?.options !== undefined &&
+      (typeof harness.options !== 'object' ||
+        harness.options === null ||
+        Array.isArray(harness.options))
+    ) {
+      errors.push('external.harness.options must be an object');
+    }
   }
 
   return errors;
