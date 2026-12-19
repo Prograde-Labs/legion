@@ -40,6 +40,7 @@ export * from './external/ExternalTokenStore.js';
 export * from './external/ExternalSessionStore.js';
 export * from './external/ExternalTurnRegistry.js';
 export * from './external/prompt.js';
+export * from './external/Harness.js';
 export * from './auth/AuthEngine.js';
 export * from './auth/authorize-tool.js';
 export * from './auth/ApprovalLog.js';
