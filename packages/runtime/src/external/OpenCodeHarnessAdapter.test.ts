@@ -49,7 +49,7 @@ describe('OpenCodeHarnessAdapter', () => {
         const mode = fs.statSync(configPath).mode & 0o777;
         fs.writeFileSync(${JSON.stringify(observe)}, JSON.stringify({ args, configPath, config, mode, argv: args }));
         console.log(JSON.stringify({ type: 'text', sessionID: 'ses_new', part: { type: 'text', text: 'opencode reply' } }));
-        console.log(JSON.stringify({ type: 'step_finish', sessionID: 'ses_new', part: { type: 'step_finish', usage: { input: 10, output: 2, reasoning: 0, cache: { read: 0, write: 0 }, cost: 0.01, modelId: 'model', providerId: 'provider' } } }));
+        console.log(JSON.stringify({ type: 'step_finish', sessionID: 'ses_new', part: { type: 'step-finish', tokens: { input: 10, output: 2, reasoning: 0, cache: { read: 0, write: 0 } }, cost: 0.01 } }));
       `,
       );
       const adapter = new OpenCodeHarnessAdapter(new HostHarnessProcessRunner());
@@ -75,6 +75,8 @@ describe('OpenCodeHarnessAdapter', () => {
       };
       expect(seen.args).toContain('--session');
       expect(seen.args).toContain('ses_old');
+      expect(seen.args).not.toContain('--prompt');
+      expect(seen.args[seen.args.length - 1]).toBe('hello');
       expect(seen.mode).toBe(0o600);
       expect(seen.config.mcp.servers.legion.url).toBe('http://127.0.0.1:3000/mcp');
       expect(seen.config.mcp.servers.legion.oauth).toBe(false);

@@ -59,7 +59,7 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
     const args = ['run', '--format', 'json'];
     if (config.model) args.push('--model', config.model);
     if (request.sessionId) args.push('--session', request.sessionId);
-    args.push(...extraArgs, '--prompt', request.prompt);
+    args.push(...extraArgs, request.prompt);
     try {
       const result = await this.runner.run({
         command,
@@ -84,7 +84,17 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
         if (event.type === 'text' && part?.type === 'text' && typeof part.text === 'string') {
           text.push(part.text);
         }
-        const rawUsage = (part as Record<string, unknown> | undefined)?.usage ?? event.usage;
+        const partTokens =
+          part && typeof part.tokens === 'object' && part.tokens !== null
+            ? (part.tokens as Record<string, unknown>)
+            : undefined;
+        const partCost = part?.cost;
+        const rawUsage = partTokens
+          ? {
+              ...partTokens,
+              ...(typeof partCost === 'number' ? { cost: partCost } : {}),
+            }
+          : (part?.usage ?? event.usage);
         const parsed = normalizeUsage(rawUsage, { modelId: resolvedModelId, providerId });
         if (parsed) usage = parsed;
       }
