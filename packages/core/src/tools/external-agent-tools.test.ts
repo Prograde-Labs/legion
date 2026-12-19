@@ -15,6 +15,7 @@ async function setup() {
     storage,
     toolRegistry: new ToolRegistry(),
     workspaceRoot: '/tmp',
+    allowedEnvironments: ['staging'],
   } as unknown as ToolContext;
   return { context, collective };
 }
@@ -45,5 +46,80 @@ describe('external agent tools', () => {
       name: 'Reviewer',
       harness: { adapter: 'opencode', model: 'sonnet' },
     });
+  });
+
+  it('rejects create with invalid harness values and empty name', async () => {
+    const { context, collective } = await setup();
+    const invalidCases: Array<[string, Record<string, unknown>, string]> = [
+      ['timeoutMs 0', { adapter: 'opencode', timeoutMs: 0 }, 'timeoutMs'],
+      ['empty command', { adapter: 'opencode', command: '   ' }, 'command'],
+      ['empty model', { adapter: 'opencode', model: '' }, 'model'],
+      ['non-object options', { adapter: 'opencode', options: [] }, 'options'],
+    ];
+    for (const [label, harness, expected] of invalidCases) {
+      const result = await createExternalAgentTool.execute(
+        { id: 'invalid-external', name: 'Invalid External', harness },
+        context,
+      );
+      expect(result.status, label).toBe('error');
+      expect(String((result as { error?: unknown }).error), label).toContain(expected);
+      expect(collective.get('invalid-external'), label).toBeUndefined();
+    }
+
+    const emptyName = await createExternalAgentTool.execute(
+      { id: 'empty-name', name: '  ', harness: { adapter: 'opencode' } },
+      context,
+    );
+    expect(emptyName.status).toBe('error');
+    expect(collective.get('empty-name')).toBeUndefined();
+  });
+
+  it('clears base fields in an environment overlay rather than reverting to base', async () => {
+    const { context, collective } = await setup();
+    const created = await createExternalAgentTool.execute(
+      {
+        id: 'env-external',
+        name: 'Env External',
+        harness: { adapter: 'opencode' },
+        approvalAuthority: { tools: '*' },
+        defaultWorkspace: 'workspace-1',
+        workspaceRoot: '/tmp',
+        groups: ['core'],
+        contacts: ['operator'],
+        contactGroups: ['team'],
+      },
+      context,
+    );
+    expect(created.status).toBe('success');
+
+    const modified = await modifyExternalAgentTool.execute(
+      {
+        id: 'env-external',
+        environment: 'staging',
+        approvalAuthority: null,
+        defaultWorkspace: null,
+        workspaceRoot: null,
+        groups: null,
+        contacts: null,
+        contactGroups: null,
+      },
+      context,
+    );
+    expect(modified.status).toBe('success');
+
+    const effective = await collective.getEffective('env-external', 'staging');
+    expect(effective).toBeDefined();
+    expect(effective?.approvalAuthority).toBeUndefined();
+    expect(effective?.defaultWorkspace).toBeUndefined();
+    expect(effective?.workspaceRoot).toBeUndefined();
+    expect(effective?.groups).toBeUndefined();
+    expect(effective?.contacts).toBeUndefined();
+    expect(effective?.contactGroups).toBeUndefined();
+
+    const base = collective.getBase('env-external');
+    expect(base?.groups).toEqual(['core']);
+    expect(base?.contacts).toEqual(['operator']);
+    expect(base?.contactGroups).toEqual(['team']);
+    expect(base?.workspaceRoot).toBe('/tmp');
   });
 });

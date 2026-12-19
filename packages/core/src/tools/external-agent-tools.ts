@@ -9,6 +9,7 @@ import {
 } from '../collective/workspace-root.js';
 import { validateApprovalAuthority } from './approval-authority-tool.js';
 import { requireTargetParticipant, targetEnvironment } from './management-tools.js';
+import { validateEffectiveParticipant } from '../collective/participant-merge.js';
 
 function requireCollective(context: ToolContext) {
   if (!context.collective) throw new Error('collective unavailable in context');
@@ -32,14 +33,37 @@ function parseHarness(value: unknown): ExternalHarnessConfig {
     throw new Error('harness must be an object');
   }
   const raw = value as Record<string, unknown>;
-  const harness: ExternalHarnessConfig = {
-    adapter: typeof raw.adapter === 'string' ? raw.adapter.trim() : '',
-  };
-  if (typeof raw.command === 'string') harness.command = raw.command.trim();
-  if (typeof raw.model === 'string') harness.model = raw.model.trim();
-  if (raw.timeoutMs !== undefined) harness.timeoutMs = raw.timeoutMs as number;
-  if (raw.options !== undefined) harness.options = raw.options as Record<string, unknown>;
-  if (harness.adapter === '') throw new Error('external.harness.adapter is required');
+  const adapter = typeof raw.adapter === 'string' ? raw.adapter.trim() : '';
+  if (adapter === '') throw new Error('external.harness.adapter is required');
+  const harness: ExternalHarnessConfig = { adapter };
+  if (raw.command !== undefined) {
+    if (typeof raw.command !== 'string' || raw.command.trim() === '') {
+      throw new Error('external.harness.command must be a non-empty string');
+    }
+    harness.command = raw.command.trim();
+  }
+  if (raw.model !== undefined) {
+    if (typeof raw.model !== 'string' || raw.model.trim() === '') {
+      throw new Error('external.harness.model must be a non-empty string');
+    }
+    harness.model = raw.model.trim();
+  }
+  if (raw.timeoutMs !== undefined) {
+    if (
+      typeof raw.timeoutMs !== 'number' ||
+      !Number.isInteger(raw.timeoutMs) ||
+      raw.timeoutMs < 1
+    ) {
+      throw new Error('external.harness.timeoutMs must be a positive integer');
+    }
+    harness.timeoutMs = raw.timeoutMs;
+  }
+  if (raw.options !== undefined) {
+    if (typeof raw.options !== 'object' || raw.options === null || Array.isArray(raw.options)) {
+      throw new Error('external.harness.options must be an object');
+    }
+    harness.options = raw.options as Record<string, unknown>;
+  }
   return harness;
 }
 
@@ -122,6 +146,8 @@ export const createExternalAgentTool: Tool = {
         ...(common.contactGroups === undefined ? {} : { contactGroups: common.contactGroups }),
         ...(approvalAuthority ? { approvalAuthority } : {}),
       };
+      const errors = validateEffectiveParticipant(config);
+      if (errors.length > 0) throw new Error(errors.join('; '));
       if (environment === null) await collective.add(config);
       else await collective.addEnv(config, environment);
       return { status: 'success', data: { id } };
@@ -164,29 +190,26 @@ export const modifyExternalAgentTool: Tool = {
         if (!validated.ok) throw new Error(validated.error);
       }
       const collective = requireCollective(context);
+      const cleared = environment === null ? undefined : null;
       const patch: Record<string, unknown> = {};
       if (raw.name !== undefined) patch.name = raw.name;
       if (raw.tools !== undefined) patch.tools = raw.tools;
       if (raw.harness !== undefined) {
         const incoming = parseHarness(raw.harness);
-        patch.harness = {
-          ...existing.harness,
-          ...incoming,
-          ...(incoming.options ? { options: incoming.options } : {}),
-        };
+        patch.harness = { ...existing.harness, ...incoming };
       }
       if (Object.hasOwn(raw, 'approvalAuthority')) {
         patch.approvalAuthority =
           raw.approvalAuthority === null
-            ? undefined
+            ? cleared
             : validateApprovalAuthority(raw.approvalAuthority);
       }
       if (Object.hasOwn(raw, 'defaultWorkspace')) {
-        patch.defaultWorkspace = parseDefaultWorkspace(raw.defaultWorkspace) ?? null;
+        patch.defaultWorkspace = parseDefaultWorkspace(raw.defaultWorkspace) ?? cleared;
       }
       if (Object.hasOwn(raw, 'workspaceRoot')) {
         if (raw.workspaceRoot === null || raw.workspaceRoot === '') {
-          patch.workspaceRoot = undefined;
+          patch.workspaceRoot = cleared;
         } else {
           const value = String(raw.workspaceRoot).trim();
           const problem = await workspaceRootError(
@@ -198,14 +221,14 @@ export const modifyExternalAgentTool: Tool = {
         }
       }
       if (Object.hasOwn(raw, 'groups')) {
-        patch.groups = raw.groups === null ? undefined : parseGroups(raw.groups);
+        patch.groups = raw.groups === null ? cleared : parseGroups(raw.groups);
       }
       if (Object.hasOwn(raw, 'contacts')) {
-        patch.contacts = raw.contacts === null ? undefined : parseContacts(raw.contacts);
+        patch.contacts = raw.contacts === null ? cleared : parseContacts(raw.contacts);
       }
       if (Object.hasOwn(raw, 'contactGroups')) {
         patch.contactGroups =
-          raw.contactGroups === null ? undefined : parseGroups(raw.contactGroups, 'contactGroups');
+          raw.contactGroups === null ? cleared : parseGroups(raw.contactGroups, 'contactGroups');
       }
       if (Array.isArray(patch.contacts)) {
         await validateContactIds(collective, patch.contacts as string[], [id], environment);
