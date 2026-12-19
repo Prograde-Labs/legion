@@ -84,6 +84,137 @@ describe('ToolCallGateway', () => {
     expect(calls).toBe(1);
   });
 
+  it('rejects approved execution for retired participants without side effects', async () => {
+    const tools = new ToolRegistry();
+    let calls = 0;
+    tools.register({
+      name: 'risky',
+      description: 'risky',
+      parameters: { type: 'object' },
+      execute: async () => {
+        calls += 1;
+        return { status: 'success', data: 'ok' } as ToolResult;
+      },
+    });
+    const participant = {
+      id: 'p',
+      name: 'P',
+      type: 'external',
+      tools: { risky: 'requires_approval' },
+      harness: { adapter: 'x' },
+    } as ParticipantConfig;
+    const { gateway, context, approvals } = await setup(tools, participant);
+    const pending = await gateway.call('risky', {}, context);
+    await approvals.resolve(pending.approvalId!, {
+      approved: true,
+      decidedByParticipantId: 'operator',
+      decidedAt: new Date().toISOString(),
+    });
+    const result = await gateway.executeApproved(pending.approvalId!, {
+      ...context,
+      participant: { ...participant, status: 'retired' } as ParticipantConfig,
+    });
+    expect(result).toMatchObject({
+      status: 'error',
+      error: expect.stringContaining('retired'),
+    });
+    expect(calls).toBe(0);
+  });
+
+  it('rejects approved execution when the approval belongs to another conversation', async () => {
+    const tools = new ToolRegistry();
+    let calls = 0;
+    tools.register({
+      name: 'risky',
+      description: 'risky',
+      parameters: { type: 'object' },
+      execute: async () => {
+        calls += 1;
+        return { status: 'success', data: 'ok' } as ToolResult;
+      },
+    });
+    const participant = {
+      id: 'p',
+      name: 'P',
+      type: 'external',
+      tools: { risky: 'requires_approval' },
+      harness: { adapter: 'x' },
+    } as ParticipantConfig;
+    const { gateway, context, approvals } = await setup(tools, participant);
+    const pending = await gateway.call('risky', {}, context);
+    await approvals.resolve(pending.approvalId!, {
+      approved: true,
+      decidedByParticipantId: 'operator',
+      decidedAt: new Date().toISOString(),
+    });
+    const result = await gateway.executeApproved(pending.approvalId!, {
+      ...context,
+      conversationId: 'conv-2',
+    });
+    expect(result).toMatchObject({
+      status: 'error',
+      error: expect.stringContaining('conversation'),
+    });
+    expect(calls).toBe(0);
+  });
+
+  it('combines an existing context signal with a per-call signal', async () => {
+    const tools = new ToolRegistry();
+    const startedWaiters: Array<() => void> = [];
+    const waitStarted = () =>
+      new Promise<void>((resolve) => {
+        startedWaiters.push(resolve);
+      });
+    tools.register({
+      name: 'wait',
+      description: 'wait for abort',
+      parameters: { type: 'object' },
+      async execute(_args, context) {
+        const signal = context.signal;
+        await new Promise<void>((resolve) => {
+          if (signal?.aborted) return resolve();
+          signal?.addEventListener('abort', () => resolve(), { once: true });
+          startedWaiters.shift()?.();
+        });
+        return { status: 'success' } as ToolResult;
+      },
+    });
+    const participant = {
+      id: 'p',
+      name: 'P',
+      type: 'external',
+      tools: { wait: 'auto' },
+      harness: { adapter: 'x' },
+    } as ParticipantConfig;
+    const { gateway, context } = await setup(tools, participant);
+
+    const contextController = new AbortController();
+    const callController = new AbortController();
+    const started1 = waitStarted();
+    const first = gateway.call(
+      'wait',
+      {},
+      { ...context, signal: contextController.signal },
+      { signal: callController.signal },
+    );
+    await started1;
+    contextController.abort();
+    await expect(first).resolves.toEqual({ status: 'success' });
+
+    const contextController2 = new AbortController();
+    const callController2 = new AbortController();
+    const started2 = waitStarted();
+    const second = gateway.call(
+      'wait',
+      {},
+      { ...context, signal: contextController2.signal },
+      { signal: callController2.signal },
+    );
+    await started2;
+    callController2.abort();
+    await expect(second).resolves.toEqual({ status: 'success' });
+  });
+
   it('preserves an incoming toolCallId for approved execution and falls back to approvalId', async () => {
     const tools = new ToolRegistry();
     const seenToolCallIds: Array<string | undefined> = [];

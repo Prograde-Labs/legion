@@ -25,6 +25,8 @@ export interface LegionMcpEndpointDeps {
   collective: Collective;
   gateway: ToolCallGateway;
   contextFactory: RuntimeToolContextFactory;
+  /** Idle lifetime for one-off sessions with no turn context. */
+  sessionIdleTtlMs?: number;
 }
 
 interface McpSession {
@@ -33,7 +35,10 @@ interface McpSession {
   conversationHeader: string | undefined;
   turnHeader: string | undefined;
   transport: StreamableHTTPServerTransport;
+  lastActivityAt: number;
 }
+
+const DEFAULT_SESSION_IDLE_TTL_MS = 5 * 60_000;
 
 function headerValue(value: string | string[] | undefined): string | undefined {
   if (Array.isArray(value)) return value[0];
@@ -103,8 +108,40 @@ function toMcpResult(result: ToolResult, approval?: PendingApproval) {
 export class LegionMcpEndpoint {
   private readonly sessions = new Map<string, McpSession>();
   private readonly inFlight = new Map<string, Set<() => void>>();
+  private sweepTimer: ReturnType<typeof setInterval> | undefined;
+  private unsubscribeTurnRemoval: (() => void) | undefined;
 
   constructor(private readonly deps: LegionMcpEndpointDeps) {}
+
+  private forgetSession(session: McpSession): void {
+    if (this.sessions.get(session.sessionId) === session) {
+      this.sessions.delete(session.sessionId);
+    }
+    const prefix = `${session.sessionId}\u0000`;
+    for (const key of [...this.inFlight.keys()]) {
+      if (key.startsWith(prefix)) this.inFlight.delete(key);
+    }
+  }
+
+  private dropSession(session: McpSession): void {
+    this.forgetSession(session);
+    void session.transport.close().catch(() => undefined);
+  }
+
+  private purgeTurnSessions(turnId: string): void {
+    for (const session of [...this.sessions.values()]) {
+      if (session.turnHeader === turnId) this.dropSession(session);
+    }
+  }
+
+  private sweepIdleSessions(ttlMs: number): void {
+    const now = Date.now();
+    for (const session of [...this.sessions.values()]) {
+      if (session.turnHeader === undefined && now - session.lastActivityAt > ttlMs) {
+        this.dropSession(session);
+      }
+    }
+  }
 
   private registerInFlight(key: string, close: () => void): () => void {
     let closers = this.inFlight.get(key);
@@ -175,7 +212,27 @@ export class LegionMcpEndpoint {
   }
 
   async register(app: FastifyInstance): Promise<void> {
+    const sessionIdleTtlMs = this.deps.sessionIdleTtlMs ?? DEFAULT_SESSION_IDLE_TTL_MS;
+    const sweepIntervalMs = Math.max(10, Math.floor(Math.min(sessionIdleTtlMs, 60_000) / 2));
+    if (!this.sweepTimer) {
+      this.sweepTimer = setInterval(
+        () => this.sweepIdleSessions(sessionIdleTtlMs),
+        sweepIntervalMs,
+      );
+      this.sweepTimer.unref();
+    }
+    if (!this.unsubscribeTurnRemoval) {
+      this.unsubscribeTurnRemoval = this.deps.turns.onRemove((turn) =>
+        this.purgeTurnSessions(turn.turnId),
+      );
+    }
     app.addHook('onClose', async () => {
+      if (this.sweepTimer) {
+        clearInterval(this.sweepTimer);
+        this.sweepTimer = undefined;
+      }
+      this.unsubscribeTurnRemoval?.();
+      this.unsubscribeTurnRemoval = undefined;
       const sessions = [...this.sessions.values()];
       this.sessions.clear();
       await Promise.all(
@@ -214,6 +271,18 @@ export class LegionMcpEndpoint {
               error: 'Session does not belong to the authenticated participant and turn context',
             });
           }
+          if (session.turnHeader !== undefined) {
+            const turn = this.deps.turns.get(session.turnHeader);
+            if (
+              !turn ||
+              turn.participantId !== participant.id ||
+              turn.conversationId !== session.conversationHeader
+            ) {
+              this.dropSession(session);
+              return reply.status(403).send({ error: 'Session turn context is no longer valid' });
+            }
+          }
+          session.lastActivityAt = Date.now();
           const releaseInFlight = this.trackSessionRequests(session, req.body);
           this.cancelInFlight(session.sessionId, req.body);
           reply.hijack();
@@ -252,23 +321,67 @@ export class LegionMcpEndpoint {
           );
         }
 
+        const participantId = participant.id;
+        const resolveLiveContext = ():
+          | {
+              participant: ParticipantConfig;
+              toolContext: ToolContext;
+              turn: ExternalTurn | undefined;
+            }
+          | { error: string } => {
+          const liveParticipant = this.deps.collective.get(participantId);
+          if (
+            !liveParticipant ||
+            liveParticipant.type !== 'external' ||
+            (liveParticipant.status ?? 'active') !== 'active'
+          ) {
+            return { error: 'External participant is not active' };
+          }
+          let currentTurn: ExternalTurn | undefined;
+          if (turnHeader !== undefined) {
+            currentTurn = this.deps.turns.get(turnHeader);
+            if (
+              !currentTurn ||
+              currentTurn.participantId !== participantId ||
+              currentTurn.conversationId !== conversationHeader
+            ) {
+              return { error: 'Turn context is no longer valid' };
+            }
+          }
+          const baseContext = currentTurn ? currentTurn.context : toolContext;
+          return {
+            participant: liveParticipant,
+            toolContext: { ...baseContext, participant: liveParticipant },
+            turn: currentTurn,
+          };
+        };
+
         const server = new Server(
           { name: 'legion', version: '2.0.0' },
           {
             capabilities: { tools: {} },
-            instructions: externalMcpInstructions(participant.id),
+            instructions: externalMcpInstructions(participantId),
           },
         );
-        server.setRequestHandler(ListToolsRequestSchema, async () => ({
-          tools: this.deps.gateway.visibleTools(participant).map((tool) => ({
-            name: tool.name,
-            description: tool.description,
-            inputSchema: tool.parameters,
-          })),
-        }));
+        server.setRequestHandler(ListToolsRequestSchema, async () => {
+          const resolved = resolveLiveContext();
+          if ('error' in resolved) throw new Error(resolved.error);
+          return {
+            tools: this.deps.gateway.visibleTools(resolved.participant).map((tool) => ({
+              name: tool.name,
+              description: tool.description,
+              inputSchema: tool.parameters,
+            })),
+          };
+        });
         server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
           try {
-            if (turn?.paused) {
+            const resolved = resolveLiveContext();
+            if ('error' in resolved) {
+              return { isError: true, content: textContent(resolved.error) };
+            }
+            const { toolContext: liveToolContext, turn: currentTurn } = resolved;
+            if (currentTurn?.paused) {
               return {
                 isError: true,
                 content: textContent('Turn paused pending approval'),
@@ -284,20 +397,26 @@ export class LegionMcpEndpoint {
               });
             };
             await sendProgress(`starting ${request.params.name}`);
+            const signal = AbortSignal.any([
+              extra.signal,
+              ...(currentTurn ? [currentTurn.controller.signal] : []),
+              ...(liveToolContext.signal ? [liveToolContext.signal] : []),
+            ]);
             const result = await this.deps.gateway.call(
               request.params.name,
               request.params.arguments ?? {},
-              toolContext,
+              liveToolContext,
               {
-                signal: extra.signal,
+                signal,
                 onProgress: (chunk) => {
                   void sendProgress(chunk.type).catch(() => undefined);
                 },
               },
             );
             if (result.status === 'pending_approval' && result.approvalId) {
-              const approval = toolContext.pendingApprovalRegistry?.get(result.approvalId);
-              if (approval && turn) this.deps.turns.markPending(turn.turnId, approval);
+              const approval = liveToolContext.pendingApprovalRegistry?.get(result.approvalId);
+              if (approval && currentTurn)
+                this.deps.turns.markPending(currentTurn.turnId, approval);
               return toMcpResult(result, approval);
             }
             await sendProgress('completed');
@@ -316,18 +435,17 @@ export class LegionMcpEndpoint {
           onsessioninitialized: (sessionId) => {
             session = {
               sessionId,
-              participantId: participant.id,
+              participantId,
               conversationHeader,
               turnHeader,
               transport,
+              lastActivityAt: Date.now(),
             };
             this.sessions.set(sessionId, session);
           },
         });
         transport.onclose = () => {
-          if (session && this.sessions.get(session.sessionId) === session) {
-            this.sessions.delete(session.sessionId);
-          }
+          if (session) this.forgetSession(session);
         };
         await server.connect(transport);
         reply.hijack();

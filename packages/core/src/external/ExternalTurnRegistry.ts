@@ -13,10 +13,13 @@ export interface ExternalTurn {
   controller: AbortController;
 }
 
+export type ExternalTurnRemoveListener = (turn: ExternalTurn) => void;
+
 export class ExternalTurnRegistry {
   private readonly turns = new Map<string, ExternalTurn>();
   private readonly locks = new Map<string, Promise<void>>();
   private readonly idleWaiters = new Set<() => void>();
+  private readonly removeListeners = new Set<ExternalTurnRemoveListener>();
   private closed = false;
 
   create(input: Omit<ExternalTurn, 'turnId' | 'paused' | 'pendingApprovals'>): ExternalTurn {
@@ -33,6 +36,13 @@ export class ExternalTurnRegistry {
 
   get(turnId: string): ExternalTurn | undefined {
     return this.turns.get(turnId);
+  }
+
+  onRemove(listener: ExternalTurnRemoveListener): () => void {
+    this.removeListeners.add(listener);
+    return () => {
+      this.removeListeners.delete(listener);
+    };
   }
 
   findByParticipantConversation(
@@ -79,7 +89,16 @@ export class ExternalTurnRegistry {
   }
 
   remove(turnId: string): void {
+    const turn = this.turns.get(turnId);
+    if (!turn) return;
     this.turns.delete(turnId);
+    for (const listener of [...this.removeListeners]) {
+      try {
+        listener(turn);
+      } catch {
+        // Removal listeners must not block turn cleanup.
+      }
+    }
     if (this.turns.size === 0) {
       for (const resolve of this.idleWaiters) resolve();
       this.idleWaiters.clear();

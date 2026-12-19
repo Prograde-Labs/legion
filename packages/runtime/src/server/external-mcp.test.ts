@@ -48,7 +48,21 @@ interface HeldCall {
   release: () => void;
 }
 
-async function setupServer() {
+interface SessionInternals {
+  transport: {
+    close: () => Promise<void>;
+  };
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
+  const started = Date.now();
+  while (!predicate()) {
+    if (Date.now() - started > timeoutMs) throw new Error('Timed out waiting for condition');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+async function setupServer(options: { sessionIdleTtlMs?: number } = {}) {
   const storage = new MemoryStorage();
   const participant: ExternalConfig = {
     id: 'ext-1',
@@ -252,7 +266,16 @@ async function setupServer() {
       return context;
     },
   };
-  const endpoint = new LegionMcpEndpoint({ tokens, turns, collective, gateway, contextFactory });
+  const endpoint = new LegionMcpEndpoint({
+    tokens,
+    turns,
+    collective,
+    gateway,
+    contextFactory,
+    ...(options.sessionIdleTtlMs === undefined
+      ? {}
+      : { sessionIdleTtlMs: options.sessionIdleTtlMs }),
+  });
   const app = Fastify({ logger: false });
   await endpoint.register(app);
   await app.listen({ port: 0, host: '127.0.0.1' });
@@ -273,6 +296,7 @@ async function setupServer() {
     );
     return client;
   };
+  const sessions = (endpoint as unknown as { sessions: Map<string, SessionInternals> }).sessions;
   return {
     app,
     url,
@@ -293,6 +317,8 @@ async function setupServer() {
     cancelled: () => cancelled,
     heldCalls,
     waitForHeld,
+    endpoint,
+    sessions,
   };
 }
 
@@ -690,6 +716,253 @@ describe('Legion MCP endpoint', () => {
       expect(resultB.structuredContent).toEqual({ key: 'b', aborted: false });
       await clientA.close();
       await clientB.close();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('closes and removes a session when its turn completes', async () => {
+    const { app, connect, turns, collective, contextFactory, sessions } = await setupServer();
+    try {
+      const participant = collective.getOrThrow('ext-1');
+      const turn = turns.create({
+        participantId: 'ext-1',
+        conversationId: 'conv-complete',
+        context: contextFactory.build(participant, '/tmp', 'conv-complete'),
+        controller: new AbortController(),
+      });
+      const client = await connect({
+        'X-Legion-Conversation-Id': 'conv-complete',
+        'X-Legion-Turn-Id': turn.turnId,
+      });
+      expect(sessions.size).toBe(1);
+      const session = [...sessions.values()][0];
+      const originalClose = session.transport.close.bind(session.transport);
+      let closeCalls = 0;
+      session.transport.close = async () => {
+        closeCalls += 1;
+        await originalClose();
+      };
+      turns.remove(turn.turnId);
+      expect(sessions.size).toBe(0);
+      await waitFor(() => closeCalls === 1);
+      await client.close();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('rejects an existing session after its turn is removed', async () => {
+    const { app, connect, turns, collective, contextFactory, sessions, issued, post } =
+      await setupServer();
+    try {
+      const participant = collective.getOrThrow('ext-1');
+      const turn = turns.create({
+        participantId: 'ext-1',
+        conversationId: 'conv-stale',
+        context: contextFactory.build(participant, '/tmp', 'conv-stale'),
+        controller: new AbortController(),
+      });
+      const headers = {
+        'X-Legion-Conversation-Id': 'conv-stale',
+        'X-Legion-Turn-Id': turn.turnId,
+      };
+      const client = await connect(headers);
+      const sessionId = [...sessions.keys()][0];
+      const echo = await client.callTool({ name: 'echo', arguments: { text: 'before' } });
+      expect(echo.structuredContent).toEqual({ echoed: 'before' });
+      turns.remove(turn.turnId);
+      expect(sessions.size).toBe(0);
+      const response = await post(
+        {
+          Authorization: `Bearer ${issued.token}`,
+          'mcp-session-id': sessionId,
+          ...headers,
+        },
+        { jsonrpc: '2.0', id: 9, method: 'tools/list', params: {} },
+      );
+      expect(response.status).toBe(404);
+      await client.close();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('re-validates turn ownership on each session request and drops stale sessions', async () => {
+    const { app, url, turns, collective, contextFactory, sessions, issued, post } =
+      await setupServer();
+    const initializeSession = async (headers: Record<string, string>): Promise<string> => {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${issued.token}`,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          ...headers,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2025-06-18',
+            capabilities: {},
+            clientInfo: { name: 'test', version: '1.0.0' },
+          },
+        }),
+      });
+      expect(response.status).toBe(200);
+      const sessionId = response.headers.get('mcp-session-id');
+      await response.text();
+      if (!sessionId) throw new Error('Missing session id');
+      return sessionId;
+    };
+    try {
+      const participant = collective.getOrThrow('ext-1');
+      const turn = turns.create({
+        participantId: 'ext-1',
+        conversationId: 'conv-ownership',
+        context: contextFactory.build(participant, '/tmp', 'conv-ownership'),
+        controller: new AbortController(),
+      });
+      const headers = {
+        'X-Legion-Conversation-Id': 'conv-ownership',
+        'X-Legion-Turn-Id': turn.turnId,
+      };
+      const sessionId = await initializeSession(headers);
+      expect(sessions.size).toBe(1);
+      turn.participantId = 'ext-2';
+      const participantMismatch = await post(
+        {
+          Authorization: `Bearer ${issued.token}`,
+          'mcp-session-id': sessionId,
+          ...headers,
+        },
+        { jsonrpc: '2.0', id: 10, method: 'tools/list', params: {} },
+      );
+      expect(participantMismatch.status).toBe(403);
+      expect(sessions.size).toBe(0);
+
+      const secondTurn = turns.create({
+        participantId: 'ext-1',
+        conversationId: 'conv-ownership-2',
+        context: contextFactory.build(participant, '/tmp', 'conv-ownership-2'),
+        controller: new AbortController(),
+      });
+      const secondHeaders = {
+        'X-Legion-Conversation-Id': 'conv-ownership-2',
+        'X-Legion-Turn-Id': secondTurn.turnId,
+      };
+      const secondSessionId = await initializeSession(secondHeaders);
+      expect(sessions.size).toBe(1);
+      secondTurn.conversationId = 'conv-other';
+      const conversationMismatch = await post(
+        {
+          Authorization: `Bearer ${issued.token}`,
+          'mcp-session-id': secondSessionId,
+          ...secondHeaders,
+        },
+        { jsonrpc: '2.0', id: 11, method: 'tools/list', params: {} },
+      );
+      expect(conversationMismatch.status).toBe(403);
+      expect(sessions.size).toBe(0);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('reflects participant policy changes during an active session', async () => {
+    const { app, connect, turns, collective, contextFactory } = await setupServer();
+    try {
+      const participant = collective.getOrThrow('ext-1') as ExternalConfig;
+      const turn = turns.create({
+        participantId: 'ext-1',
+        conversationId: 'conv-policy',
+        context: contextFactory.build(participant, '/tmp', 'conv-policy'),
+        controller: new AbortController(),
+      });
+      const client = await connect({
+        'X-Legion-Conversation-Id': 'conv-policy',
+        'X-Legion-Turn-Id': turn.turnId,
+      });
+      const before = await client.listTools();
+      expect(before.tools.map((tool) => tool.name).sort()).toEqual([
+        'echo',
+        'gated',
+        'hang',
+        'streamy',
+      ]);
+      await collective.update('ext-1', {
+        tools: { echo: 'requires_approval', hidden: 'auto' },
+      });
+      const after = await client.listTools();
+      expect(after.tools.map((tool) => tool.name).sort()).toEqual(['echo', 'hidden']);
+      const removed = await client.callTool({ name: 'gated', arguments: {} });
+      expect(removed).toMatchObject({
+        isError: true,
+        content: [{ type: 'text', text: "Tool 'gated' not available" }],
+      });
+      const added = await client.callTool({ name: 'hidden', arguments: {} });
+      expect(added.isError).not.toBe(true);
+      const gated = await client.callTool({ name: 'echo', arguments: { text: 'policy' } });
+      expect(gated.structuredContent).toMatchObject({ status: 'pending_approval' });
+      await client.close();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('expires idle one-off sessions after the configured TTL', async () => {
+    const { app, connect, sessions, issued, post } = await setupServer({
+      sessionIdleTtlMs: 50,
+    });
+    try {
+      const client = await connect();
+      expect(sessions.size).toBe(1);
+      const sessionId = [...sessions.keys()][0];
+      await waitFor(() => sessions.size === 0);
+      const response = await post(
+        {
+          Authorization: `Bearer ${issued.token}`,
+          'mcp-session-id': sessionId,
+        },
+        { jsonrpc: '2.0', id: 12, method: 'tools/list', params: {} },
+      );
+      expect(response.status).toBe(404);
+      await client.close();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('aborts an in-flight tool call when its turn is aborted', async () => {
+    const { app, connect, turns, collective, contextFactory, heldCalls, waitForHeld } =
+      await setupServer();
+    try {
+      const current = collective.getOrThrow('ext-1');
+      await collective.update('ext-1', {
+        tools: { ...current.tools, hold: 'auto' },
+      });
+      const participant = collective.getOrThrow('ext-1');
+      const turn = turns.create({
+        participantId: 'ext-1',
+        conversationId: 'conv-abort',
+        context: contextFactory.build(participant, '/tmp', 'conv-abort'),
+        controller: new AbortController(),
+      });
+      const client = await connect({
+        'X-Legion-Conversation-Id': 'conv-abort',
+        'X-Legion-Turn-Id': turn.turnId,
+      });
+      const call = client.callTool({ name: 'hold', arguments: { key: 'turn-abort' } });
+      await waitForHeld('turn-abort');
+      turn.controller.abort();
+      const held = heldCalls.get('turn-abort')!;
+      await held.abortedSignal;
+      expect(held.aborted).toBe(true);
+      const result = await call;
+      expect(result.structuredContent).toEqual({ key: 'turn-abort', aborted: true });
+      await client.close();
     } finally {
       await app.close();
     }

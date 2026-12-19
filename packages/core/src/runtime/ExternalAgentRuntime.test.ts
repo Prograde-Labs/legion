@@ -138,6 +138,7 @@ async function setup(options: SetupOptions = {}) {
     store,
     turns,
     gateway,
+    tokenStore,
   };
 }
 
@@ -487,6 +488,85 @@ describe('ExternalAgentRuntime', () => {
       'rejected',
       'success',
     ]);
+  });
+
+  it('checks token availability before executing approved tools or mutating results', async () => {
+    const { runtime, context, inbound, requests, approvals, riskyCalls, tokenStore } =
+      await setup();
+    const pending = await runtime.handle(inbound, context);
+    expect(pending.kind).toBe('pending_approval');
+    if (pending.kind !== 'pending_approval') throw new Error('expected pending approval');
+    const approvalId = pending.approvalRequests[0].approvalId;
+    await approvals.resolve(approvalId, {
+      approved: true,
+      decidedByParticipantId: 'operator',
+      decidedAt: new Date().toISOString(),
+    });
+    await tokenStore.revoke('ext-1');
+    await expect(runtime.handle(inbound, context)).rejects.toMatchObject({
+      name: 'HarnessTurnError',
+      failure: 'token_unavailable',
+    });
+    expect(riskyCalls()).toBe(0);
+    expect(requests).toHaveLength(1);
+    const pendingTurn = context.conversation.activeChain.find((message) =>
+      message.toolResults?.some(({ result }) => result.approvalId === approvalId),
+    );
+    expect(
+      pendingTurn?.toolResults?.every(({ result }) => result.status === 'pending_approval'),
+    ).toBe(true);
+  });
+
+  it('resets a session mapping when the stored adapter differs on a normal turn', async () => {
+    const { runtime, context, inbound, requests, sessions } = await setup({
+      adapter: {
+        async run() {
+          return { text: 'fresh reply', sessionId: 'ses-new' };
+        },
+      },
+    });
+    await sessions.save('ext-1', context.conversationId, {
+      adapter: 'opencode',
+      sessionId: 'ses-old',
+      lastInboundMessageId: inbound.id,
+    });
+    const result = await runtime.handle(inbound, context);
+    expect(result).toMatchObject({ kind: 'response', content: 'fresh reply' });
+    expect(requests).toHaveLength(1);
+    expect(requests[0].sessionId).toBeUndefined();
+    expect(requests[0].prompt).toContain('please work');
+    expect(await sessions.get('ext-1', context.conversationId)).toMatchObject({
+      adapter: 'fake',
+      sessionId: 'ses-new',
+      lastInboundMessageId: inbound.id,
+    });
+  });
+
+  it('resets a session mapping when the stored adapter differs on approval continuation', async () => {
+    const { runtime, context, inbound, requests, approvals, riskyCalls, sessions } = await setup();
+    const pending = await runtime.handle(inbound, context);
+    expect(pending.kind).toBe('pending_approval');
+    if (pending.kind !== 'pending_approval') throw new Error('expected pending approval');
+    const approvalId = pending.approvalRequests[0].approvalId;
+    await sessions.save('ext-1', context.conversationId, {
+      adapter: 'opencode',
+      sessionId: 'ses-old',
+      lastInboundMessageId: inbound.id,
+    });
+    await approvals.resolve(approvalId, {
+      approved: true,
+      decidedByParticipantId: 'operator',
+      decidedAt: new Date().toISOString(),
+    });
+    const resumed = await runtime.handle(inbound, context);
+    expect(resumed).toMatchObject({ kind: 'response', content: 'continued after approval' });
+    expect(riskyCalls()).toBe(1);
+    expect(requests).toHaveLength(2);
+    expect(requests[1].sessionId).toBeUndefined();
+    expect(await sessions.get('ext-1', context.conversationId)).toMatchObject({
+      adapter: 'fake',
+      sessionId: 'ses-1',
+    });
   });
 
   it('serializes concurrent pending-approval continuations and executes the tool once', async () => {

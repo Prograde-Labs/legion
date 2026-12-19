@@ -18,6 +18,13 @@ export interface ToolCallOptions {
   onProgress?: (chunk: StreamChunk) => void;
 }
 
+function combineSignals(...signals: Array<AbortSignal | undefined>): AbortSignal | undefined {
+  const present = signals.filter((signal): signal is AbortSignal => signal !== undefined);
+  if (present.length === 0) return undefined;
+  if (present.length === 1) return present[0];
+  return AbortSignal.any(present);
+}
+
 export class ToolCallGateway {
   constructor(private readonly deps: ToolCallGatewayDeps) {}
 
@@ -40,10 +47,11 @@ export class ToolCallGateway {
     const approvals = context.pendingApprovalRegistry;
     if (!approvals) return { status: 'error', error: 'pendingApprovalRegistry unavailable' };
     const callId = options.toolCallId ?? createId('tool-call');
+    const signal = combineSignals(context.signal, options.signal);
     const callContext = pinToolWorkspace({
       ...context,
       toolCallId: callId,
-      ...(options.signal === undefined ? {} : { signal: options.signal }),
+      ...(signal === undefined ? {} : { signal }),
     });
     const auth = await authorizeToolCall(
       callContext,
@@ -98,12 +106,23 @@ export class ToolCallGateway {
   }
 
   async executeApproved(approvalId: string, context: ToolContext): Promise<ToolResult> {
+    const participant = context.participant;
+    const liveParticipant = context.collective.get(participant.id) ?? participant;
+    if (
+      (participant.status ?? 'active') !== 'active' ||
+      (liveParticipant.status ?? 'active') !== 'active'
+    ) {
+      return { status: 'error', error: `Participant '${participant.id}' is retired` };
+    }
     const approvals = context.pendingApprovalRegistry;
     if (!approvals) return { status: 'error', error: 'pendingApprovalRegistry unavailable' };
     const record = approvals.getRecord(approvalId);
     if (!record) return { status: 'error', error: `Unknown approval request: ${approvalId}` };
-    if (record.requesterId !== context.participant.id) {
+    if (record.requesterId !== participant.id) {
       return { status: 'error', error: `Approval ${approvalId} belongs to another participant` };
+    }
+    if (record.conversationId !== context.conversationId) {
+      return { status: 'error', error: `Approval ${approvalId} belongs to another conversation` };
     }
     const decision = approvals.getDecision(approvalId);
     if (!decision) return { status: 'pending_approval', approvalId };
@@ -116,7 +135,6 @@ export class ToolCallGateway {
       });
       return { status: 'rejected', message: decision.message ?? 'Request rejected' };
     }
-    const participant = context.participant;
     const callContext = pinToolWorkspace(
       { ...context, toolCallId: context.toolCallId ?? approvalId },
       record.workspaceId,

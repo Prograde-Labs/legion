@@ -118,7 +118,8 @@ export class ExternalAgentRuntime implements Runtime {
     const activeChain = context.conversation.activeChain;
     let record = await this.deps.sessions.get(this.participantId, context.conversationId);
     const resumable =
-      record &&
+      record !== null &&
+      record.adapter === config.harness.adapter &&
       isAncestor(context.conversation.data.messages, record.lastInboundMessageId, incoming.id);
     if (record && !resumable) {
       await this.deps.sessions.delete(this.participantId, context.conversationId);
@@ -207,6 +208,13 @@ export class ExternalAgentRuntime implements Runtime {
     if (missingDecision) {
       return { kind: 'pending_approval', approvalRequests: stillPending };
     }
+    const token = await this.deps.tokens.getToken(this.participantId);
+    if (!token) {
+      throw new HarnessTurnError(
+        `External agent '${this.participantId}' has no active token`,
+        'token_unavailable',
+      );
+    }
     const entries: ApprovalContinuationEntry[] = [];
     for (const { index, toolResult, approvalId, record, decision } of planned) {
       const result = await this.deps.gateway.executeApproved(approvalId, context);
@@ -222,18 +230,13 @@ export class ExternalAgentRuntime implements Runtime {
       });
     }
     await context.conversation.updateToolResults(pendingTurn.id, updatedResults);
-    const token = await this.deps.tokens.getToken(this.participantId);
-    if (!token) {
-      throw new HarnessTurnError(
-        `External agent '${this.participantId}' has no active token`,
-        'token_unavailable',
-      );
-    }
     await context.conversation.reload();
     const activeChain = context.conversation.activeChain;
     const record = await this.deps.sessions.get(this.participantId, context.conversationId);
     const reusable =
-      record && activeChain.some((message) => message.id === record.lastInboundMessageId);
+      record !== null &&
+      record.adapter === config.harness.adapter &&
+      activeChain.some((message) => message.id === record.lastInboundMessageId);
     if (record && !reusable) {
       await this.deps.sessions.delete(this.participantId, context.conversationId);
     }
