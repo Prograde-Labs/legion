@@ -49,4 +49,35 @@ describe('ExternalTokenStore', () => {
     const store = new ExternalTokenStore(new MemoryStorage());
     await expect(store.issue('claude-1')).rejects.toThrow(/LEGION_SECRETS_KEY/);
   });
+
+  it('keeps the new record and secret when old-secret cleanup fails during rotation', async () => {
+    const storage = new MemoryStorage();
+    const secrets = new MemorySecrets();
+    const store = new ExternalTokenStore(storage, secrets);
+    const first = await store.issue('claude-1');
+    const remove = secrets.removeSecret.bind(secrets);
+    secrets.removeSecret = async (p: string, k: string) => {
+      if (k === `external-agent-token:${first.tokenId}`) {
+        throw new Error('old secret cleanup failed');
+      }
+      await remove(p, k);
+    };
+
+    await expect(store.issue('claude-1')).rejects.toThrow('old secret cleanup failed');
+
+    const raw = (await storage.read('external-agents/tokens.json')) ?? '{}';
+    const records = Object.values(JSON.parse(raw)) as Array<{
+      tokenId: string;
+      secretKey: string;
+    }>;
+    expect(records).toHaveLength(1);
+    expect(records[0].tokenId).not.toBe(first.tokenId);
+    expect(secrets.values.get('claude-1')?.has(records[0].secretKey)).toBe(true);
+    const token = await store.getToken('claude-1');
+    expect(token).not.toBeNull();
+    expect(await store.authenticate(token!)).toEqual({
+      participantId: 'claude-1',
+      tokenId: records[0].tokenId,
+    });
+  });
 });

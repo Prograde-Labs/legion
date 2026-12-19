@@ -59,6 +59,7 @@ export class ExternalTokenStore {
       createdAt,
     };
     await this.secrets.setSecret(participantId, secretKey, token);
+    let newRecordPersisted = false;
     try {
       await this.storage.withLock(TOKENS_FILE, async () => {
         const file = await this.readAll();
@@ -71,12 +72,15 @@ export class ExternalTokenStore {
         }
         next[tokenId] = record;
         await this.storage.writeJson(TOKENS_FILE, next);
+        newRecordPersisted = true;
         for (const old of previous) {
           await this.secrets!.removeSecret(old.participantId, old.secretKey);
         }
       });
     } catch (err) {
-      await this.secrets.removeSecret(participantId, secretKey).catch(() => undefined);
+      if (!newRecordPersisted) {
+        await this.secrets.removeSecret(participantId, secretKey).catch(() => undefined);
+      }
       throw err;
     }
     return { tokenId, participantId, token, createdAt };
