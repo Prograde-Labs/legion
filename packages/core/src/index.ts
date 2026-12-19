@@ -69,6 +69,7 @@ export * from './providers/UsageCalculator.js';
 export * from './usage/usage-types.js';
 export * from './usage/UsageQuery.js';
 export * from './runtime/AgentRuntime.js';
+export * from './runtime/ExternalAgentRuntime.js';
 export * from './tools/approval-response-tool.js';
 export * from './streaming/AsyncQueue.js';
 export * from './streaming/StreamRegistry.js';

@@ -35,6 +35,17 @@ export class ExternalTurnRegistry {
     return this.turns.get(turnId);
   }
 
+  findByParticipantConversation(
+    participantId: string,
+    conversationId: string,
+  ): ExternalTurn | undefined {
+    for (const turn of this.turns.values()) {
+      if (turn.participantId === participantId && turn.conversationId === conversationId)
+        return turn;
+    }
+    return undefined;
+  }
+
   markPending(turnId: string, approval: PendingApproval): void {
     const turn = this.turns.get(turnId);
     if (!turn) return;
