@@ -14,7 +14,11 @@ import {
   type ApprovalContinuationEntry,
 } from '../external/prompt.js';
 import { findPendingToolTurn } from '../conversation/conversation-ops.js';
-import type { PendingApproval } from '../auth/PendingApprovalRegistry.js';
+import type {
+  ApprovalDecision,
+  ApprovalRecord,
+  PendingApproval,
+} from '../auth/PendingApprovalRegistry.js';
 import type { ToolCallGateway } from '../tools/ToolCallGateway.js';
 import type { Runtime, RuntimeContext, RuntimeResult } from './Runtime.js';
 
@@ -80,12 +84,21 @@ export class ExternalAgentRuntime implements Runtime {
     }
     const adapter = this.deps.adapters.require(config.harness.adapter);
     adapter.validateConfig(config.harness);
-    await context.conversation.reload();
-    const pendingTurn = findPendingToolTurn(context.conversation.activeChain, this.participantId);
-    if (pendingTurn) {
-      return await this.continueApprovedTurn(incoming, pendingTurn, context, config, adapter);
-    }
-    return await this.runNormalTurn(incoming, context, config, adapter);
+    return await this.deps.turns.withRunLock(
+      this.participantId,
+      context.conversationId,
+      async () => {
+        await context.conversation.reload();
+        const pendingTurn = findPendingToolTurn(
+          context.conversation.activeChain,
+          this.participantId,
+        );
+        if (pendingTurn) {
+          return await this.continueApprovedTurn(incoming, pendingTurn, context, config, adapter);
+        }
+        return await this.runNormalTurn(incoming, context, config, adapter);
+      },
+    );
   }
 
   private async runNormalTurn(
@@ -101,57 +114,51 @@ export class ExternalAgentRuntime implements Runtime {
         'token_unavailable',
       );
     }
-    return await this.deps.turns.withRunLock(
-      this.participantId,
-      context.conversationId,
-      async () => {
-        await context.conversation.reload();
-        const activeChain = context.conversation.activeChain;
-        let record = await this.deps.sessions.get(this.participantId, context.conversationId);
-        const resumable =
-          record &&
-          isAncestor(context.conversation.data.messages, record.lastInboundMessageId, incoming.id);
-        if (record && !resumable) {
-          await this.deps.sessions.delete(this.participantId, context.conversationId);
-          record = null;
-        }
-        const incomingIndex = activeChain.findIndex((message) => message.id === incoming.id);
-        const freshHistory = activeChain.slice(
-          0,
-          incomingIndex >= 0 ? incomingIndex + 1 : activeChain.length,
-        );
-        const history = record
-          ? activeChain
-              .slice(
-                activeChain.findIndex((message) => message.id === record!.lastInboundMessageId) + 1,
-              )
-              .filter((message) => message.id !== incoming.id)
-          : freshHistory;
-        const prompt = buildExternalTurnPrompt({
-          participantId: this.participantId,
-          conversationId: context.conversationId,
-          history,
-          incoming,
-        });
-        const freshPrompt = buildExternalTurnPrompt({
-          participantId: this.participantId,
-          conversationId: context.conversationId,
-          history: freshHistory,
-          incoming,
-        });
-        return await this.executeAndPersist({
-          config,
-          adapter,
-          token,
-          prompt,
-          freshPrompt,
-          sessionId: record?.sessionId,
-          lastInboundMessageId: incoming.id,
-          incoming,
-          context,
-        });
-      },
+    await context.conversation.reload();
+    const activeChain = context.conversation.activeChain;
+    let record = await this.deps.sessions.get(this.participantId, context.conversationId);
+    const resumable =
+      record &&
+      isAncestor(context.conversation.data.messages, record.lastInboundMessageId, incoming.id);
+    if (record && !resumable) {
+      await this.deps.sessions.delete(this.participantId, context.conversationId);
+      record = null;
+    }
+    const incomingIndex = activeChain.findIndex((message) => message.id === incoming.id);
+    const freshHistory = activeChain.slice(
+      0,
+      incomingIndex >= 0 ? incomingIndex + 1 : activeChain.length,
     );
+    const history = record
+      ? activeChain
+          .slice(
+            activeChain.findIndex((message) => message.id === record!.lastInboundMessageId) + 1,
+          )
+          .filter((message) => message.id !== incoming.id)
+      : freshHistory;
+    const prompt = buildExternalTurnPrompt({
+      participantId: this.participantId,
+      conversationId: context.conversationId,
+      history,
+      incoming,
+    });
+    const freshPrompt = buildExternalTurnPrompt({
+      participantId: this.participantId,
+      conversationId: context.conversationId,
+      history: freshHistory,
+      incoming,
+    });
+    return await this.executeAndPersist({
+      config,
+      adapter,
+      token,
+      prompt,
+      freshPrompt,
+      sessionId: record?.sessionId,
+      lastInboundMessageId: incoming.id,
+      incoming,
+      context,
+    });
   }
 
   private async continueApprovedTurn(
@@ -174,7 +181,14 @@ export class ExternalAgentRuntime implements Runtime {
     }
     const updatedResults: ToolCallResult[] = [...(pendingTurn.toolResults ?? [])];
     const stillPending: PendingApproval[] = [];
-    const entries: ApprovalContinuationEntry[] = [];
+    const planned: Array<{
+      index: number;
+      toolResult: ToolCallResult;
+      approvalId: string;
+      record: ApprovalRecord;
+      decision: ApprovalDecision;
+    }> = [];
+    let missingDecision = false;
     for (let index = 0; index < updatedResults.length; index += 1) {
       const toolResult = updatedResults[index];
       if (toolResult.result.status !== 'pending_approval') continue;
@@ -183,10 +197,18 @@ export class ExternalAgentRuntime implements Runtime {
       const record = context.pendingApprovalRegistry.getRecord(approvalId);
       const decision = context.pendingApprovalRegistry.getDecision(approvalId);
       if (!record || !decision) {
+        missingDecision = true;
         const pending = context.pendingApprovalRegistry.get(approvalId);
         if (pending) stillPending.push(pending);
         continue;
       }
+      planned.push({ index, toolResult, approvalId, record, decision });
+    }
+    if (missingDecision) {
+      return { kind: 'pending_approval', approvalRequests: stillPending };
+    }
+    const entries: ApprovalContinuationEntry[] = [];
+    for (const { index, toolResult, approvalId, record, decision } of planned) {
       const result = await this.deps.gateway.executeApproved(approvalId, context);
       updatedResults[index] = { ...toolResult, result };
       entries.push({
@@ -199,9 +221,6 @@ export class ExternalAgentRuntime implements Runtime {
         result,
       });
     }
-    if (stillPending.length > 0) {
-      return { kind: 'pending_approval', approvalRequests: stillPending };
-    }
     await context.conversation.updateToolResults(pendingTurn.id, updatedResults);
     const token = await this.deps.tokens.getToken(this.participantId);
     if (!token) {
@@ -210,38 +229,32 @@ export class ExternalAgentRuntime implements Runtime {
         'token_unavailable',
       );
     }
-    return await this.deps.turns.withRunLock(
-      this.participantId,
-      context.conversationId,
-      async () => {
-        await context.conversation.reload();
-        const activeChain = context.conversation.activeChain;
-        const record = await this.deps.sessions.get(this.participantId, context.conversationId);
-        const reusable =
-          record && activeChain.some((message) => message.id === record.lastInboundMessageId);
-        if (record && !reusable) {
-          await this.deps.sessions.delete(this.participantId, context.conversationId);
-        }
-        const sessionRecord = reusable ? record : null;
-        const continuationPrompt = buildApprovalContinuationPrompt({
-          participantId: this.participantId,
-          conversationId: context.conversationId,
-          history: activeChain,
-          entries,
-        });
-        return await this.executeAndPersist({
-          config,
-          adapter,
-          token,
-          prompt: continuationPrompt,
-          freshPrompt: continuationPrompt,
-          sessionId: sessionRecord?.sessionId,
-          lastInboundMessageId: sessionRecord?.lastInboundMessageId ?? incoming.id,
-          incoming,
-          context,
-        });
-      },
-    );
+    await context.conversation.reload();
+    const activeChain = context.conversation.activeChain;
+    const record = await this.deps.sessions.get(this.participantId, context.conversationId);
+    const reusable =
+      record && activeChain.some((message) => message.id === record.lastInboundMessageId);
+    if (record && !reusable) {
+      await this.deps.sessions.delete(this.participantId, context.conversationId);
+    }
+    const sessionRecord = reusable ? record : null;
+    const continuationPrompt = buildApprovalContinuationPrompt({
+      participantId: this.participantId,
+      conversationId: context.conversationId,
+      history: activeChain,
+      entries,
+    });
+    return await this.executeAndPersist({
+      config,
+      adapter,
+      token,
+      prompt: continuationPrompt,
+      freshPrompt: continuationPrompt,
+      sessionId: sessionRecord?.sessionId,
+      lastInboundMessageId: sessionRecord?.lastInboundMessageId ?? incoming.id,
+      incoming,
+      context,
+    });
   }
 
   private async executeAndPersist(input: {

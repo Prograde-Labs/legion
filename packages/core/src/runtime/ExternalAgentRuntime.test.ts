@@ -137,6 +137,7 @@ async function setup(options: SetupOptions = {}) {
     collective,
     store,
     turns,
+    gateway,
   };
 }
 
@@ -419,5 +420,113 @@ describe('ExternalAgentRuntime', () => {
       sessionId: 'ses-1',
     });
     expect(await sessions.get('ext-1', thread2.id)).toMatchObject({ sessionId: 'ses-1' });
+  });
+
+  it('waits for all approval decisions before executing tools or launching continuation', async () => {
+    const { runtime, context, inbound, requests, approvals, riskyCalls, gateway, turns } =
+      await setup({
+        adapter: {
+          async run(request) {
+            if (request.prompt.includes('<approval_decisions>')) {
+              return { text: 'continued after approval', sessionId: 'ses-1' };
+            }
+            const turn = turns.findByParticipantConversation('ext-1', request.conversationId)!;
+            const first = await gateway.call('risky', { attempt: 1 }, turn.context, {
+              toolCallId: 'mcp-1',
+            });
+            const second = await gateway.call('risky', { attempt: 2 }, turn.context, {
+              toolCallId: 'mcp-2',
+            });
+            if (first.status === 'pending_approval' && first.approvalId) {
+              turns.markPending(turn.turnId, approvals.get(first.approvalId)!);
+            }
+            if (second.status === 'pending_approval' && second.approvalId) {
+              turns.markPending(turn.turnId, approvals.get(second.approvalId)!);
+            }
+            return { text: 'first reply', sessionId: 'ses-1' };
+          },
+        },
+      });
+    const pending = await runtime.handle(inbound, context);
+    expect(pending.kind).toBe('pending_approval');
+    if (pending.kind !== 'pending_approval') throw new Error('expected pending approval');
+    expect(pending.approvalRequests).toHaveLength(2);
+    const [firstApproval, secondApproval] = pending.approvalRequests;
+    await approvals.resolve(firstApproval.approvalId, {
+      approved: true,
+      decidedByParticipantId: 'operator',
+      decidedAt: new Date().toISOString(),
+    });
+    const partial = await runtime.handle(inbound, context);
+    expect(partial).toMatchObject({ kind: 'pending_approval' });
+    expect(riskyCalls()).toBe(0);
+    expect(requests).toHaveLength(1);
+    const pendingTurn = context.conversation.activeChain.find((message) =>
+      message.toolResults?.some(({ result }) => result.status === 'pending_approval'),
+    );
+    expect(
+      pendingTurn?.toolResults?.every(({ result }) => result.status === 'pending_approval'),
+    ).toBe(true);
+
+    await approvals.resolve(secondApproval.approvalId, {
+      approved: false,
+      decidedByParticipantId: 'operator',
+      message: 'denied',
+      decidedAt: new Date().toISOString(),
+    });
+    const resumed = await runtime.handle(inbound, context);
+    expect(resumed).toMatchObject({ kind: 'response', content: 'continued after approval' });
+    expect(riskyCalls()).toBe(1);
+    expect(requests).toHaveLength(2);
+    expect(requests[1].prompt).toContain('approved by operator');
+    expect(requests[1].prompt).toContain('rejected by operator: denied');
+    const resolvedTurn = context.conversation.activeChain.find((message) =>
+      message.toolCalls?.some((call) => call.name === 'risky'),
+    );
+    expect(resolvedTurn?.toolResults?.map(({ result }) => result.status).sort()).toEqual([
+      'rejected',
+      'success',
+    ]);
+  });
+
+  it('serializes concurrent pending-approval continuations and executes the tool once', async () => {
+    let normalRuns = 0;
+    let continuationRuns = 0;
+    const { runtime, context, inbound, requests, approvals, riskyCalls, gateway, turns } =
+      await setup({
+        adapter: {
+          async run(request) {
+            if (request.prompt.includes('<approval_decisions>')) {
+              continuationRuns += 1;
+              return { text: 'continued after approval', sessionId: 'ses-1' };
+            }
+            normalRuns += 1;
+            if (normalRuns === 1) {
+              const turn = turns.findByParticipantConversation('ext-1', request.conversationId)!;
+              const called = await gateway.call('risky', {}, turn.context, {
+                toolCallId: 'mcp-1',
+              });
+              if (called.status === 'pending_approval' && called.approvalId) {
+                turns.markPending(turn.turnId, approvals.get(called.approvalId)!);
+              }
+            }
+            return { text: 'reply', sessionId: 'ses-1' };
+          },
+        },
+      });
+    const pending = await runtime.handle(inbound, context);
+    expect(pending.kind).toBe('pending_approval');
+    if (pending.kind !== 'pending_approval') throw new Error('expected pending approval');
+    await approvals.resolve(pending.approvalRequests[0].approvalId, {
+      approved: true,
+      decidedByParticipantId: 'operator',
+      decidedAt: new Date().toISOString(),
+    });
+    await Promise.all([runtime.handle(inbound, context), runtime.handle(inbound, context)]);
+    expect(riskyCalls()).toBe(1);
+    expect(continuationRuns).toBe(1);
+    expect(
+      requests.filter((request) => request.prompt.includes('<approval_decisions>')),
+    ).toHaveLength(1);
   });
 });
