@@ -594,6 +594,7 @@ export class AgentRuntime implements Runtime {
       });
       const result = await gateway.executeApproved(approvalId, {
         ...context,
+        toolCallId: tr.id,
         participant: context.participant,
       });
       if (context.signal?.aborted) return stillPending;

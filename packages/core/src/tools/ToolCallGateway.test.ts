@@ -84,6 +84,43 @@ describe('ToolCallGateway', () => {
     expect(calls).toBe(1);
   });
 
+  it('preserves an incoming toolCallId for approved execution and falls back to approvalId', async () => {
+    const tools = new ToolRegistry();
+    const seenToolCallIds: Array<string | undefined> = [];
+    tools.register({
+      name: 'risky',
+      description: 'risky',
+      parameters: { type: 'object' },
+      execute: async (_args, context) => {
+        seenToolCallIds.push(context.toolCallId);
+        return { status: 'success', data: 'ok' } as ToolResult;
+      },
+    });
+    const participant = {
+      id: 'p',
+      name: 'P',
+      type: 'external',
+      tools: { risky: 'requires_approval' },
+      harness: { adapter: 'x' },
+    } as ParticipantConfig;
+    const { gateway, context, approvals } = await setup(tools, participant);
+    const decision = {
+      approved: true,
+      decidedByParticipantId: 'operator',
+      decidedAt: new Date().toISOString(),
+    };
+
+    const first = await gateway.call('risky', {}, context);
+    await approvals.resolve(first.approvalId!, decision);
+    await gateway.executeApproved(first.approvalId!, { ...context, toolCallId: 'tc-llm-1' });
+
+    const second = await gateway.call('risky', {}, context);
+    await approvals.resolve(second.approvalId!, decision);
+    await gateway.executeApproved(second.approvalId!, context);
+
+    expect(seenToolCallIds).toEqual(['tc-llm-1', second.approvalId]);
+  });
+
   it('emits streaming progress and passes cancellation signal', async () => {
     const tools = new ToolRegistry();
     let aborted = false;

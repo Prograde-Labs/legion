@@ -118,7 +118,7 @@ export class ToolCallGateway {
     }
     const participant = context.participant;
     const callContext = pinToolWorkspace(
-      { ...context, toolCallId: approvalId },
+      { ...context, toolCallId: context.toolCallId ?? approvalId },
       record.workspaceId,
     );
     const auth = await authorizeToolCall(
