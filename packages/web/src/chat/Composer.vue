@@ -40,7 +40,9 @@ const actionLabel = computed(() => {
 
 const agents = computed(() =>
   participants.value.filter(
-    (p) => p.type === 'agent' && (p as { status?: string }).status !== 'retired',
+    (p) =>
+      (p.type === 'agent' || p.type === 'external') &&
+      (p as { status?: string }).status !== 'retired',
   ),
 );
 

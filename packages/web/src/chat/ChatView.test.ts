@@ -71,6 +71,7 @@ import type { BaseParticipant } from '@legion-collective/types';
 const AGENTS: BaseParticipant[] = [
   { id: 'agent-a', name: 'Agent A', type: 'agent', tools: {} },
   { id: 'agent-b', name: 'Agent B', type: 'agent', tools: {} },
+  { id: 'ext-a', name: 'External A', type: 'external', tools: {} },
   { id: 'op', name: 'Operator', type: 'user', tools: {} },
 ];
 
@@ -476,6 +477,64 @@ describe('ChatView draft flow', () => {
     await router.push('/chat');
     await flushPromises();
     expect(wrapper.find('[data-test="drawer-backdrop"]').exists()).toBe(false);
+  });
+
+  it('includes active external agents in the draft recipient picker', async () => {
+    vi.stubGlobal('fetch', stubExecute('new-conv'));
+    const router = makeRouter();
+    await router.push('/chat');
+    await router.isReady();
+    const wrapper = mount(ChatView, { global: { plugins: [router] } });
+    await flushPromises();
+    const pickerInput = wrapper.get('[data-test="recipient-picker"] input');
+    await pickerInput.trigger('focus');
+    await pickerInput.setValue('ext');
+    const options = wrapper.findAll('[data-test="recipient-picker"] [data-option]');
+    expect(options.some((option) => option.text().includes('External A'))).toBe(true);
+  });
+
+  it('prefers an external agent as the non-draft reply target', async () => {
+    const fetchMock = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      if (headers['X-Stream-Connection']) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ streamId: 's1', conversationId: 'conv-ext' }), {
+            status: 200,
+          }),
+        );
+      }
+      const tool = (JSON.parse(String(init?.body ?? '{}')) as { tool?: string }).tool ?? '';
+      let data: unknown = {};
+      if (tool === 'get_conversation') data = { id: 'conv-ext', messages: [] };
+      else if (tool === 'list_pending_approvals') data = [];
+      else if (tool === 'list_conversations')
+        data = {
+          conversations: [
+            {
+              id: 'conv-ext',
+              title: 'External thread',
+              status: 'active',
+              tags: [],
+              createdAt: '2026-10-09T00:00:00Z',
+              updatedAt: '2026-10-09T00:00:00Z',
+              participants: ['operator', 'ext-a'],
+              messageCount: 1,
+            },
+          ],
+        };
+      else if (tool === 'list_participants') data = AGENTS;
+      return Promise.resolve(
+        new Response(JSON.stringify({ result: { status: 'success', data } }), { status: 200 }),
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const router = makeRouter();
+    await router.push('/chat/conv-ext');
+    await router.isReady();
+    const wrapper = mount(ChatView, { global: { plugins: [router] } });
+    await vi.waitFor(() =>
+      expect(wrapper.findComponent(Composer).props('recipientId')).toBe('ext-a'),
+    );
   });
 
   it('falls back to a non-agent thread counterpart when the list is empty', async () => {
