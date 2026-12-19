@@ -40,6 +40,14 @@ import {
   type WorkspaceRegistry,
   // External connectors
   loadExternalConnectors,
+  // External agents
+  ExternalAgentRuntime,
+  ExternalSessionStore,
+  ExternalTokenStore,
+  ExternalTurnRegistry,
+  HarnessAdapterRegistry,
+  ToolCallGateway,
+  externalAgentTools,
   // Global tools
   communicateTool,
   approvalResponseTool,
@@ -63,7 +71,6 @@ import {
   type ToolSource,
   // Types
   type WorkspaceConfig,
-  type WorkspaceSession,
   type ToolContext,
   type Connector,
   type ConnectorContext,
@@ -78,7 +85,6 @@ import {
 import type {
   ConnectorConfig,
   MCPServerConfig,
-  ParticipantConfig,
   RoutingConfig,
   StreamChunk,
   MiddlewareDiagnostic,
@@ -97,6 +103,12 @@ import {
 import { WebConnector } from './server/WebConnector.js';
 import { createRuntimeTools } from './server/runtime-tools.js';
 import { authorizeWorkspaceTool } from './server/workspace-auth.js';
+import { HostHarnessProcessRunner } from './external/HostHarnessProcessRunner.js';
+import { OpenCodeHarnessAdapter } from './external/OpenCodeHarnessAdapter.js';
+import { ClaudeCodeHarnessAdapter } from './external/ClaudeCodeHarnessAdapter.js';
+import { LegionMcpEndpoint } from './server/external-mcp.js';
+import { createRuntimeToolContextFactory } from './server/tool-context.js';
+import type { RuntimeToolContextFactory } from './server/tool-context.js';
 
 export interface StartOptions {
   dev?: boolean;
@@ -121,6 +133,7 @@ export class LegionProcess {
     readonly middlewareDiagnostics: readonly MiddlewareDiagnostic[],
     private readonly mcpSources: ToolSource[],
     private readonly processManager: ProcessManager,
+    private readonly externalTurns: ExternalTurnRegistry,
     private readonly workspaceRegistry: WorkspaceRegistry,
     readonly connectorContext: ConnectorContext,
     private readonly connectorTools: Map<string, string[]>,
@@ -335,6 +348,9 @@ export class LegionProcess {
     for (const tool of managementTools) {
       toolRegistry.register(tool);
     }
+    for (const tool of externalAgentTools) {
+      toolRegistry.register(tool);
+    }
     for (const tool of userTools) {
       toolRegistry.register(tool);
     }
@@ -445,6 +461,76 @@ export class LegionProcess {
       : undefined;
     const webDistPath = dev ? undefined : join(_dirname, '..', '..', 'web', 'dist'); // packages/runtime/dist/ → packages/web/dist/
 
+    const externalTurns = new ExternalTurnRegistry();
+    const externalTokens = new ExternalTokenStore(storage, secrets);
+    const externalSessions = new ExternalSessionStore(storage);
+    const toolGateway = new ToolCallGateway({ authEngine, toolRegistry });
+    const harnessRunner = new HostHarnessProcessRunner();
+    const harnessAdapters = new HarnessAdapterRegistry();
+    harnessAdapters.register(new OpenCodeHarnessAdapter(harnessRunner));
+    harnessAdapters.register(new ClaudeCodeHarnessAdapter(harnessRunner));
+
+    const harnessHost =
+      webConnectorConfig.host === '0.0.0.0' || webConnectorConfig.host === '::'
+        ? '127.0.0.1'
+        : (webConnectorConfig.host ?? '127.0.0.1');
+    const mcpUrl = `http://${harnessHost.includes(':') ? `[${harnessHost}]` : harnessHost}:${port}/mcp`;
+
+    runtimeRegistry.registerFactory('external', (id) => {
+      return new ExternalAgentRuntime(id, {
+        adapters: harnessAdapters,
+        sessions: externalSessions,
+        tokens: externalTokens,
+        turns: externalTurns,
+        gateway: toolGateway,
+        mcpUrl,
+      });
+    });
+
+    const toolContextFactory = createRuntimeToolContextFactory({
+      router,
+      toolRegistry,
+      authEngine,
+      collective,
+      store,
+      pendingApprovalRegistry,
+      eventBus,
+      storage,
+      config: mergedConfig,
+      workspaceRoot,
+      workspaceRegistry,
+      serviceManager,
+      processManager,
+      middlewareValidator: middlewareRegistry,
+      secrets,
+      credentials,
+      environment,
+      allowedEnvironments,
+      externalTurns,
+    });
+
+    const mcpEndpoint = new LegionMcpEndpoint({
+      tokens: externalTokens,
+      turns: externalTurns,
+      collective,
+      gateway: toolGateway,
+      contextFactory: toolContextFactory,
+    });
+
+    const connectorContext: ConnectorContext = buildConnectorContext({
+      router,
+      toolRegistry,
+      authEngine,
+      connectorRegistry,
+      collective,
+      store,
+      config: mergedConfig,
+      workspaceRoot,
+      workspaceRegistry,
+      environment,
+      toolContextFactory,
+    });
+
     const webConnector = new WebConnector({
       collective,
       credentials,
@@ -455,31 +541,10 @@ export class LegionProcess {
       webSrcPath,
       dev,
       environment,
+      mcp: mcpEndpoint,
     });
 
     connectorRegistry.register(webConnector);
-
-    const connectorContext: ConnectorContext = buildConnectorContext({
-      router,
-      toolRegistry,
-      authEngine,
-      connectorRegistry,
-      collective,
-      store,
-      pendingApprovalRegistry,
-      eventBus,
-      storage,
-      config: mergedConfig,
-      workspaceRoot,
-      serviceManager,
-      processManager,
-      workspaceRegistry,
-      middlewareRegistry,
-      secrets,
-      credentials,
-      environment,
-      allowedEnvironments,
-    });
 
     const connectorTools = new Map<string, string[]>();
     await webConnector.start(connectorContext);
@@ -527,6 +592,7 @@ export class LegionProcess {
       middlewareDiagnostics,
       mcpSources,
       processManager,
+      externalTurns,
       workspaceRegistry,
       connectorContext,
       connectorTools,
@@ -537,6 +603,9 @@ export class LegionProcess {
 
   /** Graceful shutdown: stop all services, connectors, and MCP sources. */
   async stop(): Promise<void> {
+    // Abort active harness turns and wait for their process trees to exit first.
+    this.externalTurns.close();
+    await this.externalTurns.waitForIdle();
     // Kill all running processes
     await this.processManager.shutdown().catch(() => undefined);
     // Stop all running services
@@ -958,19 +1027,11 @@ interface ConnectorContextDeps {
   connectorRegistry: ConnectorRegistry;
   collective: Collective;
   store: ConversationStore;
-  pendingApprovalRegistry: PendingApprovalRegistry;
-  eventBus: EventBus;
-  storage: Storage;
   config: WorkspaceConfig;
   workspaceRoot: string;
-  serviceManager: ServiceManager;
-  processManager: ProcessManager;
   workspaceRegistry: WorkspaceRegistry;
-  middlewareRegistry: MiddlewareRegistry;
-  secrets?: SecretStore;
-  credentials: FileCredentialStore;
   environment: string | null;
-  allowedEnvironments?: string[];
+  toolContextFactory: RuntimeToolContextFactory;
 }
 
 /** Build the `ConnectorContext` passed to every connector's `start()`. */
@@ -982,62 +1043,14 @@ function buildConnectorContext(deps: ConnectorContextDeps): ConnectorContext {
     connectorRegistry,
     collective,
     store,
-    pendingApprovalRegistry,
-    eventBus,
-    storage,
     config,
     workspaceRoot,
-    serviceManager,
-    processManager,
     workspaceRegistry,
-    middlewareRegistry,
-    secrets,
-    credentials,
     environment,
-    allowedEnvironments,
+    toolContextFactory,
   } = deps;
 
-  function buildToolContext(
-    participant: ParticipantConfig,
-    effectiveRoot: string,
-    conversationId: string,
-    conversation?: ConversationThread,
-    workspace?: WorkspaceSession,
-  ): ToolContext {
-    return {
-      participant,
-      conversationId,
-      conversation,
-      collective,
-      communicationDepth: 0,
-      toolRegistry,
-      config,
-      eventBus,
-      storage,
-      workspaceRoot: workspace?.rootPath ?? effectiveRoot,
-      collectiveRoot: workspaceRoot,
-      collectiveWorkspaceRoot: workspaceRoot,
-      workspaceRegistry,
-      workspace,
-      resolveWorkspace: conversationWorkspaceResolver({
-        workspaceRegistry,
-        participant,
-        conversationId,
-        conversationStore: store,
-      }),
-      authEngine,
-      pendingApprovalRegistry,
-      messageRouter: router,
-      serviceManager,
-      conversationStore: store,
-      processManager,
-      middlewareValidator: middlewareRegistry,
-      secretStore: secrets,
-      credentialStore: credentials,
-      environment,
-      allowedEnvironments,
-    };
-  }
+  const buildToolContext = toolContextFactory.build;
 
   async function authorize(
     participantId: string,

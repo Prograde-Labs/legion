@@ -40,6 +40,10 @@ export interface WebConnectorDeps {
   dev?: boolean;
   /** Active environment label, or null when no environment is selected. */
   environment?: string | null;
+  /** Optional Streamable HTTP MCP endpoint mounted on the existing listener. */
+  mcp?: {
+    register(app: FastifyInstance): Promise<void>;
+  };
 }
 
 /** Auth timeout for WebSocket connections: close if no auth message within this window. */
@@ -121,7 +125,12 @@ export class WebConnector implements Connector {
       app.addHook('onRequest', async (req, reply) => {
         // onRequest fires before route handlers; URL guard lets API routes fall through to Fastify
         const devPath = requestPathname(req.url);
-        if (devPath === '/api' || devPath.startsWith('/api/') || devPath === '/ws') {
+        if (
+          devPath === '/api' ||
+          devPath.startsWith('/api/') ||
+          devPath === '/ws' ||
+          devPath === '/mcp'
+        ) {
           return;
         }
         await new Promise<void>((resolve, reject) => {
@@ -184,6 +193,10 @@ export class WebConnector implements Connector {
       streamRegistry: this.streamRegistry,
       sendToStream: this.sendToStream.bind(this),
     });
+
+    if (this.deps.mcp) {
+      await this.deps.mcp.register(app);
+    }
 
     // ── WebSocket route ───────────────────────────────────────────────────────
     app.get('/ws', { websocket: true }, (socket, _request) => {

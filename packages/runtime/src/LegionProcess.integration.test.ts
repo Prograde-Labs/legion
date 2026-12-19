@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { ExternalTurnRegistry, ToolContext } from '@legion-collective/core';
 import { LegionProcess } from './LegionProcess.js';
 
 const LIVE = Boolean(process.env['LEGION_INTEGRATION']);
@@ -282,6 +283,76 @@ describe('LegionProcess config and runtime tools', () => {
     for await (const chunk of stream.gen) chunks.push(chunk);
     expect(chunks[0]).toMatchObject({ type: 'stream:error' });
     expect(chunks[0].error).toMatch(/argument scope violation: file_read\.path/);
+  });
+
+  it('registers external agent tools and mounts the MCP endpoint on the web listener', async () => {
+    await mkdir(join(workspaceRoot, '.legion'), { recursive: true });
+    await writeFile(
+      join(workspaceRoot, '.legion', 'config.json'),
+      JSON.stringify({ version: '2', server: { port: 0, host: '127.0.0.1' } }),
+    );
+
+    process_ = await LegionProcess.start(workspaceRoot);
+
+    expect(process_.toolRegistry.listAll()).toEqual(
+      expect.arrayContaining([
+        'create_external_agent',
+        'modify_external_agent',
+        'issue_external_agent_token',
+        'revoke_external_agent_token',
+      ]),
+    );
+
+    const web = process_.connectors.get('web') as unknown as {
+      app: {
+        inject: (opts: unknown) => Promise<{
+          statusCode: number;
+          headers: Record<string, unknown>;
+          payload: string;
+        }>;
+      };
+    };
+    const res = await web.app.inject({ method: 'POST', url: '/mcp', payload: {} });
+    expect(res.statusCode).toBe(401);
+    expect(res.headers['www-authenticate']).toBe('Bearer');
+  });
+
+  it('closes and drains active external turns at the start of stop()', async () => {
+    await mkdir(join(workspaceRoot, '.legion'), { recursive: true });
+    await writeFile(
+      join(workspaceRoot, '.legion', 'config.json'),
+      JSON.stringify({ version: '2', server: { port: 0, host: '127.0.0.1' } }),
+    );
+
+    process_ = await LegionProcess.start(workspaceRoot);
+    const turns = (process_ as unknown as { externalTurns: ExternalTurnRegistry }).externalTurns;
+    const controller = new AbortController();
+    const turn = turns.create({
+      participantId: 'external-1',
+      conversationId: 'conv-1',
+      context: {} as ToolContext,
+      controller,
+    });
+    let removedOnAbort = false;
+    controller.signal.addEventListener('abort', () => {
+      turns.remove(turn.turnId);
+      removedOnAbort = true;
+    });
+
+    await process_.stop();
+    process_ = undefined;
+
+    expect(controller.signal.aborted).toBe(true);
+    expect(removedOnAbort).toBe(true);
+    expect(turns.get(turn.turnId)).toBeUndefined();
+    expect(() =>
+      turns.create({
+        participantId: 'external-1',
+        conversationId: 'conv-1',
+        context: {} as ToolContext,
+        controller: new AbortController(),
+      }),
+    ).toThrow('External turn registry is closed');
   });
 });
 
