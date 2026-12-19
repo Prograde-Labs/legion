@@ -10,6 +10,7 @@ import {
 import { validateApprovalAuthority } from './approval-authority-tool.js';
 import { requireTargetParticipant, targetEnvironment } from './management-tools.js';
 import { validateEffectiveParticipant } from '../collective/participant-merge.js';
+import { ExternalTokenStore } from '../external/ExternalTokenStore.js';
 
 function requireCollective(context: ToolContext) {
   if (!context.collective) throw new Error('collective unavailable in context');
@@ -241,4 +242,48 @@ export const modifyExternalAgentTool: Tool = {
   },
 };
 
+export const issueExternalAgentTokenTool: Tool = {
+  name: 'issue_external_agent_token',
+  description:
+    'Issue or rotate an external participant bearer token. Returns the plaintext token once.',
+  parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+  async execute(args, context): Promise<ToolResult> {
+    try {
+      const { id } = args as { id: string };
+      const collective = requireCollective(context);
+      const participant = collective.get(id);
+      if (!participant || participant.type !== 'external')
+        throw new Error(`External participant not found: ${id}`);
+      if ((participant.status ?? 'active') !== 'active')
+        throw new Error(`Participant '${id}' is retired`);
+      const issued = await new ExternalTokenStore(context.storage, context.secretStore).issue(id);
+      return { status: 'success', data: issued };
+    } catch (err) {
+      return { status: 'error', error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+};
+
+export const revokeExternalAgentTokenTool: Tool = {
+  name: 'revoke_external_agent_token',
+  description: 'Revoke the active bearer token for an external participant and abort active turns.',
+  parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+  async execute(args, context): Promise<ToolResult> {
+    try {
+      const { id } = args as { id: string };
+      const collective = requireCollective(context);
+      const participant = collective.get(id);
+      if (!participant || participant.type !== 'external')
+        throw new Error(`External participant not found: ${id}`);
+      const revoked = await new ExternalTokenStore(context.storage, context.secretStore).revoke(id);
+      context.externalTurns?.abortParticipant(id);
+      return { status: 'success', data: { participantId: id, revoked } };
+    } catch (err) {
+      return { status: 'error', error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+};
+
 export const externalAgentTools: Tool[] = [createExternalAgentTool, modifyExternalAgentTool];
+
+externalAgentTools.push(issueExternalAgentTokenTool, revokeExternalAgentTokenTool);

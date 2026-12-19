@@ -405,8 +405,9 @@ export const retireAgentTool: Tool = {
     try {
       const environment = targetEnvironment(context, (args as Record<string, unknown>).environment);
       const collective = requireCollective(context);
-      await requireTargetParticipant(context, id, environment);
+      const participant = await requireTargetParticipant(context, id, environment);
       await collective.retire(id, { environment });
+      if (participant.type === 'external') context.externalTurns?.abortParticipant(id);
       return { status: 'success', data: { id } };
     } catch (err) {
       return { status: 'error', error: err instanceof Error ? err.message : String(err) };

@@ -2,8 +2,35 @@ import { describe, expect, it } from 'vitest';
 import { MemoryStorage } from '../storage/MemoryStorage.js';
 import { Collective } from '../collective/Collective.js';
 import { ToolRegistry } from './ToolRegistry.js';
-import { createExternalAgentTool, modifyExternalAgentTool } from './external-agent-tools.js';
+import {
+  createExternalAgentTool,
+  issueExternalAgentTokenTool,
+  modifyExternalAgentTool,
+  revokeExternalAgentTokenTool,
+} from './external-agent-tools.js';
+import { ExternalTurnRegistry } from '../external/ExternalTurnRegistry.js';
 import type { ToolContext } from './Tool.js';
+import type { SecretStore } from '../secrets/SecretStore.js';
+
+function memorySecrets(): SecretStore {
+  const values = new Map<string, Map<string, string>>();
+  return {
+    async getSecret(participantId, key) {
+      return values.get(participantId)?.get(key) ?? null;
+    },
+    async setSecret(participantId, key, secret) {
+      const entries = values.get(participantId) ?? new Map<string, string>();
+      entries.set(key, secret);
+      values.set(participantId, entries);
+    },
+    async removeSecret(participantId, key) {
+      values.get(participantId)?.delete(key);
+    },
+    async listKeys(participantId) {
+      return [...(values.get(participantId)?.keys() ?? [])];
+    },
+  };
+}
 
 async function setup() {
   const storage = new MemoryStorage();
@@ -72,6 +99,72 @@ describe('external agent tools', () => {
     );
     expect(emptyName.status).toBe('error');
     expect(collective.get('empty-name')).toBeUndefined();
+  });
+
+  it('issues a bearer token once and refuses retired participants', async () => {
+    const { context, collective } = await setup();
+    context.secretStore = memorySecrets();
+    await createExternalAgentTool.execute(
+      { id: 'ext-1', name: 'External', harness: { adapter: 'opencode' } },
+      context,
+    );
+
+    const issued = await issueExternalAgentTokenTool.execute({ id: 'ext-1' }, context);
+    expect(issued.status).toBe('success');
+    const data = issued.data as { token: string; participantId: string };
+    expect(data.participantId).toBe('ext-1');
+    expect(data.token).toMatch(/^legion_ext\./);
+    const participantJson = await context.storage.read('collective/participants/ext-1.json');
+    expect(participantJson).not.toContain(data.token);
+
+    await collective.retire('ext-1');
+    const retired = await issueExternalAgentTokenTool.execute({ id: 'ext-1' }, context);
+    expect(retired.status).toBe('error');
+    expect(String(retired.error)).toContain('retired');
+  });
+
+  it('fails token issuance with an explicit error when the secret store is unavailable', async () => {
+    const { context } = await setup();
+    await createExternalAgentTool.execute(
+      { id: 'ext-1', name: 'External', harness: { adapter: 'opencode' } },
+      context,
+    );
+    const result = await issueExternalAgentTokenTool.execute({ id: 'ext-1' }, context);
+    expect(result.status).toBe('error');
+    expect(String(result.error)).toContain('LEGION_SECRETS_KEY');
+  });
+
+  it('revokes a token and aborts only that participant’s active turns', async () => {
+    const { context } = await setup();
+    context.secretStore = memorySecrets();
+    const turns = new ExternalTurnRegistry();
+    context.externalTurns = turns;
+    await createExternalAgentTool.execute(
+      { id: 'ext-1', name: 'External One', harness: { adapter: 'opencode' } },
+      context,
+    );
+    await createExternalAgentTool.execute(
+      { id: 'ext-2', name: 'External Two', harness: { adapter: 'opencode' } },
+      context,
+    );
+    const first = turns.create({
+      participantId: 'ext-1',
+      conversationId: 'conv-1',
+      context,
+      controller: new AbortController(),
+    });
+    const second = turns.create({
+      participantId: 'ext-2',
+      conversationId: 'conv-1',
+      context,
+      controller: new AbortController(),
+    });
+    await issueExternalAgentTokenTool.execute({ id: 'ext-1' }, context);
+
+    const revoked = await revokeExternalAgentTokenTool.execute({ id: 'ext-1' }, context);
+    expect(revoked).toEqual({ status: 'success', data: { participantId: 'ext-1', revoked: true } });
+    expect(first.controller.signal.aborted).toBe(true);
+    expect(second.controller.signal.aborted).toBe(false);
   });
 
   it('clears base fields in an environment overlay rather than reverting to base', async () => {
