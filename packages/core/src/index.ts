@@ -30,6 +30,7 @@ export * from './secrets/SecretStore.js';
 export * from './secrets/FileSecretStore.js';
 export * from './tools/Tool.js';
 export * from './tools/ToolRegistry.js';
+export * from './tools/ToolCallGateway.js';
 export * from './tools/file-tools.js';
 export * from './tools/management-tools.js';
 export * from './tools/user-tools.js';
