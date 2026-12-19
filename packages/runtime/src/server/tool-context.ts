@@ -20,6 +20,7 @@ import type {
 import {
   ConversationThread,
   conversationWorkspaceResolver,
+  createConversationId,
   resolveParticipantWorkspaceRoot,
 } from '@legion-collective/core';
 
@@ -93,7 +94,10 @@ export function createRuntimeToolContextFactory(
       }
       if (conversationId === '') {
         const now = new Date().toISOString();
-        return new ConversationThread({ ...empty, id: '', createdAt: now, updatedAt: now }, store);
+        return new ConversationThread(
+          { ...empty, id: createConversationId(), createdAt: now, updatedAt: now },
+          store,
+        );
       }
       const existing = await store.load(conversationId);
       return existing ? new ConversationThread(existing, store) : null;

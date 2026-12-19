@@ -42,6 +42,12 @@ class MemorySecrets {
   }
 }
 
+interface HeldCall {
+  aborted: boolean;
+  abortedSignal: Promise<void>;
+  release: () => void;
+}
+
 async function setupServer() {
   const storage = new MemoryStorage();
   const participant: ExternalConfig = {
@@ -68,6 +74,16 @@ async function setupServer() {
   const cancelledObserved = new Promise<void>((resolve) => {
     resolveCancelled = resolve;
   });
+  const heldCalls = new Map<string, HeldCall>();
+  const heldWaiters = new Map<string, Array<() => void>>();
+  const waitForHeld = (key: string): Promise<void> => {
+    if (heldCalls.has(key)) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const waiters = heldWaiters.get(key) ?? [];
+      waiters.push(resolve);
+      heldWaiters.set(key, waiters);
+    });
+  };
   toolRegistry.register({
     name: 'echo',
     description: 'echo',
@@ -133,6 +149,40 @@ async function setupServer() {
     description: 'rejecting',
     parameters: { type: 'object' },
     execute: async () => ({ status: 'rejected', message: 'Denied by approver' }),
+  });
+  toolRegistry.register({
+    name: 'hold',
+    description: 'hold until released or aborted',
+    parameters: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] },
+    async execute(args, context) {
+      const key = (args as { key: string }).key;
+      let markAborted!: () => void;
+      const abortedSignal = new Promise<void>((resolve) => {
+        markAborted = resolve;
+      });
+      await new Promise<void>((resolve) => {
+        const record: HeldCall = {
+          aborted: false,
+          abortedSignal,
+          release: () => resolve(),
+        };
+        heldCalls.set(key, record);
+        const abort = () => {
+          record.aborted = true;
+          markAborted();
+          resolve();
+        };
+        if (context.signal?.aborted) abort();
+        else context.signal?.addEventListener('abort', abort, { once: true });
+        const waiters = heldWaiters.get(key);
+        if (waiters) {
+          heldWaiters.delete(key);
+          for (const wake of waiters) wake();
+        }
+      });
+      const record = heldCalls.get(key);
+      return { status: 'success', data: { key, aborted: record?.aborted ?? false } };
+    },
   });
   const gateway = new ToolCallGateway({ authEngine: new AuthEngine(), toolRegistry });
   const turns = new ExternalTurnRegistry();
@@ -241,6 +291,8 @@ async function setupServer() {
     hangStarted,
     cancelledObserved,
     cancelled: () => cancelled,
+    heldCalls,
+    waitForHeld,
   };
 }
 
@@ -330,8 +382,8 @@ describe('Legion MCP endpoint', () => {
     }
   });
 
-  it('lists visible tools, sends MCP instructions, and maps successful results', async () => {
-    const { app, connect } = await setupServer();
+  it('lists visible tools, maps results, and dispatches approvals through the shared gateway', async () => {
+    const { app, connect, approvals } = await setupServer();
     try {
       const client = await connect();
       expect(client.getInstructions()).toBe(externalMcpInstructions('ext-1'));
@@ -346,6 +398,14 @@ describe('Legion MCP endpoint', () => {
       expect(echo).toMatchObject({
         content: [{ type: 'text', text: '{"echoed":"hi"}' }],
         structuredContent: { echoed: 'hi' },
+      });
+      const gated = await client.callTool({ name: 'gated', arguments: {} });
+      expect(gated.structuredContent).toMatchObject({ status: 'pending_approval' });
+      const pending = approvals.listPending();
+      expect(pending).toHaveLength(1);
+      expect(gated.structuredContent).toMatchObject({
+        approvalId: pending[0].approvalId,
+        approval: { tool: 'gated', requesterId: 'ext-1' },
       });
       await client.close();
     } finally {
@@ -409,6 +469,24 @@ describe('Legion MCP endpoint', () => {
       expect(result).toMatchObject({
         isError: true,
         content: [{ type: 'text', text: 'Denied by approver' }],
+      });
+      await client.close();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('maps gateway exceptions to a tool error result', async () => {
+    const { app, connect, approvals } = await setupServer();
+    try {
+      approvals.create = async () => {
+        throw new Error('approval backend unavailable');
+      };
+      const client = await connect();
+      const result = await client.callTool({ name: 'gated', arguments: {} });
+      expect(result).toMatchObject({
+        isError: true,
+        content: [{ type: 'text', text: 'approval backend unavailable' }],
       });
       await client.close();
     } finally {
@@ -508,13 +586,31 @@ describe('Legion MCP endpoint', () => {
     }
   });
 
-  it('uses an ephemeral one-off context without turn headers', async () => {
-    const { app, connect, openConversationCalls, buildCalls, storage, routerCalls, turns } =
-      await setupServer();
+  it('uses a generated ephemeral one-off context and returns pending approval without side effects', async () => {
+    const {
+      app,
+      connect,
+      openConversationCalls,
+      buildCalls,
+      storage,
+      routerCalls,
+      turns,
+      approvals,
+    } = await setupServer();
     try {
       const client = await connect();
       const echo = await client.callTool({ name: 'echo', arguments: { text: 'one off' } });
       expect(echo).toMatchObject({ structuredContent: { echoed: 'one off' } });
+      const gated = await client.callTool({ name: 'gated', arguments: {} });
+      expect(gated.structuredContent).toMatchObject({ status: 'pending_approval' });
+      const pending = approvals.listPending();
+      expect(pending).toHaveLength(1);
+      expect(pending[0]).toMatchObject({ requesterId: 'ext-1', tool: 'gated' });
+      expect(pending[0].conversationId).not.toBe('');
+      expect(gated.structuredContent).toMatchObject({
+        approvalId: pending[0].approvalId,
+        approval: { tool: 'gated', requesterId: 'ext-1' },
+      });
       expect(openConversationCalls.length).toBeGreaterThan(0);
       expect(openConversationCalls.every((id) => id === '')).toBe(true);
       expect(buildCalls.length).toBeGreaterThan(0);
@@ -523,15 +619,18 @@ describe('Legion MCP endpoint', () => {
           (call) =>
             call.participantId === 'ext-1' &&
             call.effectiveRoot === '/tmp' &&
-            call.conversationId === '' &&
-            call.contextConversationId === '' &&
-            call.threadConversationId === '' &&
+            call.conversationId.length > 0 &&
+            call.conversationId === call.contextConversationId &&
+            call.threadConversationId === call.conversationId &&
             call.hasExternalTurns,
         ),
       ).toBe(true);
+      expect(buildCalls[0].conversationId).toBe(pending[0].conversationId);
       await expect(storage.list('conversations')).resolves.toEqual([]);
       expect(routerCalls).toEqual([]);
-      expect(turns.findByParticipantConversation('ext-1', '')).toBeUndefined();
+      expect(
+        turns.findByParticipantConversation('ext-1', buildCalls[0].conversationId),
+      ).toBeUndefined();
       await client.close();
     } finally {
       await app.close();
@@ -558,6 +657,39 @@ describe('Legion MCP endpoint', () => {
       await cancelledObserved;
       expect(cancelled()).toBe(true);
       await client.close();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('correlates cancellation to one of two concurrent same-participant client sessions', async () => {
+    const { app, connect, collective, heldCalls, waitForHeld } = await setupServer();
+    try {
+      const current = collective.getOrThrow('ext-1');
+      await collective.update('ext-1', {
+        tools: { ...current.tools, hold: 'auto' },
+      });
+      const clientA = await connect();
+      const clientB = await connect();
+      const controller = new AbortController();
+      const callA = clientA.callTool({ name: 'hold', arguments: { key: 'a' } }, undefined, {
+        signal: controller.signal,
+      });
+      const callB = clientB.callTool({ name: 'hold', arguments: { key: 'b' } });
+      await Promise.all([waitForHeld('a'), waitForHeld('b')]);
+      controller.abort();
+      await expect(callA).rejects.toThrow();
+      const heldA = heldCalls.get('a')!;
+      const heldB = heldCalls.get('b')!;
+      await heldA.abortedSignal;
+      expect(heldA.aborted).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(heldB.aborted).toBe(false);
+      heldB.release();
+      const resultB = await callB;
+      expect(resultB.structuredContent).toEqual({ key: 'b', aborted: false });
+      await clientA.close();
+      await clientB.close();
     } finally {
       await app.close();
     }

@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import type { ToolResult } from '@legion-collective/types';
 import {
+  createConversationId,
   externalMcpInstructions,
   type Collective,
   type ExternalTokenStore,
@@ -25,6 +27,14 @@ export interface LegionMcpEndpointDeps {
   contextFactory: RuntimeToolContextFactory;
 }
 
+interface McpSession {
+  sessionId: string;
+  participantId: string;
+  conversationHeader: string | undefined;
+  turnHeader: string | undefined;
+  transport: StreamableHTTPServerTransport;
+}
+
 function headerValue(value: string | string[] | undefined): string | undefined {
   if (Array.isArray(value)) return value[0];
   return value;
@@ -43,15 +53,8 @@ function jsonRpcMessages(body: unknown): JsonRpcMessage[] {
   );
 }
 
-function activeRequestKey(
-  participantId: string,
-  conversationHeader: string | undefined,
-  turnHeader: string | undefined,
-  requestId: unknown,
-): string {
-  return [participantId, conversationHeader ?? '', turnHeader ?? '', String(requestId)].join(
-    '\u0000',
-  );
+function activeRequestKey(sessionId: string, requestId: string | number): string {
+  return [sessionId, String(requestId)].join('\u0000');
 }
 
 function textContent(text: string) {
@@ -98,6 +101,7 @@ function toMcpResult(result: ToolResult, approval?: PendingApproval) {
 }
 
 export class LegionMcpEndpoint {
+  private readonly sessions = new Map<string, McpSession>();
   private readonly inFlight = new Map<string, Set<() => void>>();
 
   constructor(private readonly deps: LegionMcpEndpointDeps) {}
@@ -117,18 +121,28 @@ export class LegionMcpEndpoint {
     };
   }
 
-  private cancelInFlight(
-    participantId: string,
-    conversationHeader: string | undefined,
-    turnHeader: string | undefined,
-    body: unknown,
-  ): void {
+  private trackSessionRequests(session: McpSession, body: unknown): Array<() => void> {
+    const releases: Array<() => void> = [];
+    for (const message of jsonRpcMessages(body)) {
+      if (typeof message.method !== 'string') continue;
+      const requestId = message.id;
+      if (typeof requestId !== 'string' && typeof requestId !== 'number') continue;
+      releases.push(
+        this.registerInFlight(activeRequestKey(session.sessionId, requestId), () => {
+          session.transport.closeSSEStream(requestId);
+        }),
+      );
+    }
+    return releases;
+  }
+
+  private cancelInFlight(sessionId: string, body: unknown): void {
     for (const message of jsonRpcMessages(body)) {
       if (message.method !== 'notifications/cancelled') continue;
       if (typeof message.params !== 'object' || message.params === null) continue;
       const requestId = (message.params as { requestId?: unknown }).requestId;
-      if (requestId === undefined) continue;
-      const key = activeRequestKey(participantId, conversationHeader, turnHeader, requestId);
+      if (typeof requestId !== 'string' && typeof requestId !== 'number') continue;
+      const key = activeRequestKey(sessionId, requestId);
       const closers = this.inFlight.get(key);
       if (!closers) continue;
       this.inFlight.delete(key);
@@ -161,6 +175,14 @@ export class LegionMcpEndpoint {
   }
 
   async register(app: FastifyInstance): Promise<void> {
+    app.addHook('onClose', async () => {
+      const sessions = [...this.sessions.values()];
+      this.sessions.clear();
+      await Promise.all(
+        sessions.map((session) => session.transport.close().catch(() => undefined)),
+      );
+    });
+
     app.route({
       method: ['GET', 'POST', 'DELETE'],
       url: '/mcp',
@@ -170,17 +192,44 @@ export class LegionMcpEndpoint {
         const { participant } = authenticated;
         const conversationHeader = headerValue(req.headers['x-legion-conversation-id']);
         const turnHeader = headerValue(req.headers['x-legion-turn-id']);
+        if (
+          (conversationHeader !== undefined || turnHeader !== undefined) &&
+          (!conversationHeader || !turnHeader)
+        ) {
+          return reply.status(400).send({
+            error: 'X-Legion-Conversation-Id and X-Legion-Turn-Id must be sent together',
+          });
+        }
+
+        const sessionHeader = headerValue(req.headers['mcp-session-id']);
+        if (sessionHeader !== undefined) {
+          const session = this.sessions.get(sessionHeader);
+          if (!session) return reply.status(404).send({ error: 'Session not found' });
+          if (
+            session.participantId !== participant.id ||
+            session.conversationHeader !== conversationHeader ||
+            session.turnHeader !== turnHeader
+          ) {
+            return reply.status(403).send({
+              error: 'Session does not belong to the authenticated participant and turn context',
+            });
+          }
+          const releaseInFlight = this.trackSessionRequests(session, req.body);
+          this.cancelInFlight(session.sessionId, req.body);
+          reply.hijack();
+          applySecurityHeaders((name, value) => reply.raw.setHeader(name, value));
+          try {
+            await session.transport.handleRequest(req.raw, reply.raw, req.body);
+          } finally {
+            for (const release of releaseInFlight) release();
+          }
+          return;
+        }
+
         let turn: ExternalTurn | undefined;
         let toolContext: ToolContext;
-        if (conversationHeader !== undefined || turnHeader !== undefined) {
-          if (!conversationHeader || !turnHeader) {
-            return reply
-              .status(400)
-              .send({
-                error: 'X-Legion-Conversation-Id and X-Legion-Turn-Id must be sent together',
-              });
-          }
-          turn = this.deps.turns.get(turnHeader);
+        if (conversationHeader !== undefined) {
+          turn = this.deps.turns.get(turnHeader ?? '');
           if (
             !turn ||
             turn.participantId !== participant.id ||
@@ -194,10 +243,11 @@ export class LegionMcpEndpoint {
           toolContext = turn.context;
         } else {
           const thread = await this.deps.contextFactory.openConversation('');
+          const conversationId = thread?.id ?? createConversationId();
           toolContext = this.deps.contextFactory.build(
             participant,
             this.deps.contextFactory.resolveRoot(participant),
-            '',
+            conversationId,
             thread ?? undefined,
           );
         }
@@ -217,63 +267,75 @@ export class LegionMcpEndpoint {
           })),
         }));
         server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-          if (turn?.paused) {
+          try {
+            if (turn?.paused) {
+              return {
+                isError: true,
+                content: textContent('Turn paused pending approval'),
+              };
+            }
+            const progressToken = request.params._meta?.progressToken;
+            let progress = 0;
+            const sendProgress = async (message: string) => {
+              if (progressToken === undefined) return;
+              await extra.sendNotification({
+                method: 'notifications/progress',
+                params: { progressToken, progress: (progress += 1), message },
+              });
+            };
+            await sendProgress(`starting ${request.params.name}`);
+            const result = await this.deps.gateway.call(
+              request.params.name,
+              request.params.arguments ?? {},
+              toolContext,
+              {
+                signal: extra.signal,
+                onProgress: (chunk) => {
+                  void sendProgress(chunk.type).catch(() => undefined);
+                },
+              },
+            );
+            if (result.status === 'pending_approval' && result.approvalId) {
+              const approval = toolContext.pendingApprovalRegistry?.get(result.approvalId);
+              if (approval && turn) this.deps.turns.markPending(turn.turnId, approval);
+              return toMcpResult(result, approval);
+            }
+            await sendProgress('completed');
+            return toMcpResult(result);
+          } catch (error) {
             return {
               isError: true,
-              content: textContent('Turn paused pending approval'),
+              content: textContent(error instanceof Error ? error.message : String(error)),
             };
           }
-          const progressToken = request.params._meta?.progressToken;
-          let progress = 0;
-          const sendProgress = async (message: string) => {
-            if (progressToken === undefined) return;
-            await extra.sendNotification({
-              method: 'notifications/progress',
-              params: { progressToken, progress: (progress += 1), message },
-            });
-          };
-          await sendProgress(`starting ${request.params.name}`);
-          const result = await this.deps.gateway.call(
-            request.params.name,
-            request.params.arguments ?? {},
-            toolContext,
-            {
-              signal: extra.signal,
-              onProgress: (chunk) => {
-                void sendProgress(chunk.type).catch(() => undefined);
-              },
-            },
-          );
-          if (result.status === 'pending_approval' && result.approvalId) {
-            const approval = toolContext.pendingApprovalRegistry?.get(result.approvalId);
-            if (approval && turn) this.deps.turns.markPending(turn.turnId, approval);
-            return toMcpResult(result, approval);
-          }
-          await sendProgress('completed');
-          return toMcpResult(result);
         });
 
-        const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-        await server.connect(transport);
-        const closeTransport = () => {
-          void transport.close().catch(() => undefined);
+        let session: McpSession | undefined;
+        const transport = new StreamableHTTPServerTransport({
+          sessionIdGenerator: () => randomUUID(),
+          onsessioninitialized: (sessionId) => {
+            session = {
+              sessionId,
+              participantId: participant.id,
+              conversationHeader,
+              turnHeader,
+              transport,
+            };
+            this.sessions.set(sessionId, session);
+          },
+        });
+        transport.onclose = () => {
+          if (session && this.sessions.get(session.sessionId) === session) {
+            this.sessions.delete(session.sessionId);
+          }
         };
-        const releaseInFlight = jsonRpcMessages(req.body)
-          .filter((message) => typeof message.method === 'string' && message.id !== undefined)
-          .map((message) =>
-            this.registerInFlight(
-              activeRequestKey(participant.id, conversationHeader, turnHeader, message.id),
-              closeTransport,
-            ),
-          );
-        this.cancelInFlight(participant.id, conversationHeader, turnHeader, req.body);
+        await server.connect(transport);
         reply.hijack();
         applySecurityHeaders((name, value) => reply.raw.setHeader(name, value));
         try {
           await transport.handleRequest(req.raw, reply.raw, req.body);
         } finally {
-          for (const release of releaseInFlight) release();
-          await server.close().catch(() => undefined);
+          if (!session) await server.close().catch(() => undefined);
         }
       },
     });
