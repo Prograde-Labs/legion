@@ -5,3 +5,6 @@ export { createRuntimeTools } from './server/runtime-tools.js';
 export { HostHarnessProcessRunner } from './external/HostHarnessProcessRunner.js';
 export { OpenCodeHarnessAdapter } from './external/OpenCodeHarnessAdapter.js';
 export { ClaudeCodeHarnessAdapter } from './external/ClaudeCodeHarnessAdapter.js';
+export { LegionMcpEndpoint } from './server/external-mcp.js';
+export { createRuntimeToolContextFactory } from './server/tool-context.js';
+export type { RuntimeToolContextFactory } from './server/tool-context.js';
