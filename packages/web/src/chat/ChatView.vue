@@ -246,7 +246,9 @@ onMounted(
 
 const recipientOptions = computed(() =>
   participants.value
-    .filter((p) => p.type === 'agent' && p.status !== 'retired')
+    .filter(
+      (p) => (p.type === 'agent' || p.type === 'external') && p.status !== 'retired',
+    )
     .map((p) => ({ value: p.id, label: p.name || p.id })),
 );
 
@@ -343,10 +345,19 @@ const auth = useAuth();
 const conversationRecipient = computed<string | null>(() => {
   if (isDraft.value) return recipientId.value;
   const fromThread = threadRef.value?.threadRecipient ?? null;
-  if (fromThread && useParticipants().byId(fromThread)?.type === 'agent') return fromThread;
+  const fromParticipant = fromThread ? useParticipants().byId(fromThread) : undefined;
+  if (
+    fromThread &&
+    (fromParticipant?.type === 'agent' || fromParticipant?.type === 'external')
+  ) {
+    return fromThread;
+  }
   const conv = store.byId(activeId.value);
   const others = (conv?.participants ?? []).filter((p) => p !== auth.participantId.value);
-  const agent = others.find((p) => useParticipants().byId(p)?.type === 'agent');
+  const agent = others.find((p) => {
+    const member = useParticipants().byId(p);
+    return member?.type === 'agent' || member?.type === 'external';
+  });
   return agent ?? others[0] ?? threadRef.value?.threadRecipient ?? null;
 });
 

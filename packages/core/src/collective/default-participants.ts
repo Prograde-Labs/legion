@@ -30,6 +30,10 @@ const MANAGEMENT_TOOLS = [
   'set_approval_authority',
   'set_participant_middleware',
   'approval_response',
+  'create_external_agent',
+  'modify_external_agent',
+  'issue_external_agent_token',
+  'revoke_external_agent_token',
   // runtime / config tools (registered by WebConnector layer)
   'list_providers',
   'save_provider',

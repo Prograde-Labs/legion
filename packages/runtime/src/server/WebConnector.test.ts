@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SECURITY_HEADERS, WebConnector } from './WebConnector.js';
+import type { WebConnectorDeps } from './WebConnector.js';
 import { signToken, verifyToken } from './auth.js';
 import type { ConnectorContext } from '@legion-collective/core';
 import type { ToolResult } from '@legion-collective/core';
@@ -63,7 +64,12 @@ function makeConnectorContext(
 }
 
 async function makeConnector(
-  opts: { toolResult?: ToolResult; webDistPath?: string; environment?: string | null } = {},
+  opts: {
+    toolResult?: ToolResult;
+    webDistPath?: string;
+    environment?: string | null;
+    mcp?: WebConnectorDeps['mcp'];
+  } = {},
 ) {
   const storage = new MemoryStorage();
   const collective = await makeCollective();
@@ -78,6 +84,7 @@ async function makeConnector(
     serverConfig: { port: 0 },
     webDistPath: opts.webDistPath,
     environment: opts.environment ?? null,
+    mcp: opts.mcp,
   });
 
   const ctx = makeConnectorContext(opts.toolResult);
@@ -340,6 +347,25 @@ describe('WebConnector: security headers', () => {
       await connector.stop();
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('WebConnector: optional MCP endpoint', () => {
+  it('mounts an optional MCP endpoint on the existing HTTP listener', async () => {
+    const mcp = {
+      register: vi.fn(async (app: import('fastify').FastifyInstance) => {
+        app.get('/mcp', async () => ({ ok: true }));
+      }),
+    };
+    const { connector } = await makeConnector({ mcp });
+    try {
+      const res = await inject(connector, { method: 'GET', url: '/mcp' });
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body)).toEqual({ ok: true });
+      expect(mcp.register).toHaveBeenCalledOnce();
+    } finally {
+      await connector.stop();
     }
   });
 });

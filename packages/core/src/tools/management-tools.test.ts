@@ -35,10 +35,12 @@ import {
 import type {
   AgentConfig,
   ConversationData,
+  ExternalConfig,
   MessageUsage,
   MiddlewareInstanceConfig,
 } from '@legion-collective/types';
 import type { ToolContext } from './Tool.js';
+import { ExternalTurnRegistry } from '../external/ExternalTurnRegistry.js';
 import { ToolRegistry } from './ToolRegistry.js';
 import { RuntimeRegistry } from '../runtime/RuntimeRegistry.js';
 import type { ConversationStore } from '../conversation/ConversationStore.js';
@@ -583,6 +585,32 @@ describe('management tools', () => {
     const result = await retireAgentTool.execute({ id: 'agent-x' }, context);
     expect(result.status).toBe('success');
     expect(collective.get('agent-x')?.status).toBe('retired');
+  });
+
+  it('retire_agent aborts active turns for an external participant', async () => {
+    const { context, collective } = await makeContext();
+    const external: ExternalConfig = {
+      id: 'ext-1',
+      name: 'External',
+      type: 'external',
+      harness: { adapter: 'opencode' },
+      tools: {},
+      status: 'active',
+    };
+    await collective.add(external);
+    const turns = new ExternalTurnRegistry();
+    const turn = turns.create({
+      participantId: 'ext-1',
+      conversationId: 'conv-1',
+      context,
+      controller: new AbortController(),
+    });
+    context.externalTurns = turns;
+
+    const result = await retireAgentTool.execute({ id: 'ext-1' }, context);
+    expect(result.status).toBe('success');
+    expect(collective.get('ext-1')?.status).toBe('retired');
+    expect(turn.controller.signal.aborted).toBe(true);
   });
 
   it('set_tool_policy updates a participant policy', async () => {

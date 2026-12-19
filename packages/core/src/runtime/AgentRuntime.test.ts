@@ -1110,6 +1110,28 @@ describe('AgentRuntime: auth – requires_approval policy', () => {
     expect(resolved).toBeDefined();
   });
 
+  it('passes the original LLM tool-call id when executing an approved tool', async () => {
+    const { runtime, incoming, context, pendingApprovalRegistry } =
+      await setupApprovalScenario(dir);
+    const result = await runtime.handle(incoming, context);
+    const r = result as { kind: string; approvalRequests: { approvalId: string }[] };
+    expect(r.kind).toBe('pending_approval');
+
+    let observedToolCallId: string | undefined;
+    vi.spyOn(context.toolRegistry, 'execute').mockImplementation(async (_name, _args, ctx) => {
+      observedToolCallId = ctx.toolCallId;
+      return { status: 'success', data: 'ok' };
+    });
+    await pendingApprovalRegistry.resolve(r.approvalRequests[0].approvalId, {
+      approved: true,
+      decidedByParticipantId: 'operator',
+      decidedAt: new Date().toISOString(),
+    });
+
+    await runtime.handle(incoming, context);
+    expect(observedToolCallId).toBe('tc-1');
+  });
+
   it('resumes with rejection message in context', async () => {
     const { runtime, incoming, context, thread, pendingApprovalRegistry } =
       await setupApprovalScenario(dir);

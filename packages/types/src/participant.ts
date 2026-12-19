@@ -2,7 +2,7 @@ import type { ToolPolicy, ApprovalAuthority } from './tool.js';
 import type { ModelConfig } from './config.js';
 import type { MiddlewareInstanceConfig } from './middleware.js';
 
-export type ParticipantType = 'agent' | 'service' | 'user' | 'mock';
+export type ParticipantType = 'agent' | 'service' | 'user' | 'mock' | 'external';
 export type ParticipantStatus = 'active' | 'retired';
 
 export interface ConnectorIdentity {
@@ -75,4 +75,23 @@ export interface MockConfig extends BaseParticipant {
   responses: string[];
 }
 
-export type ParticipantConfig = AgentConfig | ServiceConfig | UserConfig | MockConfig;
+export interface ExternalHarnessConfig {
+  /** Adapter id, e.g. 'opencode' or 'claude-code'. */
+  adapter: string;
+  /** Executable override; defaults to the adapter's command. */
+  command?: string;
+  /** Optional harness model id/name passed by the adapter. */
+  model?: string;
+  /** Turn deadline in milliseconds. */
+  timeoutMs?: number;
+  /** Adapter-specific, non-secret options. */
+  options?: Record<string, unknown>;
+}
+
+export interface ExternalConfig extends BaseParticipant {
+  type: 'external';
+  harness: ExternalHarnessConfig;
+}
+
+export type ParticipantConfig =
+  AgentConfig | ServiceConfig | UserConfig | MockConfig | ExternalConfig;
