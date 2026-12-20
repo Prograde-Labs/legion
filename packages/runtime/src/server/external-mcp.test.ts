@@ -412,7 +412,9 @@ describe('Legion MCP endpoint', () => {
     const { app, connect, approvals } = await setupServer();
     try {
       const client = await connect();
-      expect(client.getInstructions()).toBe(externalMcpInstructions('ext-1'));
+      expect(client.getInstructions()).toBeUndefined();
+      expect(client.getServerVersion()).toMatchObject({ name: 'legion' });
+      expect(externalMcpInstructions({ harness: {} })).toBeUndefined();
       const listed = await client.listTools();
       expect(listed.tools.map((tool) => tool.name).sort()).toEqual([
         'echo',
@@ -433,6 +435,24 @@ describe('Legion MCP endpoint', () => {
         approvalId: pending[0].approvalId,
         approval: { tool: 'gated', requesterId: 'ext-1' },
       });
+      await client.close();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('exposes configured MCP server name and instructions', async () => {
+    const { app, connect, collective } = await setupServer();
+    try {
+      await collective.update('ext-1', {
+        harness: {
+          adapter: 'fake',
+          mcp: { serverName: 'tools', instructions: 'Use tools wisely.' },
+        },
+      });
+      const client = await connect();
+      expect(client.getInstructions()).toBe('Use tools wisely.');
+      expect(client.getServerVersion()).toMatchObject({ name: 'tools' });
       await client.close();
     } finally {
       await app.close();

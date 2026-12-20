@@ -168,7 +168,7 @@ export function isJSONValue(value: unknown, ancestors = new WeakSet<object>()): 
   }
 }
 
-function validateMiddleware(value: unknown): MiddlewareInstanceConfig[] {
+export function validateMiddleware(value: unknown): MiddlewareInstanceConfig[] {
   if (!Array.isArray(value)) throw new Error('middleware must be an array');
   const entries = snapshotDenseArray(value);
   if (!entries) throw new Error('middleware must be a dense array without extra properties');
@@ -227,7 +227,7 @@ function validateMiddleware(value: unknown): MiddlewareInstanceConfig[] {
   return normalized;
 }
 
-async function validateEnabledMiddleware(
+export async function validateEnabledMiddleware(
   middleware: MiddlewareInstanceConfig[],
   context: ToolContext,
 ): Promise<MiddlewareInstanceConfig[]> {
@@ -253,7 +253,7 @@ export function targetEnvironment(context: ToolContext, value: unknown): string 
   );
 }
 
-const middlewareSchema = {
+export const middlewareSchema = {
   type: 'array',
   items: {
     type: 'object',

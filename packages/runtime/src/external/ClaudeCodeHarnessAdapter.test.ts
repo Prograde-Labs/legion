@@ -111,4 +111,53 @@ describe('ClaudeCodeHarnessAdapter', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('honors configured MCP server name, Claude flags, and system prompt mode', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'claude-fixture-'));
+    const observe = join(dir, 'observe.json');
+    try {
+      const command = await fixture(
+        dir,
+        `
+        import fs from 'node:fs';
+        const args = process.argv.slice(2);
+        const i = args.indexOf('--mcp-config');
+        const config = JSON.parse(fs.readFileSync(args[i + 1], 'utf8'));
+        fs.writeFileSync(${JSON.stringify(observe)}, JSON.stringify({ args, config }));
+        console.log(JSON.stringify({ type: 'result', session_id: 'claude-session', result: 'ok', is_error: false }));
+      `,
+      );
+      const adapter = new ClaudeCodeHarnessAdapter(new HostHarnessProcessRunner());
+      const req = request(command);
+      req.participant.harness = {
+        adapter: 'claude-code',
+        command,
+        timeoutMs: 5000,
+        systemPrompt: 'Base prompt',
+        systemPromptMode: 'replace',
+        mcp: { serverName: 'tools' },
+        options: {
+          strictMcpConfig: false,
+          allowedTools: ['Bash'],
+          permissionMode: 'default',
+        },
+      };
+      await adapter.run({ ...req, systemPrompt: 'Replacement prompt' });
+      const seen = JSON.parse(await readFile(observe, 'utf8')) as {
+        args: string[];
+        config: { mcpServers: Record<string, unknown> };
+      };
+      expect(Object.keys(seen.config.mcpServers)).toEqual(['tools']);
+      expect(seen.args).not.toContain('--strict-mcp-config');
+      expect(seen.args).toContain('--allowedTools');
+      expect(seen.args).toContain('Bash');
+      expect(seen.args).toContain('--permission-mode');
+      expect(seen.args[seen.args.indexOf('--permission-mode') + 1]).toBe('default');
+      expect(seen.args).toContain('--system-prompt');
+      expect(seen.args[seen.args.indexOf('--system-prompt') + 1]).toBe('Replacement prompt');
+      expect(seen.args).not.toContain('--append-system-prompt');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

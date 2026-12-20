@@ -1,4 +1,9 @@
-import type { ExternalConfig, MessageData, ToolCallResult } from '@legion-collective/types';
+import type {
+  ExternalConfig,
+  MessageData,
+  MiddlewareActionResult,
+  ToolCallResult,
+} from '@legion-collective/types';
 import type {
   HarnessAdapter,
   HarnessAdapterRegistry,
@@ -14,13 +19,14 @@ import {
   type ApprovalContinuationEntry,
 } from '../external/prompt.js';
 import { findPendingToolTurn } from '../conversation/conversation-ops.js';
-import type {
-  ApprovalDecision,
-  ApprovalRecord,
-  PendingApproval,
+import {
+  snapshotMiddlewareActions,
+  type ApprovalDecision,
+  type ApprovalRecord,
+  type PendingApproval,
 } from '../auth/PendingApprovalRegistry.js';
 import type { ToolCallGateway } from '../tools/ToolCallGateway.js';
-import type { Runtime, RuntimeContext, RuntimeResult } from './Runtime.js';
+import type { AgentProviderResume, Runtime, RuntimeContext, RuntimeResult } from './Runtime.js';
 
 export interface ExternalAgentRuntimeDeps {
   adapters: HarnessAdapterRegistry;
@@ -84,6 +90,95 @@ export class ExternalAgentRuntime implements Runtime {
     }
     const adapter = this.deps.adapters.require(config.harness.adapter);
     adapter.validateConfig(config.harness);
+    let actions: MiddlewareActionResult[];
+    try {
+      actions = snapshotMiddlewareActions(context.middlewareActions ?? []);
+    } catch {
+      return { kind: 'middleware_abort', error: 'Invalid middleware action ledger' };
+    }
+    return await this.deps.turns.withRunLock(
+      this.participantId,
+      context.conversationId,
+      async () => {
+        await context.conversation.reload();
+        const resolvedPrompt = await this.resolveSystemPrompt(
+          incoming,
+          context,
+          config,
+          adapter,
+          actions,
+        );
+        if (resolvedPrompt.kind === 'result') return resolvedPrompt.result;
+        actions = resolvedPrompt.actions;
+        const pendingTurn = findPendingToolTurn(
+          context.conversation.activeChain,
+          this.participantId,
+        );
+        if (pendingTurn) {
+          return await this.continueApprovedTurn(
+            incoming,
+            pendingTurn,
+            context,
+            config,
+            adapter,
+            resolvedPrompt.prompt,
+            actions,
+          );
+        }
+        return await this.runNormalTurn(
+          incoming,
+          context,
+          config,
+          adapter,
+          resolvedPrompt.prompt,
+          actions,
+        );
+      },
+    );
+  }
+
+  async resumeFromMiddleware(
+    resume: AgentProviderResume,
+    context: RuntimeContext,
+  ): Promise<RuntimeResult> {
+    const participant = context.collective.getOrThrow(this.participantId);
+    if (participant.type !== 'external') {
+      return { kind: 'middleware_abort', error: 'Invalid middleware provider resume' };
+    }
+    const config = participant as ExternalConfig;
+    if ((participant.status ?? 'active') !== 'active') {
+      return { kind: 'middleware_abort', error: 'Participant is retired' };
+    }
+    if (
+      resume.kind !== 'agent_provider' ||
+      resume.participantId !== this.participantId ||
+      context.participant.id !== this.participantId ||
+      !Number.isInteger(resume.iteration) ||
+      resume.iteration < 0 ||
+      typeof resume.preparedPrompt !== 'string' ||
+      !Number.isInteger(resume.actionCursor) ||
+      resume.actionCursor < 0 ||
+      !Array.isArray(resume.actions) ||
+      resume.actionCursor > resume.actions.length
+    ) {
+      return { kind: 'middleware_abort', error: 'Invalid middleware provider resume' };
+    }
+    const incoming = context.conversation.data.messages[resume.incomingMessageId];
+    if (!incoming || incoming.recipientId !== this.participantId) {
+      return { kind: 'middleware_abort', error: 'Invalid middleware provider resume' };
+    }
+    let actions: MiddlewareActionResult[];
+    try {
+      actions = snapshotMiddlewareActions(resume.actions, '$.runtimeResume.actions').slice(
+        0,
+        resume.actionCursor,
+      );
+    } catch {
+      return { kind: 'middleware_abort', error: 'Invalid middleware action ledger' };
+    }
+    const adapter = this.deps.adapters.require(config.harness.adapter);
+    adapter.validateConfig(config.harness);
+    const systemPrompt = resume.preparedPrompt.trim() === '' ? undefined : resume.preparedPrompt;
     return await this.deps.turns.withRunLock(
       this.participantId,
       context.conversationId,
@@ -94,11 +189,74 @@ export class ExternalAgentRuntime implements Runtime {
           this.participantId,
         );
         if (pendingTurn) {
-          return await this.continueApprovedTurn(incoming, pendingTurn, context, config, adapter);
+          return await this.continueApprovedTurn(
+            incoming,
+            pendingTurn,
+            context,
+            config,
+            adapter,
+            systemPrompt,
+            actions,
+          );
         }
-        return await this.runNormalTurn(incoming, context, config, adapter);
+        return await this.runNormalTurn(incoming, context, config, adapter, systemPrompt, actions);
       },
     );
+  }
+
+  private async resolveSystemPrompt(
+    incoming: MessageData,
+    context: RuntimeContext,
+    config: ExternalConfig,
+    adapter: HarnessAdapter,
+    actions: MiddlewareActionResult[],
+  ): Promise<
+    | { kind: 'ready'; prompt: string | undefined; actions: MiddlewareActionResult[] }
+    | { kind: 'result'; result: RuntimeResult }
+  > {
+    const configuredPrompt = config.harness.systemPrompt?.trim()
+      ? config.harness.systemPrompt
+      : undefined;
+    if (adapter.supportsSystemPrompt !== true) {
+      if (configuredPrompt !== undefined) {
+        throw new HarnessTurnError(
+          `Harness adapter '${adapter.id}' does not support systemPrompt injection`,
+          'invalid_config',
+        );
+      }
+      return { kind: 'ready', prompt: undefined, actions };
+    }
+    let prompt = configuredPrompt;
+    if (context.buildSystemPrompt) {
+      const result = await context.buildSystemPrompt({
+        basePrompt: config.harness.systemPrompt ?? '',
+        iteration: 0,
+        incomingMessageId: incoming.id,
+        actions,
+      });
+      if (result.kind === 'pending') {
+        return {
+          kind: 'result',
+          result: this.withActions(
+            {
+              kind: 'middleware_pending',
+              approvalId: result.approvalId,
+              checkpointId: result.checkpointId,
+            },
+            actions,
+          ),
+        };
+      }
+      if (result.kind === 'abort') {
+        return {
+          kind: 'result',
+          result: this.withActions({ kind: 'middleware_abort', error: result.error }, actions),
+        };
+      }
+      actions = snapshotMiddlewareActions(result.actions, '$.buildSystemPrompt.actions');
+      prompt = result.prompt.trim() === '' ? undefined : result.prompt;
+    }
+    return { kind: 'ready', prompt, actions };
   }
 
   private async runNormalTurn(
@@ -106,6 +264,8 @@ export class ExternalAgentRuntime implements Runtime {
     context: RuntimeContext,
     config: ExternalConfig,
     adapter: HarnessAdapter,
+    systemPrompt: string | undefined,
+    actions: MiddlewareActionResult[],
   ): Promise<RuntimeResult> {
     const token = await this.deps.tokens.getToken(this.participantId);
     if (!token) {
@@ -128,7 +288,7 @@ export class ExternalAgentRuntime implements Runtime {
     const incomingIndex = activeChain.findIndex((message) => message.id === incoming.id);
     const freshHistory = activeChain.slice(
       0,
-      incomingIndex >= 0 ? incomingIndex + 1 : activeChain.length,
+      incomingIndex >= 0 ? incomingIndex : activeChain.length,
     );
     const history = record
       ? activeChain
@@ -142,12 +302,14 @@ export class ExternalAgentRuntime implements Runtime {
       conversationId: context.conversationId,
       history,
       incoming,
+      template: config.harness.promptTemplate,
     });
     const freshPrompt = buildExternalTurnPrompt({
       participantId: this.participantId,
       conversationId: context.conversationId,
       history: freshHistory,
       incoming,
+      template: config.harness.promptTemplate,
     });
     return await this.executeAndPersist({
       config,
@@ -155,6 +317,8 @@ export class ExternalAgentRuntime implements Runtime {
       token,
       prompt,
       freshPrompt,
+      systemPrompt,
+      actions,
       sessionId: record?.sessionId,
       lastInboundMessageId: incoming.id,
       incoming,
@@ -168,6 +332,8 @@ export class ExternalAgentRuntime implements Runtime {
     context: RuntimeContext,
     config: ExternalConfig,
     adapter: HarnessAdapter,
+    systemPrompt: string | undefined,
+    actions: MiddlewareActionResult[],
   ): Promise<RuntimeResult> {
     const branchScoped = pendingTurn.toolResults?.some(({ result }) =>
       result.approvalId
@@ -175,10 +341,13 @@ export class ExternalAgentRuntime implements Runtime {
         : false,
     );
     if (branchScoped && !context.conversation.continuesApprovalBranch) {
-      return {
-        kind: 'middleware_abort',
-        error: 'Resolve the re-run approval before continuing this branch',
-      };
+      return this.withActions(
+        {
+          kind: 'middleware_abort',
+          error: 'Resolve the re-run approval before continuing this branch',
+        },
+        actions,
+      );
     }
     const updatedResults: ToolCallResult[] = [...(pendingTurn.toolResults ?? [])];
     const stillPending: PendingApproval[] = [];
@@ -206,7 +375,10 @@ export class ExternalAgentRuntime implements Runtime {
       planned.push({ index, toolResult, approvalId, record, decision });
     }
     if (missingDecision) {
-      return { kind: 'pending_approval', approvalRequests: stillPending };
+      return this.withActions(
+        { kind: 'pending_approval', approvalRequests: stillPending },
+        actions,
+      );
     }
     const token = await this.deps.tokens.getToken(this.participantId);
     if (!token) {
@@ -246,6 +418,7 @@ export class ExternalAgentRuntime implements Runtime {
       conversationId: context.conversationId,
       history: activeChain,
       entries,
+      template: config.harness.approvalPromptTemplate,
     });
     return await this.executeAndPersist({
       config,
@@ -253,6 +426,8 @@ export class ExternalAgentRuntime implements Runtime {
       token,
       prompt: continuationPrompt,
       freshPrompt: continuationPrompt,
+      systemPrompt,
+      actions,
       sessionId: sessionRecord?.sessionId,
       lastInboundMessageId: sessionRecord?.lastInboundMessageId ?? incoming.id,
       incoming,
@@ -266,6 +441,8 @@ export class ExternalAgentRuntime implements Runtime {
     token: string;
     prompt: string;
     freshPrompt: string;
+    systemPrompt?: string;
+    actions: MiddlewareActionResult[];
     sessionId?: string;
     lastInboundMessageId: string;
     incoming: MessageData;
@@ -292,18 +469,24 @@ export class ExternalAgentRuntime implements Runtime {
           })),
           toolResults: pendingTurnResults(turn.pendingApprovals),
         });
-        return { kind: 'pending_approval', approvalRequests: turn.pendingApprovals };
+        return this.withActions(
+          { kind: 'pending_approval', approvalRequests: turn.pendingApprovals },
+          input.actions,
+        );
       }
       await this.deps.sessions.save(this.participantId, input.context.conversationId, {
         adapter: input.adapter.id,
         sessionId: result.sessionId,
         lastInboundMessageId: attempt.lastInboundMessageId,
       });
-      return {
-        kind: 'response',
-        content: result.text,
-        ...(result.usage ? { usage: result.usage } : {}),
-      };
+      return this.withActions(
+        {
+          kind: 'response',
+          content: result.text,
+          ...(result.usage ? { usage: result.usage } : {}),
+        },
+        input.actions,
+      );
     } finally {
       this.deps.turns.remove(turn.turnId);
     }
@@ -315,6 +498,7 @@ export class ExternalAgentRuntime implements Runtime {
     token: string;
     prompt: string;
     freshPrompt: string;
+    systemPrompt?: string;
     sessionId?: string;
     lastInboundMessageId: string;
     incoming: MessageData;
@@ -338,6 +522,7 @@ export class ExternalAgentRuntime implements Runtime {
           conversationId: input.context.conversationId,
           ...(sessionId ? { sessionId } : {}),
           prompt,
+          ...(input.systemPrompt !== undefined ? { systemPrompt: input.systemPrompt } : {}),
           cwd: input.context.workspaceRoot,
           mcp: {
             url: this.deps.mcpUrl,
@@ -371,5 +556,11 @@ export class ExternalAgentRuntime implements Runtime {
       }
     }
     throw new HarnessTurnError('Harness session recovery failed', 'session_not_found');
+  }
+
+  private withActions(result: RuntimeResult, actions: MiddlewareActionResult[]): RuntimeResult {
+    return actions.length === 0
+      ? result
+      : { ...result, actions: snapshotMiddlewareActions(actions, '$.runtimeActions') };
   }
 }

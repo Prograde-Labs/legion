@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type {
-  AgentConfig,
   FailureMode,
   JSONValue,
   MessageData,
@@ -104,7 +103,7 @@ export interface AfterReceiveInput {
 
 export interface SystemPromptInput {
   operationId: string;
-  participant: AgentConfig;
+  participant: ParticipantConfig;
   thread: ConversationThread;
   prompt: string;
   actions: MiddlewareActionResult[];
@@ -687,8 +686,10 @@ export class MiddlewareRunner {
         return this.runSystemPromptUnlocked(input);
       },
       async () => {
-        if (input.participant.type !== 'agent') {
-          throw new TypeError('Middleware system prompt requires an agent participant');
+        if (input.participant.type !== 'agent' && input.participant.type !== 'external') {
+          throw new TypeError(
+            'Middleware system prompt requires an agent participant or external participant',
+          );
         }
         const authoritative = await this.loadAuthoritativeThread(input.thread.id);
         const id = validatePersistedMessageId(authoritative, input.persistedMessageId);
@@ -1105,7 +1106,7 @@ export class MiddlewareRunner {
       });
     }
     if (checkpoint.phase === 'buildSystemPrompt') {
-      if (participant.type !== 'agent')
+      if (participant.type !== 'agent' && participant.type !== 'external')
         return Promise.resolve(
           abortResult('Middleware approval checkpoint is stale', checkpoint.persistedMessageId),
         );
@@ -1301,8 +1302,10 @@ export class MiddlewareRunner {
   private async runSystemPromptUnlocked(
     input: SystemPromptInput,
   ): Promise<SystemPromptPhaseResult> {
-    if (input.participant.type !== 'agent') {
-      throw new TypeError('Middleware system prompt requires an agent participant');
+    if (input.participant.type !== 'agent' && input.participant.type !== 'external') {
+      throw new TypeError(
+        'Middleware system prompt requires an agent participant or external participant',
+      );
     }
     const storedMessageId = validatePersistedMessageId(input.thread, input.persistedMessageId);
     if (input.signal?.aborted) return abortResult(CANCELLATION_ERROR, storedMessageId);

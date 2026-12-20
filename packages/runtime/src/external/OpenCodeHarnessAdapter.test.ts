@@ -90,6 +90,42 @@ describe('OpenCodeHarnessAdapter', () => {
     }
   });
 
+  it('uses a configured MCP server name', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'opencode-fixture-'));
+    const observe = join(dir, 'observe.json');
+    try {
+      const command = await fixture(
+        dir,
+        `
+        import fs from 'node:fs';
+        const config = JSON.parse(fs.readFileSync(process.env.OPENCODE_CONFIG, 'utf8'));
+        fs.writeFileSync(${JSON.stringify(observe)}, JSON.stringify(config));
+        console.log(JSON.stringify({ type: 'text', sessionID: 'ses_new', part: { type: 'text', text: 'ok' } }));
+      `,
+      );
+      const adapter = new OpenCodeHarnessAdapter(new HostHarnessProcessRunner());
+      const req = request(command);
+      req.participant.harness.mcp = { serverName: 'tools' };
+      await adapter.run(req);
+      const config = JSON.parse(await readFile(observe, 'utf8')) as {
+        mcp: { servers: Record<string, unknown> };
+      };
+      expect(Object.keys(config.mcp.servers)).toEqual(['tools']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects systemPrompt configuration when injection is unsupported', () => {
+    const adapter = new OpenCodeHarnessAdapter(new HostHarnessProcessRunner());
+    expect(() =>
+      adapter.validateConfig({
+        adapter: 'opencode',
+        systemPrompt: 'Be concise.',
+      }),
+    ).toThrow(/does not support systemPrompt/);
+  });
+
   it('maps a missing session to session_not_found', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'opencode-fixture-'));
     try {

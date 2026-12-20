@@ -259,4 +259,52 @@ describe('auto compaction selection', () => {
     expect(conversationStore.load).not.toHaveBeenCalled();
     expect(getModelMetadata).not.toHaveBeenCalled();
   });
+
+  it('skips external participants unless their prompt template opts into history', async () => {
+    const getModelMetadata = vi.fn(async () => undefined);
+    const conversationStore = {
+      load: vi.fn().mockResolvedValue(conversation()),
+    } as unknown as ConversationStore;
+    const middleware = createAutoCompactionMiddleware({ conversationStore, getModelMetadata });
+    const base = {
+      participant: {
+        id: 'ext-1',
+        type: 'external',
+        harness: { adapter: 'fake', model: 'm' },
+      },
+      instance: { id: 'compact-1' },
+      config: {
+        triggerPercentage: 10,
+        targetPercentage: 5,
+        fallbackTokenThreshold: 10,
+        summarizerParticipantId: 'summary',
+        minimumRecentTokens: 1,
+        excludedTags: [],
+      },
+      conversationId: 'c',
+      activeChain: [message('m1', 'x'.repeat(40)), message('m2', 'y'.repeat(40))],
+      actions: [],
+      getState: () => undefined,
+    } as never;
+    await expect(middleware.hooks.afterReceive!(base)).resolves.toEqual({ kind: 'continue' });
+    expect(conversationStore.load).not.toHaveBeenCalled();
+    expect(getModelMetadata).not.toHaveBeenCalled();
+
+    const withHistory = {
+      ...(base as unknown as Record<string, unknown>),
+      participant: {
+        id: 'ext-1',
+        type: 'external',
+        harness: {
+          adapter: 'fake',
+          model: 'm',
+          promptTemplate: '{{history}}\n{{message}}',
+        },
+      },
+    } as never;
+    await expect(middleware.hooks.afterReceive!(withHistory)).resolves.toEqual(
+      expect.objectContaining({ kind: 'tool', tool: 'compact_conversation' }),
+    );
+    expect(getModelMetadata).toHaveBeenCalledWith('m');
+  });
 });

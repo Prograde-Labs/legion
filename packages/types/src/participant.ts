@@ -75,6 +75,15 @@ export interface MockConfig extends BaseParticipant {
   responses: string[];
 }
 
+export type ExternalSystemPromptMode = 'append' | 'replace';
+
+export interface ExternalMcpConfig {
+  /** MCP server name exposed to the harness. Defaults to 'legion'. */
+  serverName?: string;
+  /** Optional MCP server instructions. Omitted/empty means no instructions. */
+  instructions?: string;
+}
+
 export interface ExternalHarnessConfig {
   /** Adapter id, e.g. 'opencode' or 'claude-code'. */
   adapter: string;
@@ -84,6 +93,23 @@ export interface ExternalHarnessConfig {
   model?: string;
   /** Turn deadline in milliseconds. */
   timeoutMs?: number;
+  /**
+   * Prompt template sent to the harness. Supports {{message}}, {{history}},
+   * {{senderId}}, {{recipientId}}, {{participantId}}, {{conversationId}} and
+   * {{replyTo}}. Defaults to '{{message}}' (verbatim incoming content).
+   */
+  promptTemplate?: string;
+  /**
+   * Approval continuation template. Supports {{approvalDecisions}}, {{history}},
+   * {{participantId}} and {{conversationId}}. Defaults to '{{approvalDecisions}}'.
+   */
+  approvalPromptTemplate?: string;
+  /** Optional base system prompt for adapters that support system-prompt injection. */
+  systemPrompt?: string;
+  /** Whether system-prompt injection appends to or replaces the harness default. */
+  systemPromptMode?: ExternalSystemPromptMode;
+  /** MCP server naming and optional server instructions passed to the harness. */
+  mcp?: ExternalMcpConfig;
   /** Adapter-specific, non-secret options. */
   options?: Record<string, unknown>;
 }

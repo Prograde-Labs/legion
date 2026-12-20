@@ -5,9 +5,11 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import type { ToolResult } from '@legion-collective/types';
 import {
+  DEFAULT_EXTERNAL_MCP_SERVER_NAME,
   createConversationId,
   externalMcpInstructions,
   type Collective,
+  type ExternalConfig,
   type ExternalTokenStore,
   type ExternalTurn,
   type ExternalTurnRegistry,
@@ -190,7 +192,7 @@ export class LegionMcpEndpoint {
   private async authenticate(
     req: FastifyRequest,
     reply: FastifyReply,
-  ): Promise<{ participant: ParticipantConfig; token: string } | undefined> {
+  ): Promise<{ participant: ExternalConfig; token: string } | undefined> {
     const authorization = req.headers.authorization;
     const token = authorization?.startsWith('Bearer ') ? authorization.slice(7).trim() : '';
     if (token === '') {
@@ -208,7 +210,7 @@ export class LegionMcpEndpoint {
       reply.header('WWW-Authenticate', 'Bearer').status(401).send({ error: 'Unauthorized' });
       return undefined;
     }
-    return { participant, token };
+    return { participant: participant as ExternalConfig, token };
   }
 
   async register(app: FastifyInstance): Promise<void> {
@@ -356,11 +358,14 @@ export class LegionMcpEndpoint {
           };
         };
 
+        const serverName =
+          participant.harness.mcp?.serverName?.trim() || DEFAULT_EXTERNAL_MCP_SERVER_NAME;
+        const instructions = externalMcpInstructions(participant);
         const server = new Server(
-          { name: 'legion', version: '2.0.0' },
+          { name: serverName, version: '2.0.0' },
           {
             capabilities: { tools: {} },
-            instructions: externalMcpInstructions(participantId),
+            ...(instructions === undefined ? {} : { instructions }),
           },
         );
         server.setRequestHandler(ListToolsRequestSchema, async () => {

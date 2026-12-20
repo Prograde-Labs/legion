@@ -63,21 +63,21 @@ either delivered by launching a harness turn, or the call fails.
 
 ## 4. Decisions
 
-| Decision | Choice |
-| --- | --- |
-| Participant type | New `external` type with no Legion model loop |
-| Tool surface | Full bridge: every tool present in the participant's `tools` map |
-| Tool authorization | Shared AuthEngine/tool gateway; no MCP-specific authorization path |
-| Authentication | Per-participant revocable bearer token |
-| Inbound delivery | Launch a harness turn from `ExternalAgentRuntime`; no inbox or fallback |
-| Delivery failure | Return an error; no queue, retry, or offline delivery |
-| Runner location | Legion host in v1, behind a runner backend interface |
-| Session scope | One harness session per participant per conversation |
-| Branch changes | Discard stale session and start fresh from the active branch |
-| First adapters | OpenCode and Claude Code |
-| MCP endpoint | `/mcp` on Legion's existing HTTP listener, Streamable HTTP only |
-| Approvals | Existing pending-approval path; resolved approval resumes in a new turn |
-| Token storage | Hash for verification plus encrypted copy in SecretStore for runner injection |
+| Decision           | Choice                                                                        |
+| ------------------ | ----------------------------------------------------------------------------- |
+| Participant type   | New `external` type with no Legion model loop                                 |
+| Tool surface       | Full bridge: every tool present in the participant's `tools` map              |
+| Tool authorization | Shared AuthEngine/tool gateway; no MCP-specific authorization path            |
+| Authentication     | Per-participant revocable bearer token                                        |
+| Inbound delivery   | Launch a harness turn from `ExternalAgentRuntime`; no inbox or fallback       |
+| Delivery failure   | Return an error; no queue, retry, or offline delivery                         |
+| Runner location    | Legion host in v1, behind a runner backend interface                          |
+| Session scope      | One harness session per participant per conversation                          |
+| Branch changes     | Discard stale session and start fresh from the active branch                  |
+| First adapters     | OpenCode and Claude Code                                                      |
+| MCP endpoint       | `/mcp` on Legion's existing HTTP listener, Streamable HTTP only               |
+| Approvals          | Existing pending-approval path; resolved approval resumes in a new turn       |
+| Token storage      | Hash for verification plus encrypted copy in SecretStore for runner injection |
 
 ## 5. Architecture
 
@@ -128,6 +128,15 @@ involved in MCP authentication.
 Add `'external'` to `ParticipantType` and define:
 
 ```ts
+export type ExternalSystemPromptMode = 'append' | 'replace';
+
+export interface ExternalMcpConfig {
+  /** MCP server name exposed to the harness. Defaults to 'legion'. */
+  serverName?: string;
+  /** Optional MCP server instructions. Omitted/empty means no instructions. */
+  instructions?: string;
+}
+
 export interface ExternalHarnessConfig {
   /** Adapter id, e.g. 'opencode' or 'claude-code'. */
   adapter: string;
@@ -137,6 +146,16 @@ export interface ExternalHarnessConfig {
   model?: string;
   /** Turn deadline in milliseconds. */
   timeoutMs?: number;
+  /** Prompt template; defaults to '{{message}}' (incoming content verbatim). */
+  promptTemplate?: string;
+  /** Approval continuation template; defaults to '{{approvalDecisions}}'. */
+  approvalPromptTemplate?: string;
+  /** Optional base system prompt for adapters that support injection. */
+  systemPrompt?: string;
+  /** Append to or replace the harness default system prompt. */
+  systemPromptMode?: ExternalSystemPromptMode;
+  /** MCP server name and optional MCP server instructions. */
+  mcp?: ExternalMcpConfig;
   /** Adapter-specific, non-secret options. */
   options?: Record<string, unknown>;
 }
@@ -147,9 +166,14 @@ export interface ExternalConfig extends BaseParticipant {
 }
 ```
 
-Validation requires a non-empty `harness.adapter` and a positive integer `timeoutMs`
-when present. Agent-only fields (`model`, `systemPrompt`, `maxIterations`) are not
-required and are not used. `ParticipantConfig` gains `ExternalConfig`.
+Validation requires a non-empty `harness.adapter`, a positive integer `timeoutMs` when
+present, valid prompt templates (the prompt template must contain `{{message}}`; the
+approval template must contain `{{approvalDecisions}}`; unknown variables are rejected),
+a valid `systemPromptMode`, and a safe non-empty MCP server name when present. Agent-only
+fields (`model`, `systemPrompt`, `maxIterations`) are not required and are not used by the
+Legion model loop. External prompt templates and optional harness system-prompt injection
+give the consumer full control over what is sent to the harness. `ParticipantConfig`
+gains `ExternalConfig`.
 
 External participants participate in the same visible-ID, contacts, groups, tool policy,
 approval-authority, workspace, and retirement rules as every other participant. The
@@ -171,10 +195,17 @@ Example participant configuration:
     "adapter": "claude-code",
     "model": "sonnet",
     "timeoutMs": 1800000,
+    "promptTemplate": "{{message}}",
+    "approvalPromptTemplate": "{{approvalDecisions}}",
+    "mcp": { "serverName": "legion" },
     "options": {}
   }
 }
 ```
+
+By default the harness receives only the incoming message content after middleware, with
+no Legion identity framing, conversation IDs, history, or MCP instructions. History and
+other metadata are opt-in through the prompt template.
 
 `ExternalAgentRuntime` uses the incoming message, conversation context, and the
 participant's resolved workspace root. It returns a normal `response` result on success;
@@ -195,8 +226,10 @@ export interface HarnessTurnRequest {
   conversationId: string;
   /** Existing harness session id to resume, if any. */
   sessionId?: string;
-  /** Prompt containing the Legion context slice and inbound message. */
+  /** Rendered prompt (default: incoming content verbatim). */
   prompt: string;
+  /** Optional system prompt for adapters that support injection. */
+  systemPrompt?: string;
   /** Resolved participant workspace directory. */
   cwd: string;
   /** Per-turn MCP connection details injected into the harness config. */
@@ -219,6 +252,8 @@ export interface HarnessTurnResult {
 
 export interface HarnessAdapter {
   readonly id: string;
+  /** Whether this adapter can inject a system prompt into a harness invocation. */
+  readonly supportsSystemPrompt?: boolean;
   validateConfig(config: ExternalHarnessConfig): void;
   run(request: HarnessTurnRequest): Promise<HarnessTurnResult>;
 }
@@ -236,25 +271,51 @@ final text, timeout, or cancellation. It has no interactive TTY.
 
 ### 7.2 Turn context and prompt
 
-On each turn the runner builds a Legion context block from the conversation's active
-branch and appends the inbound message.
+External prompts are consumer-owned. By default the runtime passes
+`incoming.content` verbatim after middleware input hooks, with no added Legion identity
+text, conversation or participant IDs, history block, polling instructions, or reply
+framing. This mirrors the Teams connector’s configurable-template approach.
 
-- For a new session or a reset session, the block contains the active branch history up
-  to and including the inbound message.
-- For a resumed session, the block contains the messages on the active branch added
-  after the session's last handled inbound message, plus the current inbound message.
-  These messages keep sender/recipient IDs and content so the harness sees traffic from
-  other participants between its turns.
-- The prompt tells the harness that it is acting as participant `<id>` in Legion, that
-  its final assistant message is its reply to the inbound message, and that Legion tools
-  are available through the configured MCP server.
-- The MCP server's `instructions` field carries the same cross-tool guidance so harnesses
-  that read server instructions receive it even outside the prompt.
-- On success the adapter's `text` is returned as the runtime response; an empty final
+- `harness.promptTemplate` defaults to `{{message}}`. Templates may use `{{message}}`,
+  `{{history}}`, `{{senderId}}`, `{{recipientId}}`, `{{participantId}}`,
+  `{{conversationId}}`, and `{{replyTo}}`. `{{message}}` is required; unknown variables
+  and empty templates are rejected.
+- `{{history}}` is opt-in. It renders prior active-branch messages in a neutral
+  transcript, clearly marking summary nodes and including tool calls/results. For a new,
+  reset, or recovered session, it contains the active branch before the current inbound
+  message. For a resumed session, it contains active-branch messages added after the
+  session’s last handled inbound message, excluding the current inbound message so
+  `{{message}}` is never duplicated. This covers replyTo/other-participant traffic
+  without resending the harness’s existing transcript.
+- `harness.approvalPromptTemplate` defaults to `{{approvalDecisions}}`, a minimal
+  neutral decisions block containing each tool, arguments, approval ID, decision and
+  approver, and result. Templates may also use `{{history}}`, `{{participantId}}`, and
+  `{{conversationId}}`; `{{approvalDecisions}}` is required.
+- MCP `instructions` are optional via `harness.mcp.instructions`; when omitted or blank
+  the MCP server sends no instructions. The server name comes from
+  `harness.mcp.serverName` (default `legion`) and is used consistently by adapters.
+- Input and output context manipulation uses the normal middleware lifecycle:
+  `beforeSend`/`beforeReceive` transform the persisted incoming message and the external
+  participant’s response. `buildSystemPrompt` runs only for adapters that declare
+  `supportsSystemPrompt`; OpenCode currently skips it, while Claude Code maps it to
+  `--append-system-prompt` or `--system-prompt` according to `systemPromptMode`.
+- On success the adapter’s `text` is returned as the runtime response; an empty final
   response is a turn error.
 
 The harness transcript is driver-local working memory. Legion conversations remain the
 source of truth for shared history and branching.
+
+### 7.2.1 Compaction
+
+- Automatic compaction stays agent-only when an external participant uses the default
+  verbatim prompt, because the harness owns its own context window.
+- When an external participant opts into `{{history}}`, `builtin:auto-compaction` may
+  run for it using `harness.model` metadata when available or the configured fallback
+  token threshold.
+- `compact_conversation` remains an ordinary authorized tool. Compaction of an older
+  prefix preserves an external session when `lastInboundMessageId` remains an ancestor;
+  compaction that removes/rewrites the last handled message resets the session, and a
+  fresh `{{history}}` includes summary nodes.
 
 ### 7.3 Sessions and branches
 
@@ -293,21 +354,28 @@ automatically.
 
 - Default command: `opencode`.
 - Headless JSON run with session continuation; pass `--model` when configured.
-- Inject a per-run config containing a remote Legion MCP server with `oauth: false` and
-  explicit headers (bearer token plus turn context headers), using a private temporary
-  config file referenced by `OPENCODE_CONFIG`.
+- Inject a per-run config containing a remote MCP server named
+  `harness.mcp.serverName` (default `legion`) with `oauth: false` and explicit headers
+  (bearer token plus turn context headers), using a private temporary config file
+  referenced by `OPENCODE_CONFIG`.
 - Parse JSON output for the final assistant text, session ID, and usage when present.
-- Adapter options may supply extra non-secret CLI args or permission options.
+- OpenCode does not currently support per-invocation system-prompt injection, so
+  `harness.systemPrompt`/`systemPromptMode` are rejected and `buildSystemPrompt`
+  middleware is skipped for this adapter.
+- Adapter options may supply extra non-secret CLI args.
 
 **Claude Code**
 
 - Default command: `claude`.
 - Run `-p` with stream-JSON output and a per-run `--mcp-config` temp file;
   `--resume <sessionId>` for resumed turns; `--model` when configured.
-- Temp MCP config defines an HTTP server named `legion` with the turn headers.
-- Parse the stream for `session_id`, final result text, and usage. Ensure non-interactive
-  permission settings allow the Legion MCP tools without interactive prompts; extra
-  harness permissions remain adapter options controlled by the operator.
+- Temp MCP config defines an HTTP server named `harness.mcp.serverName` with the turn
+  headers. `--allowedTools` defaults to `mcp__<serverName>__*`, `--strict-mcp-config` and
+  `--permission-mode dontAsk` default on but are configurable via adapter options
+  (`strictMcpConfig`, `allowedTools`, `permissionMode`).
+- Supports system-prompt injection via `--append-system-prompt` (default) or
+  `--system-prompt` when `systemPromptMode` is `replace`.
+- Parse the stream for `session_id`, final result text, and usage.
 - Adapter options may supply extra non-secret CLI flags.
 
 Exact flag names are part of the adapter implementation and are verified against the
@@ -531,7 +599,10 @@ stores only the opaque session id and branch cursor needed to resume it.
   - `replyTo` keeps dispatched/background error semantics;
   - per-conversation serialization and cross-conversation concurrency;
   - session persistence across turns, branch-divergence reset, session-not-found retry,
-    and prompt context rendering.
+    default verbatim prompt, opt-in history rendering, and configurable approval text;
+  - middleware input/output rewriting and capability-gated system-prompt hooks;
+  - optional MCP instructions/server names, adapter option overrides, and external
+    auto-compaction gating when `{{history}}` is enabled.
 - MCP protocol tests using an MCP client against `/mcp`:
   - missing/invalid/revoked/retired tokens return 401;
   - `tools/list` equals the participant's policy map and omits hidden tools;

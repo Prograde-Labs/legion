@@ -136,4 +136,53 @@ describe('external participant validation', () => {
       }),
     ).toContain('external.harness.timeoutMs must be a positive integer');
   });
+
+  it('accepts configurable prompt, system prompt, and MCP settings', () => {
+    expect(
+      validateEffectiveParticipant({
+        ...base,
+        harness: {
+          adapter: 'claude-code',
+          promptTemplate: '{{history}}\n{{message}}',
+          approvalPromptTemplate: 'Decision: {{approvalDecisions}}',
+          systemPrompt: 'Be concise.',
+          systemPromptMode: 'replace',
+          mcp: { serverName: 'tools', instructions: 'Use tools carefully.' },
+        },
+      }),
+    ).toEqual([]);
+  });
+
+  it('rejects invalid templates, system prompt modes, and MCP settings', () => {
+    expect(
+      validateEffectiveParticipant({
+        ...base,
+        harness: { adapter: 'opencode', promptTemplate: '{{history}}' },
+      }).join(' '),
+    ).toContain('promptTemplate must contain {{message}}');
+    expect(
+      validateEffectiveParticipant({
+        ...base,
+        harness: { adapter: 'opencode', promptTemplate: '{{message}} {{bogus}}' },
+      }).join(' '),
+    ).toContain('unknown variable {{bogus}}');
+    expect(
+      validateEffectiveParticipant({
+        ...base,
+        harness: { adapter: 'opencode', approvalPromptTemplate: '{{history}}' },
+      }).join(' '),
+    ).toContain('approvalPromptTemplate must contain {{approvalDecisions}}');
+    expect(
+      validateEffectiveParticipant({
+        ...base,
+        harness: { adapter: 'opencode', systemPromptMode: 'middle' as never },
+      }).join(' '),
+    ).toContain('systemPromptMode');
+    expect(
+      validateEffectiveParticipant({
+        ...base,
+        harness: { adapter: 'opencode', mcp: { serverName: 'bad name' } },
+      }).join(' '),
+    ).toContain('mcp.serverName');
+  });
 });

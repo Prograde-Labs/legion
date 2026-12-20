@@ -8,8 +8,15 @@ import {
   workspaceRootError,
 } from '../collective/workspace-root.js';
 import { validateApprovalAuthority } from './approval-authority-tool.js';
-import { requireTargetParticipant, targetEnvironment } from './management-tools.js';
+import {
+  middlewareSchema,
+  requireTargetParticipant,
+  targetEnvironment,
+  validateEnabledMiddleware,
+  validateMiddleware,
+} from './management-tools.js';
 import { validateEffectiveParticipant } from '../collective/participant-merge.js';
+import { validateExternalTemplate } from '../external/prompt.js';
 import { ExternalTokenStore } from '../external/ExternalTokenStore.js';
 
 function requireCollective(context: ToolContext) {
@@ -24,6 +31,17 @@ const harnessSchema = {
     command: { type: 'string' },
     model: { type: 'string' },
     timeoutMs: { type: 'integer' },
+    promptTemplate: { type: 'string' },
+    approvalPromptTemplate: { type: 'string' },
+    systemPrompt: { type: 'string' },
+    systemPromptMode: { type: 'string', enum: ['append', 'replace'] },
+    mcp: {
+      type: 'object',
+      properties: {
+        serverName: { type: 'string' },
+        instructions: { type: 'string' },
+      },
+    },
     options: { type: 'object' },
   },
   required: ['adapter'],
@@ -59,6 +77,57 @@ function parseHarness(value: unknown): ExternalHarnessConfig {
     }
     harness.timeoutMs = raw.timeoutMs;
   }
+  if (raw.promptTemplate !== undefined) {
+    if (typeof raw.promptTemplate !== 'string') {
+      throw new Error('external.harness.promptTemplate must be a non-empty string');
+    }
+    const problem = validateExternalTemplate(raw.promptTemplate, 'prompt');
+    if (problem) throw new Error(`external.harness.${problem}`);
+    harness.promptTemplate = raw.promptTemplate;
+  }
+  if (raw.approvalPromptTemplate !== undefined) {
+    if (typeof raw.approvalPromptTemplate !== 'string') {
+      throw new Error('external.harness.approvalPromptTemplate must be a non-empty string');
+    }
+    const problem = validateExternalTemplate(raw.approvalPromptTemplate, 'approval');
+    if (problem) throw new Error(`external.harness.${problem}`);
+    harness.approvalPromptTemplate = raw.approvalPromptTemplate;
+  }
+  if (raw.systemPrompt !== undefined) {
+    if (typeof raw.systemPrompt !== 'string') {
+      throw new Error('external.harness.systemPrompt must be a string');
+    }
+    harness.systemPrompt = raw.systemPrompt;
+  }
+  if (raw.systemPromptMode !== undefined) {
+    if (raw.systemPromptMode !== 'append' && raw.systemPromptMode !== 'replace') {
+      throw new Error('external.harness.systemPromptMode must be "append" or "replace"');
+    }
+    harness.systemPromptMode = raw.systemPromptMode;
+  }
+  if (raw.mcp !== undefined) {
+    if (typeof raw.mcp !== 'object' || raw.mcp === null || Array.isArray(raw.mcp)) {
+      throw new Error('external.harness.mcp must be an object');
+    }
+    const mcpRaw = raw.mcp as Record<string, unknown>;
+    const mcp: NonNullable<ExternalHarnessConfig['mcp']> = {};
+    if (mcpRaw.serverName !== undefined) {
+      if (
+        typeof mcpRaw.serverName !== 'string' ||
+        !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(mcpRaw.serverName.trim())
+      ) {
+        throw new Error('external.harness.mcp.serverName must match ^[A-Za-z0-9][A-Za-z0-9_-]*$');
+      }
+      mcp.serverName = mcpRaw.serverName.trim();
+    }
+    if (mcpRaw.instructions !== undefined) {
+      if (typeof mcpRaw.instructions !== 'string') {
+        throw new Error('external.harness.mcp.instructions must be a string');
+      }
+      mcp.instructions = mcpRaw.instructions;
+    }
+    harness.mcp = mcp;
+  }
   if (raw.options !== undefined) {
     if (typeof raw.options !== 'object' || raw.options === null || Array.isArray(raw.options)) {
       throw new Error('external.harness.options must be an object');
@@ -92,6 +161,7 @@ export const createExternalAgentTool: Tool = {
       harness: harnessSchema,
       tools: { type: 'object' },
       approvalAuthority: { type: 'object' },
+      middleware: middlewareSchema,
       defaultWorkspace: defaultWorkspaceSchema,
       workspaceRoot: { type: 'string' },
       groups: { type: 'array', items: { type: 'string' }, nullable: true },
@@ -107,6 +177,10 @@ export const createExternalAgentTool: Tool = {
       const id = raw.id as string;
       const name = raw.name as string;
       const harness = parseHarness(raw.harness);
+      const middleware = raw.middleware;
+      if (middleware !== undefined && !Array.isArray(middleware)) {
+        throw new Error('middleware must be an array when provided');
+      }
       const tools = (raw.tools ?? {}) as Record<string, unknown>;
       if (raw.tools !== undefined) {
         const validated = validateToolsMap(context.toolRegistry, raw.tools as never);
@@ -114,6 +188,10 @@ export const createExternalAgentTool: Tool = {
       }
       const collective = requireCollective(context);
       const environment = targetEnvironment(context, raw.environment);
+      const validatedMiddleware =
+        middleware === undefined
+          ? undefined
+          : await validateEnabledMiddleware(validateMiddleware(middleware), context);
       const common = commonParticipantFields(raw);
       if (common.contacts !== undefined) {
         await validateContactIds(collective, common.contacts, [id], environment);
@@ -146,6 +224,9 @@ export const createExternalAgentTool: Tool = {
         ...(common.contacts === undefined ? {} : { contacts: common.contacts }),
         ...(common.contactGroups === undefined ? {} : { contactGroups: common.contactGroups }),
         ...(approvalAuthority ? { approvalAuthority } : {}),
+        ...(validatedMiddleware === undefined
+          ? {}
+          : { middleware: validatedMiddleware, middlewareRevision: 0 }),
       };
       const errors = validateEffectiveParticipant(config);
       if (errors.length > 0) throw new Error(errors.join('; '));
@@ -197,7 +278,11 @@ export const modifyExternalAgentTool: Tool = {
       if (raw.tools !== undefined) patch.tools = raw.tools;
       if (raw.harness !== undefined) {
         const incoming = parseHarness(raw.harness);
-        patch.harness = { ...existing.harness, ...incoming };
+        const merged: ExternalHarnessConfig = { ...existing.harness, ...incoming };
+        if (incoming.mcp !== undefined) {
+          merged.mcp = { ...(existing.harness.mcp ?? {}), ...incoming.mcp };
+        }
+        patch.harness = merged;
       }
       if (Object.hasOwn(raw, 'approvalAuthority')) {
         patch.approvalAuthority =

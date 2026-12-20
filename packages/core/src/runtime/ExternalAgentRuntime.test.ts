@@ -12,7 +12,7 @@ import { ExternalSessionStore } from '../external/ExternalSessionStore.js';
 import { ExternalTurnRegistry } from '../external/ExternalTurnRegistry.js';
 import { HarnessAdapterRegistry, HarnessTurnError } from '../external/Harness.js';
 import { ExternalAgentRuntime } from './ExternalAgentRuntime.js';
-import type { ExternalConfig, MessageData } from '@legion-collective/types';
+import type { ExternalConfig, MessageData, MiddlewareActionResult } from '@legion-collective/types';
 import type { HarnessAdapter, HarnessTurnRequest } from '../external/Harness.js';
 import type { RuntimeContext } from './Runtime.js';
 
@@ -35,6 +35,7 @@ class FakeSecrets {
 interface SetupOptions {
   external?: Partial<ExternalConfig>;
   adapter?: Partial<HarnessAdapter>;
+  beforeInbound?: string;
 }
 
 async function setup(options: SetupOptions = {}) {
@@ -56,6 +57,14 @@ async function setup(options: SetupOptions = {}) {
     await store.create({ schemaVersion: '2.0', activeBranchHead: '', messages: {} }),
     store,
   );
+  if (options.beforeInbound !== undefined) {
+    await thread.append({
+      senderId: 'operator',
+      recipientId: 'ext-1',
+      role: 'user',
+      content: options.beforeInbound,
+    });
+  }
   const inbound = await thread.append({
     senderId: 'operator',
     recipientId: 'ext-1',
@@ -82,7 +91,7 @@ async function setup(options: SetupOptions = {}) {
   const adapters = new HarnessAdapterRegistry();
   const requests: HarnessTurnRequest[] = [];
   const defaultRun: HarnessAdapter['run'] = async (request) => {
-    if (request.prompt.includes('<approval_decisions>')) {
+    if (request.prompt.includes('decision:')) {
       return { text: 'continued after approval', sessionId: 'ses-1' };
     }
     if (request.prompt.includes('please work')) {
@@ -258,8 +267,16 @@ describe('ExternalAgentRuntime', () => {
     });
   });
 
-  it('retries once with a fresh session and full history when the session is not found', async () => {
+  it('retries once with a fresh session and optional history when the session is not found', async () => {
     const { runtime, context, inbound, requests, sessions } = await setup({
+      beforeInbound: 'earlier context',
+      external: {
+        harness: {
+          adapter: 'fake',
+          timeoutMs: 10000,
+          promptTemplate: '{{history}}\n{{message}}',
+        },
+      },
       adapter: {
         async run(request) {
           if (request.sessionId) {
@@ -278,9 +295,11 @@ describe('ExternalAgentRuntime', () => {
     expect(result).toMatchObject({ kind: 'response', content: 'fresh reply' });
     expect(requests).toHaveLength(2);
     expect(requests[0].sessionId).toBe('ses-old');
-    expect(requests[0].prompt).not.toContain('[user] operator -> ext-1: please work');
+    expect(requests[0].prompt).not.toContain('earlier context');
+    expect(requests[0].prompt).toContain('please work');
     expect(requests[1].sessionId).toBeUndefined();
-    expect(requests[1].prompt).toContain('[user] operator -> ext-1: please work');
+    expect(requests[1].prompt).toContain('[user] operator -> ext-1: earlier context');
+    expect(requests[1].prompt).toContain('please work');
     expect(requests[1].mcp.turnId).not.toBe(requests[0].mcp.turnId);
     expect(await sessions.get('ext-1', context.conversationId)).toMatchObject({
       adapter: 'fake',
@@ -428,7 +447,7 @@ describe('ExternalAgentRuntime', () => {
       await setup({
         adapter: {
           async run(request) {
-            if (request.prompt.includes('<approval_decisions>')) {
+            if (request.prompt.includes('decision:')) {
               return { text: 'continued after approval', sessionId: 'ses-1' };
             }
             const turn = turns.findByParticipantConversation('ext-1', request.conversationId)!;
@@ -576,7 +595,7 @@ describe('ExternalAgentRuntime', () => {
       await setup({
         adapter: {
           async run(request) {
-            if (request.prompt.includes('<approval_decisions>')) {
+            if (request.prompt.includes('decision:')) {
               continuationRuns += 1;
               return { text: 'continued after approval', sessionId: 'ses-1' };
             }
@@ -605,8 +624,133 @@ describe('ExternalAgentRuntime', () => {
     await Promise.all([runtime.handle(inbound, context), runtime.handle(inbound, context)]);
     expect(riskyCalls()).toBe(1);
     expect(continuationRuns).toBe(1);
-    expect(
-      requests.filter((request) => request.prompt.includes('<approval_decisions>')),
-    ).toHaveLength(1);
+    expect(requests.filter((request) => request.prompt.includes('decision:'))).toHaveLength(1);
+  });
+
+  it('passes incoming content verbatim by default with no Legion framing or history', async () => {
+    const { runtime, context, inbound, requests } = await setup({
+      beforeInbound: 'earlier context',
+      adapter: {
+        async run() {
+          return { text: 'ok', sessionId: 'ses-1' };
+        },
+      },
+    });
+    await runtime.handle(inbound, context);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].prompt).toBe('please work');
+    expect(requests[0].prompt).not.toContain('Legion');
+    expect(requests[0].prompt).not.toContain('conv');
+    expect(requests[0].prompt).not.toContain('earlier context');
+  });
+
+  it('includes history only when the prompt template opts in', async () => {
+    const { runtime, context, inbound, requests } = await setup({
+      beforeInbound: 'earlier context',
+      external: {
+        harness: {
+          adapter: 'fake',
+          timeoutMs: 10000,
+          promptTemplate: '{{history}}\n---\n{{message}}',
+        },
+      },
+      adapter: {
+        async run() {
+          return { text: 'ok', sessionId: 'ses-1' };
+        },
+      },
+    });
+    await runtime.handle(inbound, context);
+    expect(requests[0].prompt).toContain('[user] operator -> ext-1: earlier context');
+    expect(requests[0].prompt.endsWith('---\nplease work')).toBe(true);
+    const next = await context.conversation.append({
+      senderId: 'operator',
+      recipientId: 'ext-1',
+      role: 'user',
+      content: 'follow up',
+    });
+    await runtime.handle(next, context);
+    expect(requests[1].sessionId).toBe('ses-1');
+    expect(requests[1].prompt).not.toContain('earlier context');
+    expect(requests[1].prompt).not.toContain('please work');
+    expect(requests[1].prompt.endsWith('---\nfollow up')).toBe(true);
+  });
+
+  it('resumes from middleware with the prepared system prompt', async () => {
+    const { runtime, context, inbound, requests } = await setup({
+      adapter: {
+        supportsSystemPrompt: true,
+        async run() {
+          return { text: 'resumed', sessionId: 'ses-1' };
+        },
+      },
+    });
+    const result = await runtime.resumeFromMiddleware(
+      {
+        kind: 'agent_provider',
+        participantId: 'ext-1',
+        incomingMessageId: inbound.id,
+        iteration: 0,
+        preparedPrompt: 'prepared system prompt',
+        actionCursor: 0,
+        actions: [],
+      },
+      context,
+    );
+    expect(result).toMatchObject({ kind: 'response', content: 'resumed' });
+    expect(requests[0].prompt).toBe('please work');
+    expect(requests[0].systemPrompt).toBe('prepared system prompt');
+  });
+
+  it('runs buildSystemPrompt middleware only when the adapter supports system prompts', async () => {
+    const buildSystemPrompt = vi.fn(
+      async ({
+        basePrompt,
+        actions,
+      }: {
+        basePrompt: string;
+        actions: MiddlewareActionResult[];
+      }) => ({
+        kind: 'continue' as const,
+        prompt: `${basePrompt}\nfrom middleware`,
+        actions,
+      }),
+    );
+    const supported = await setup({
+      external: {
+        harness: {
+          adapter: 'fake',
+          timeoutMs: 10000,
+          systemPrompt: 'base prompt',
+        },
+      },
+      adapter: {
+        supportsSystemPrompt: true,
+        async run() {
+          return { text: 'ok', sessionId: 'ses-1' };
+        },
+      },
+    });
+    (supported.context as RuntimeContext).buildSystemPrompt = buildSystemPrompt as never;
+    await supported.runtime.handle(supported.inbound, supported.context);
+    expect(buildSystemPrompt).toHaveBeenCalledTimes(1);
+    expect(supported.requests[0].systemPrompt).toBe('base prompt\nfrom middleware');
+
+    const unsupportedBuild = vi.fn(async () => ({
+      kind: 'continue' as const,
+      prompt: 'should not run',
+      actions: [],
+    }));
+    const unsupported = await setup({
+      adapter: {
+        async run() {
+          return { text: 'ok', sessionId: 'ses-1' };
+        },
+      },
+    });
+    (unsupported.context as RuntimeContext).buildSystemPrompt = unsupportedBuild as never;
+    await unsupported.runtime.handle(unsupported.inbound, unsupported.context);
+    expect(unsupportedBuild).not.toHaveBeenCalled();
+    expect(unsupported.requests[0].systemPrompt).toBeUndefined();
   });
 });

@@ -5,7 +5,7 @@ import type {
   HarnessTurnRequest,
   HarnessTurnResult,
 } from '@legion-collective/core';
-import { HarnessTurnError } from '@legion-collective/core';
+import { DEFAULT_EXTERNAL_MCP_SERVER_NAME, HarnessTurnError } from '@legion-collective/core';
 import {
   normalizeUsage,
   parseExtraArgs,
@@ -26,6 +26,12 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
     if (config.command !== undefined && config.command.trim() === '') {
       throw new HarnessTurnError('external.harness.command must be non-empty', 'invalid_config');
     }
+    if (config.systemPrompt !== undefined && config.systemPrompt.trim() !== '') {
+      throw new HarnessTurnError(
+        "Harness adapter 'opencode' does not support systemPrompt injection",
+        'invalid_config',
+      );
+    }
     parseExtraArgs(config.options);
   }
 
@@ -34,6 +40,7 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
     const config = request.participant.harness;
     const extraArgs = parseExtraArgs(config.options);
     const command = config.command ?? 'opencode';
+    const serverName = config.mcp?.serverName?.trim() || DEFAULT_EXTERNAL_MCP_SERVER_NAME;
     const modelId = config.model ?? 'opencode';
     const providerId = modelId.includes('/') ? modelId.split('/')[0] : 'opencode';
     const resolvedModelId = modelId.includes('/')
@@ -43,7 +50,7 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
       $schema: 'https://opencode.ai/config.json',
       mcp: {
         servers: {
-          legion: {
+          [serverName]: {
             type: 'remote',
             url: request.mcp.url,
             oauth: false,

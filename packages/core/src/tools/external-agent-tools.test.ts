@@ -75,6 +75,78 @@ describe('external agent tools', () => {
     });
   });
 
+  it('persists prompt, system-prompt, and MCP settings and merges MCP updates', async () => {
+    const { context, collective } = await setup();
+    const created = await createExternalAgentTool.execute(
+      {
+        id: 'configured-external',
+        name: 'Configured External',
+        harness: {
+          adapter: 'claude-code',
+          promptTemplate: '{{history}}\n{{message}}',
+          approvalPromptTemplate: '{{approvalDecisions}}',
+          systemPrompt: 'Be brief.',
+          systemPromptMode: 'replace',
+          mcp: { serverName: 'tools', instructions: 'Use tools.' },
+        },
+      },
+      context,
+    );
+    expect(created.status).toBe('success');
+    expect(collective.get('configured-external')).toMatchObject({
+      harness: {
+        promptTemplate: '{{history}}\n{{message}}',
+        approvalPromptTemplate: '{{approvalDecisions}}',
+        systemPrompt: 'Be brief.',
+        systemPromptMode: 'replace',
+        mcp: { serverName: 'tools', instructions: 'Use tools.' },
+      },
+    });
+    const modified = await modifyExternalAgentTool.execute(
+      {
+        id: 'configured-external',
+        harness: {
+          adapter: 'claude-code',
+          mcp: { instructions: 'Updated.' },
+        },
+      },
+      context,
+    );
+    expect(modified.status).toBe('success');
+    expect(collective.get('configured-external')).toMatchObject({
+      harness: {
+        adapter: 'claude-code',
+        promptTemplate: '{{history}}\n{{message}}',
+        mcp: { serverName: 'tools', instructions: 'Updated.' },
+      },
+    });
+  });
+
+  it('accepts middleware configuration when creating an external participant', async () => {
+    const { context, collective } = await setup();
+    let validated = false;
+    context.middlewareValidator = {
+      async validate(entries) {
+        validated = Array.isArray(entries) && entries.length === 1;
+      },
+    };
+    const created = await createExternalAgentTool.execute(
+      {
+        id: 'middleware-external',
+        name: 'Middleware External',
+        harness: { adapter: 'opencode' },
+        middleware: [{ id: 'append', type: 'custom:append', config: { text: 'hi' } }],
+      },
+      context,
+    );
+    expect(created.status).toBe('success');
+    expect(validated).toBe(true);
+    expect(collective.get('middleware-external')).toMatchObject({
+      middleware: [{ id: 'append', type: 'custom:append', config: { text: 'hi' } }],
+      middlewareRevision: 0,
+    });
+  });
+
   it('rejects create with invalid harness values and empty name', async () => {
     const { context, collective } = await setup();
     const invalidCases: Array<[string, Record<string, unknown>, string]> = [
@@ -82,6 +154,31 @@ describe('external agent tools', () => {
       ['empty command', { adapter: 'opencode', command: '   ' }, 'command'],
       ['empty model', { adapter: 'opencode', model: '' }, 'model'],
       ['non-object options', { adapter: 'opencode', options: [] }, 'options'],
+      [
+        'missing message placeholder',
+        { adapter: 'opencode', promptTemplate: '{{history}}' },
+        'message',
+      ],
+      [
+        'missing approval placeholder',
+        { adapter: 'opencode', approvalPromptTemplate: '{{history}}' },
+        'approvalDecisions',
+      ],
+      [
+        'unknown prompt variable',
+        { adapter: 'opencode', promptTemplate: '{{message}} {{bogus}}' },
+        'bogus',
+      ],
+      [
+        'invalid mcp server name',
+        { adapter: 'opencode', mcp: { serverName: 'bad name' } },
+        'serverName',
+      ],
+      [
+        'invalid system prompt mode',
+        { adapter: 'opencode', systemPromptMode: 'both' },
+        'systemPromptMode',
+      ],
     ];
     for (const [label, harness, expected] of invalidCases) {
       const result = await createExternalAgentTool.execute(

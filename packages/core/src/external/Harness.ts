@@ -23,11 +23,15 @@ export class HarnessTurnError extends LegionError {
   }
 }
 
+export const DEFAULT_EXTERNAL_MCP_SERVER_NAME = 'legion';
+
 export interface HarnessTurnRequest {
   participant: ExternalConfig;
   conversationId: string;
   sessionId?: string;
   prompt: string;
+  /** Injected system prompt for adapters that support system-prompt injection. */
+  systemPrompt?: string;
   cwd: string;
   mcp: {
     url: string;
@@ -46,6 +50,8 @@ export interface HarnessTurnResult {
 
 export interface HarnessAdapter {
   readonly id: string;
+  /** Whether this adapter can inject a system prompt into a harness invocation. */
+  readonly supportsSystemPrompt?: boolean;
   validateConfig(config: ExternalHarnessConfig): void;
   run(request: HarnessTurnRequest): Promise<HarnessTurnResult>;
 }
