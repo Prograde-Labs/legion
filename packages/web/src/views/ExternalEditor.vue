@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useId, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useLegionApi } from '../composables/useLegionApi.js';
 import { useAuth } from '../composables/useAuth.js';
 import { useToolAccess } from '../composables/useToolAccess.js';
@@ -46,9 +46,19 @@ const canSave = computed(() => {
 const canRetire = computed(() => toolAccess.can('retire_agent') === 'auto');
 const canSetAuthority = computed(() => toolAccess.can('set_approval_authority') === 'auto');
 
-const adapterListId = useId();
 const name = ref('');
 const adapter = ref('');
+const adapterOptions = [
+  { value: 'opencode', label: 'OpenCode' },
+  { value: 'claude-code', label: 'Claude Code' },
+];
+const adapterChoices = computed(() => {
+  const current = adapter.value.trim();
+  if (current === '' || adapterOptions.some((option) => option.value === current)) {
+    return adapterOptions;
+  }
+  return [...adapterOptions, { value: current, label: `${current} (current)` }];
+});
 const command = ref('');
 const model = ref('');
 const timeoutText = ref('');
@@ -490,20 +500,17 @@ async function retire(): Promise<void> {
     <section v-show="section === 'Harness'" aria-label="Harness" class="flex flex-col gap-4">
       <label class="flex flex-col gap-1">
         <span class="text-xs text-faint">Adapter</span>
-        <input
+        <select
           v-model="adapter"
-          :list="adapterListId"
           data-test="external-adapter"
-          placeholder="opencode or claude-code"
           class="rounded border border-line bg-surface px-2 py-1"
-        />
-        <datalist :id="adapterListId">
-          <option value="opencode">OpenCode</option>
-          <option value="claude-code">Claude Code</option>
-        </datalist>
-        <span class="text-xs text-muted">
-          Harness adapter id registered by the runtime. Common values are opencode and claude-code.
-        </span>
+        >
+          <option value="" disabled>Select an adapter</option>
+          <option v-for="option in adapterChoices" :key="option.value" :value="option.value">
+            {{ option.label }}
+          </option>
+        </select>
+        <span class="text-xs text-muted"> Harness adapter registered by the runtime. </span>
       </label>
       <label class="flex flex-col gap-1">
         <span class="text-xs text-faint">Command</span>

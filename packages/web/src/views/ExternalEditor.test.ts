@@ -110,6 +110,28 @@ describe('ExternalEditor', () => {
     );
   });
 
+  it('offers only valid adapter choices while preserving an unknown current adapter', async () => {
+    vi.stubGlobal(
+      'fetch',
+      stubFetch({
+        ...EXTERNAL,
+        harness: { ...EXTERNAL.harness, adapter: 'custom-adapter' },
+      }),
+    );
+    const wrapper = mount(ExternalEditor, { props: { participantId: 'ext-a' } });
+    await vi.waitFor(() =>
+      expect(inputValue(wrapper, '[data-test="external-name"]')).toBe('External A'),
+    );
+    const select = wrapper.get<HTMLSelectElement>('[data-test="external-adapter"]');
+    expect(select.element.value).toBe('custom-adapter');
+    expect(Array.from(select.element.options).map((option) => option.value)).toEqual([
+      '',
+      'opencode',
+      'claude-code',
+      'custom-adapter',
+    ]);
+  });
+
   it('saves edited settings through modify_external_agent', async () => {
     const fetchMock = stubFetch();
     vi.stubGlobal('fetch', fetchMock);
