@@ -136,12 +136,21 @@ export class LegionMcpEndpoint {
     }
   }
 
+  private sessionHasInFlight(sessionId: string): boolean {
+    const prefix = `${sessionId}\u0000`;
+    for (const key of this.inFlight.keys()) {
+      if (key.startsWith(prefix)) return true;
+    }
+    return false;
+  }
+
   private sweepIdleSessions(ttlMs: number): void {
     const now = Date.now();
     for (const session of [...this.sessions.values()]) {
-      if (session.turnHeader === undefined && now - session.lastActivityAt > ttlMs) {
-        this.dropSession(session);
-      }
+      if (session.turnHeader !== undefined) continue;
+      if (now - session.lastActivityAt <= ttlMs) continue;
+      if (this.sessionHasInFlight(session.sessionId)) continue;
+      this.dropSession(session);
     }
   }
 

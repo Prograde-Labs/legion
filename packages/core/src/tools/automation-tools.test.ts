@@ -48,6 +48,7 @@ async function setup() {
     });
   }
   await conversationStore.replaceForTesting(parent);
+  parent = (await conversationStore.load(parent.id))!;
   const context = {
     participant: collective.getOrThrow('agent'),
     collective,

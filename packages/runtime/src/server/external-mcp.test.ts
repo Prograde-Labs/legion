@@ -934,7 +934,7 @@ describe('Legion MCP endpoint', () => {
 
   it('expires idle one-off sessions after the configured TTL', async () => {
     const { app, connect, sessions, issued, post } = await setupServer({
-      sessionIdleTtlMs: 50,
+      sessionIdleTtlMs: 500,
     });
     try {
       const client = await connect();

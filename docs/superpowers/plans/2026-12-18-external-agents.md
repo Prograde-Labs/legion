@@ -28,6 +28,7 @@
 ### Task 1: External participant type, validation, and management tools
 
 **Files:**
+
 - Modify: `packages/types/src/participant.ts`
 - Modify: `packages/core/src/collective/participant-merge.ts`
 - Modify: `packages/core/src/tools/approval-authority-tool.ts`
@@ -38,6 +39,7 @@
 - Test: `packages/core/src/tools/external-agent-tools.test.ts`
 
 **Interfaces:**
+
 - Produces: `ExternalHarnessConfig`, `ExternalConfig` in `@legion-collective/types`; `ParticipantType` includes `'external'`.
 - Produces: `createExternalAgentTool`, `modifyExternalAgentTool`, and the initial `externalAgentTools` array containing `create_external_agent` and `modify_external_agent`. Token management tools are added in Task 4 after the token store and turn registry exist.
 
@@ -67,11 +69,7 @@ export interface ExternalConfig extends BaseParticipant {
 }
 
 export type ParticipantConfig =
-  | AgentConfig
-  | ServiceConfig
-  | UserConfig
-  | MockConfig
-  | ExternalConfig;
+  AgentConfig | ServiceConfig | UserConfig | MockConfig | ExternalConfig;
 ```
 
 - [ ] **Step 2: Write failing validation tests**
@@ -120,10 +118,16 @@ if (config.type === 'external') {
   if (typeof harness?.adapter !== 'string' || harness.adapter.trim() === '') {
     errors.push('external.harness.adapter is required');
   }
-  if (harness?.command !== undefined && (typeof harness.command !== 'string' || harness.command.trim() === '')) {
+  if (
+    harness?.command !== undefined &&
+    (typeof harness.command !== 'string' || harness.command.trim() === '')
+  ) {
     errors.push('external.harness.command must be a non-empty string');
   }
-  if (harness?.model !== undefined && (typeof harness.model !== 'string' || harness.model.trim() === '')) {
+  if (
+    harness?.model !== undefined &&
+    (typeof harness.model !== 'string' || harness.model.trim() === '')
+  ) {
     errors.push('external.harness.model must be a non-empty string');
   }
   if (
@@ -134,7 +138,9 @@ if (config.type === 'external') {
   }
   if (
     harness?.options !== undefined &&
-    (typeof harness.options !== 'object' || harness.options === null || Array.isArray(harness.options))
+    (typeof harness.options !== 'object' ||
+      harness.options === null ||
+      Array.isArray(harness.options))
   ) {
     errors.push('external.harness.options must be an object');
   }
@@ -152,7 +158,11 @@ import type { ExternalConfig, ExternalHarnessConfig, ToolResult } from '@legion-
 import type { Tool, ToolContext } from './Tool.js';
 import { validateToolsMap } from '../auth/validateToolPolicy.js';
 import { parseContacts, parseGroups, validateContactIds } from '../collective/directory.js';
-import { defaultWorkspaceSchema, parseDefaultWorkspace, workspaceRootError } from '../collective/workspace-root.js';
+import {
+  defaultWorkspaceSchema,
+  parseDefaultWorkspace,
+  workspaceRootError,
+} from '../collective/workspace-root.js';
 import { validateApprovalAuthority } from './approval-authority-tool.js';
 import { requireTargetParticipant, targetEnvironment } from './management-tools.js';
 
@@ -191,8 +201,10 @@ function parseHarness(value: unknown): ExternalHarnessConfig {
 
 function commonParticipantFields(raw: Record<string, unknown>) {
   const defaultWorkspace = parseDefaultWorkspace(raw.defaultWorkspace);
-  const groups = raw.groups === undefined || raw.groups === null ? undefined : parseGroups(raw.groups);
-  const contacts = raw.contacts === undefined || raw.contacts === null ? undefined : parseContacts(raw.contacts);
+  const groups =
+    raw.groups === undefined || raw.groups === null ? undefined : parseGroups(raw.groups);
+  const contacts =
+    raw.contacts === undefined || raw.contacts === null ? undefined : parseContacts(raw.contacts);
   const contactGroups =
     raw.contactGroups === undefined || raw.contactGroups === null
       ? undefined
@@ -234,15 +246,21 @@ export const createExternalAgentTool: Tool = {
       const collective = requireCollective(context);
       const environment = targetEnvironment(context, raw.environment);
       const common = commonParticipantFields(raw);
-      if (common.contacts !== undefined) await validateContactIds(collective, common.contacts, [id], environment);
+      if (common.contacts !== undefined)
+        await validateContactIds(collective, common.contacts, [id], environment);
       let workspaceRoot: string | undefined;
       if (typeof raw.workspaceRoot === 'string' && raw.workspaceRoot.trim() !== '') {
-        const problem = await workspaceRootError(raw.workspaceRoot.trim(), context.collectiveWorkspaceRoot ?? context.workspaceRoot);
+        const problem = await workspaceRootError(
+          raw.workspaceRoot.trim(),
+          context.collectiveWorkspaceRoot ?? context.workspaceRoot,
+        );
         if (problem) throw new Error(problem);
         workspaceRoot = raw.workspaceRoot.trim();
       }
       const approvalAuthority =
-        raw.approvalAuthority === undefined ? undefined : validateApprovalAuthority(raw.approvalAuthority);
+        raw.approvalAuthority === undefined
+          ? undefined
+          : validateApprovalAuthority(raw.approvalAuthority);
       const config: ExternalConfig = {
         id,
         name,
@@ -251,7 +269,9 @@ export const createExternalAgentTool: Tool = {
         tools: tools as ExternalConfig['tools'],
         status: 'active',
         ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
-        ...(common.defaultWorkspace === undefined ? {} : { defaultWorkspace: common.defaultWorkspace }),
+        ...(common.defaultWorkspace === undefined
+          ? {}
+          : { defaultWorkspace: common.defaultWorkspace }),
         ...(common.groups === undefined ? {} : { groups: common.groups }),
         ...(common.contacts === undefined ? {} : { contacts: common.contacts }),
         ...(common.contactGroups === undefined ? {} : { contactGroups: common.contactGroups }),
@@ -292,7 +312,8 @@ export const modifyExternalAgentTool: Tool = {
       const id = raw.id as string;
       const environment = targetEnvironment(context, raw.environment);
       const existing = await requireTargetParticipant(context, id, environment);
-      if (existing.type !== 'external') throw new Error(`Participant ${id} is not an external agent`);
+      if (existing.type !== 'external')
+        throw new Error(`Participant ${id} is not an external agent`);
       if (raw.tools !== undefined) {
         const validated = validateToolsMap(context.toolRegistry, raw.tools as never);
         if (!validated.ok) throw new Error(validated.error);
@@ -303,25 +324,41 @@ export const modifyExternalAgentTool: Tool = {
       if (raw.tools !== undefined) patch.tools = raw.tools;
       if (raw.harness !== undefined) {
         const incoming = parseHarness(raw.harness);
-        patch.harness = { ...existing.harness, ...incoming, ...(incoming.options ? { options: incoming.options } : {}) };
+        patch.harness = {
+          ...existing.harness,
+          ...incoming,
+          ...(incoming.options ? { options: incoming.options } : {}),
+        };
       }
       if (Object.hasOwn(raw, 'approvalAuthority')) {
-        patch.approvalAuthority = raw.approvalAuthority === null ? undefined : validateApprovalAuthority(raw.approvalAuthority);
+        patch.approvalAuthority =
+          raw.approvalAuthority === null
+            ? undefined
+            : validateApprovalAuthority(raw.approvalAuthority);
       }
-      if (Object.hasOwn(raw, 'defaultWorkspace')) patch.defaultWorkspace = parseDefaultWorkspace(raw.defaultWorkspace) ?? null;
+      if (Object.hasOwn(raw, 'defaultWorkspace'))
+        patch.defaultWorkspace = parseDefaultWorkspace(raw.defaultWorkspace) ?? null;
       if (Object.hasOwn(raw, 'workspaceRoot')) {
         if (raw.workspaceRoot === null || raw.workspaceRoot === '') patch.workspaceRoot = undefined;
         else {
           const value = String(raw.workspaceRoot).trim();
-          const problem = await workspaceRootError(value, context.collectiveWorkspaceRoot ?? context.workspaceRoot);
+          const problem = await workspaceRootError(
+            value,
+            context.collectiveWorkspaceRoot ?? context.workspaceRoot,
+          );
           if (problem) throw new Error(problem);
           patch.workspaceRoot = value;
         }
       }
-      if (Object.hasOwn(raw, 'groups')) patch.groups = raw.groups === null ? undefined : parseGroups(raw.groups);
-      if (Object.hasOwn(raw, 'contacts')) patch.contacts = raw.contacts === null ? undefined : parseContacts(raw.contacts);
-      if (Object.hasOwn(raw, 'contactGroups')) patch.contactGroups = raw.contactGroups === null ? undefined : parseGroups(raw.contactGroups, 'contactGroups');
-      if (Array.isArray(patch.contacts)) await validateContactIds(collective, patch.contacts as string[], [id], environment);
+      if (Object.hasOwn(raw, 'groups'))
+        patch.groups = raw.groups === null ? undefined : parseGroups(raw.groups);
+      if (Object.hasOwn(raw, 'contacts'))
+        patch.contacts = raw.contacts === null ? undefined : parseContacts(raw.contacts);
+      if (Object.hasOwn(raw, 'contactGroups'))
+        patch.contactGroups =
+          raw.contactGroups === null ? undefined : parseGroups(raw.contactGroups, 'contactGroups');
+      if (Array.isArray(patch.contacts))
+        await validateContactIds(collective, patch.contacts as string[], [id], environment);
       await collective.update(id, patch, { environment });
       return { status: 'success', data: { id } };
     } catch (err) {
@@ -330,10 +367,7 @@ export const modifyExternalAgentTool: Tool = {
   },
 };
 
-export const externalAgentTools: Tool[] = [
-  createExternalAgentTool,
-  modifyExternalAgentTool,
-];
+export const externalAgentTools: Tool[] = [createExternalAgentTool, modifyExternalAgentTool];
 ```
 
 In `packages/core/src/collective/default-participants.ts` append to `MANAGEMENT_TOOLS`:
@@ -421,12 +455,14 @@ git commit -m "feat: add external participant model and management tools"
 ### Task 2: Shared approval-aware ToolCallGateway and AgentRuntime refactor
 
 **Files:**
+
 - Create: `packages/core/src/tools/ToolCallGateway.ts`
 - Modify: `packages/core/src/runtime/AgentRuntime.ts`
 - Modify: `packages/core/src/index.ts`
 - Test: `packages/core/src/tools/ToolCallGateway.test.ts`
 
 **Interfaces:**
+
 - Consumes: `AuthEngine`, `authorizeToolCall`, `pinToolWorkspace`, `PendingApprovalRegistry`, `ToolRegistryLike`.
 - Produces: `ToolCallGateway.call(toolName, args, context, options?): Promise<ToolResult>`, `ToolCallGateway.executeApproved(approvalId, context): Promise<ToolResult>`, `ToolCallGateway.visibleTools(participant): AnyTool[]`.
 
@@ -477,13 +513,11 @@ export class ToolCallGateway {
     const approvals = context.pendingApprovalRegistry;
     if (!approvals) return { status: 'error', error: 'pendingApprovalRegistry unavailable' };
     const callId = options.toolCallId ?? createId('tool-call');
-    const callContext = pinToolWorkspace(
-      {
-        ...context,
-        toolCallId: callId,
-        ...(options.signal === undefined ? {} : { signal: options.signal }),
-      },
-    );
+    const callContext = pinToolWorkspace({
+      ...context,
+      toolCallId: callId,
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    });
     const auth = await authorizeToolCall(
       callContext,
       this.deps.authEngine,
@@ -612,6 +646,7 @@ export class ToolCallGateway {
 - [ ] **Step 2: Refactor AgentRuntime to use the gateway**
 
 In `AgentRuntime.ts`:
+
 - Remove imports of `authorizeToolCall` and `pinToolWorkspace`.
 - Add `import { ToolCallGateway } from '../tools/ToolCallGateway.js';`
 - In `runLoop`, after `const agent = participant as AgentConfig;` create:
@@ -725,8 +760,19 @@ async function setup(tools: ToolRegistry, participant: ParticipantConfig) {
 describe('ToolCallGateway', () => {
   it('lists only tools present in the participant tools map', async () => {
     const tools = new ToolRegistry();
-    tools.register({ name: 'echo', description: 'echo', parameters: { type: 'object' }, execute: async () => ({ status: 'success' }) });
-    const participant = { id: 'p', name: 'P', type: 'external', tools: { echo: 'auto' }, harness: { adapter: 'x' } } as ParticipantConfig;
+    tools.register({
+      name: 'echo',
+      description: 'echo',
+      parameters: { type: 'object' },
+      execute: async () => ({ status: 'success' }),
+    });
+    const participant = {
+      id: 'p',
+      name: 'P',
+      type: 'external',
+      tools: { echo: 'auto' },
+      harness: { adapter: 'x' },
+    } as ParticipantConfig;
     const { gateway } = await setup(tools, participant);
     expect(gateway.visibleTools(participant).map((t) => t.name)).toEqual(['echo']);
   });
@@ -738,9 +784,18 @@ describe('ToolCallGateway', () => {
       name: 'risky',
       description: 'risky',
       parameters: { type: 'object' },
-      execute: async () => { calls += 1; return { status: 'success', data: 'ok' } as ToolResult; },
+      execute: async () => {
+        calls += 1;
+        return { status: 'success', data: 'ok' } as ToolResult;
+      },
     });
-    const participant = { id: 'p', name: 'P', type: 'external', tools: { risky: 'requires_approval' }, harness: { adapter: 'x' } } as ParticipantConfig;
+    const participant = {
+      id: 'p',
+      name: 'P',
+      type: 'external',
+      tools: { risky: 'requires_approval' },
+      harness: { adapter: 'x' },
+    } as ParticipantConfig;
     const { gateway, context, approvals } = await setup(tools, participant);
     const pending = await gateway.call('risky', {}, context);
     expect(pending.status).toBe('pending_approval');
@@ -764,12 +819,20 @@ describe('ToolCallGateway', () => {
       parameters: { type: 'object' },
       async *stream(_args, context) {
         yield { type: 'text_delta', delta: 'a' } as StreamChunk;
-        context.signal?.addEventListener('abort', () => { aborted = true; });
+        context.signal?.addEventListener('abort', () => {
+          aborted = true;
+        });
         yield { type: 'text_delta', delta: 'b' } as StreamChunk;
         return { status: 'success', data: 'done' };
       },
     });
-    const participant = { id: 'p', name: 'P', type: 'external', tools: { streamy: 'auto' }, harness: { adapter: 'x' } } as ParticipantConfig;
+    const participant = {
+      id: 'p',
+      name: 'P',
+      type: 'external',
+      tools: { streamy: 'auto' },
+      harness: { adapter: 'x' },
+    } as ParticipantConfig;
     const { gateway, context } = await setup(tools, participant);
     const chunks: string[] = [];
     const controller = new AbortController();
@@ -803,11 +866,13 @@ git commit -m "refactor: share approval-aware tool call gateway"
 ### Task 3: External token store, issuance, verification, and rotation
 
 **Files:**
+
 - Create: `packages/core/src/external/ExternalTokenStore.ts`
 - Test: `packages/core/src/external/ExternalTokenStore.test.ts`
 - Modify: `packages/core/src/index.ts`
 
 **Interfaces:**
+
 - Produces: `ExternalTokenStore.issue(participantId): Promise<IssuedExternalToken>`, `authenticate(token): Promise<{ participantId; tokenId } | null>`, `getToken(participantId): Promise<string | null>`, `revoke(participantId): Promise<boolean>`.
 - Token format: `legion_ext.<uuid>.<base64url-secret>`; records are stored in `external-agents/tokens.json`; plaintext is stored in `SecretStore` under `external-agent-token:<tokenId>`.
 
@@ -821,7 +886,9 @@ import { ExternalTokenStore } from './ExternalTokenStore.js';
 
 class MemorySecrets {
   values = new Map<string, Map<string, string>>();
-  async getSecret(p: string, k: string) { return this.values.get(p)?.get(k) ?? null; }
+  async getSecret(p: string, k: string) {
+    return this.values.get(p)?.get(k) ?? null;
+  }
   async setSecret(p: string, k: string, s: string) {
     const map = this.values.get(p) ?? new Map<string, string>();
     map.set(k, s);
@@ -830,7 +897,9 @@ class MemorySecrets {
   async removeSecret(p: string, k: string) {
     this.values.get(p)?.delete(k);
   }
-  async listKeys(p: string) { return [...(this.values.get(p)?.keys() ?? [])]; }
+  async listKeys(p: string) {
+    return [...(this.values.get(p)?.keys() ?? [])];
+  }
 }
 
 describe('ExternalTokenStore', () => {
@@ -935,7 +1004,9 @@ export class ExternalTokenStore {
     try {
       await this.storage.withLock(TOKENS_FILE, async () => {
         const file = await this.readAll();
-        const previous = Object.values(file).filter((entry) => entry.participantId === participantId);
+        const previous = Object.values(file).filter(
+          (entry) => entry.participantId === participantId,
+        );
         const next: TokenFile = {};
         for (const entry of Object.values(file)) {
           if (entry.participantId !== participantId) next[entry.tokenId] = entry;
@@ -1018,6 +1089,7 @@ git commit -m "feat: add external agent token store"
 ### Task 4: External session store, turn registry, and prompt builder
 
 **Files:**
+
 - Create: `packages/core/src/external/ExternalSessionStore.ts`
 - Create: `packages/core/src/external/ExternalTurnRegistry.ts`
 - Create: `packages/core/src/external/prompt.ts`
@@ -1030,6 +1102,7 @@ git commit -m "feat: add external agent token store"
 - Modify: `packages/core/src/collective/default-participants.ts`
 
 **Interfaces:**
+
 - Produces: `ExternalSessionRecord { adapter; sessionId; lastInboundMessageId; updatedAt }`, `ExternalSessionStore.get/save/delete`, `ExternalTurnRegistry.create/get/validate/markPending/withRunLock/abortParticipant/abortAll/waitForIdle/remove`.
 - Produces: `ExternalTurn { turnId; participantId; conversationId; context: ToolContext; paused; pendingApprovals; controller: AbortController }`.
 - Produces: `buildExternalTurnPrompt`, `buildApprovalContinuationPrompt`, `externalMcpInstructions`.
@@ -1125,7 +1198,11 @@ export class ExternalTurnRegistry {
     }
   }
 
-  withRunLock<T>(participantId: string, conversationId: string, operation: () => Promise<T>): Promise<T> {
+  withRunLock<T>(
+    participantId: string,
+    conversationId: string,
+    operation: () => Promise<T>,
+  ): Promise<T> {
     return withKeyedLock(this.locks, `${participantId}:${conversationId}`, operation);
   }
 
@@ -1188,9 +1265,13 @@ export function renderLegionMessages(messages: MessageData[]): string {
     const calls = message.toolCalls?.length
       ? ` tools=[${message.toolCalls.map((call) => `${call.name}#${call.id}`).join(', ')}]`
       : '';
-    lines.push(`[${message.role}] ${message.senderId} -> ${message.recipientId}${calls}: ${message.content}`);
+    lines.push(
+      `[${message.role}] ${message.senderId} -> ${message.recipientId}${calls}: ${message.content}`,
+    );
     for (const toolResult of message.toolResults ?? []) {
-      lines.push(`  [tool ${toolResult.name}#${toolResult.id}] ${formatToolResultForModel(toolResult.result)}`);
+      lines.push(
+        `  [tool ${toolResult.name}#${toolResult.id}] ${formatToolResultForModel(toolResult.result)}`,
+      );
     }
   }
   return lines.join('\n');
@@ -1289,10 +1370,20 @@ describe('ExternalSessionStore', () => {
 Create `packages/core/src/external/prompt.test.ts`:
 
 ```ts
-import { buildApprovalContinuationPrompt, buildExternalTurnPrompt, externalMcpInstructions } from './prompt.js';
+import {
+  buildApprovalContinuationPrompt,
+  buildExternalTurnPrompt,
+  externalMcpInstructions,
+} from './prompt.js';
 import type { MessageData } from '@legion-collective/types';
 
-const msg = (id: string, senderId: string, recipientId: string, content: string, role: 'user' | 'assistant' = 'user'): MessageData => ({
+const msg = (
+  id: string,
+  senderId: string,
+  recipientId: string,
+  content: string,
+  role: 'user' | 'assistant' = 'user',
+): MessageData => ({
   id,
   parentId: null,
   conversationId: 'conv-1',
@@ -1311,7 +1402,9 @@ describe('external prompt builder', () => {
       {
         ...msg('m2', 'ext-1', 'ext-1', '', 'assistant'),
         toolCalls: [{ id: 'c1', name: 'echo', arguments: {} }],
-        toolResults: [{ id: 'c1', name: 'echo', result: { status: 'success', data: { ok: true } } }],
+        toolResults: [
+          { id: 'c1', name: 'echo', result: { status: 'success', data: { ok: true } } },
+        ],
       },
     ];
     const prompt = buildExternalTurnPrompt({
@@ -1330,14 +1423,16 @@ describe('external prompt builder', () => {
       participantId: 'ext-1',
       conversationId: 'conv-1',
       history: [],
-      entries: [{
-        approvalId: 'appr-1',
-        tool: 'file_write',
-        args: { path: 'a.txt' },
-        approved: true,
-        decidedByParticipantId: 'operator',
-        result: { status: 'success', data: { written: true } },
-      }],
+      entries: [
+        {
+          approvalId: 'appr-1',
+          tool: 'file_write',
+          args: { path: 'a.txt' },
+          approved: true,
+          decidedByParticipantId: 'operator',
+          result: { status: 'success', data: { written: true } },
+        },
+      ],
     });
     expect(prompt).toContain('approvalId=appr-1');
     expect(prompt).toContain('approved by operator');
@@ -1359,15 +1454,18 @@ In `packages/core/src/tools/external-agent-tools.ts` add `import { ExternalToken
 ```ts
 export const issueExternalAgentTokenTool: Tool = {
   name: 'issue_external_agent_token',
-  description: 'Issue or rotate an external participant bearer token. Returns the plaintext token once.',
+  description:
+    'Issue or rotate an external participant bearer token. Returns the plaintext token once.',
   parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
   async execute(args, context): Promise<ToolResult> {
     try {
       const { id } = args as { id: string };
       const collective = requireCollective(context);
       const participant = collective.get(id);
-      if (!participant || participant.type !== 'external') throw new Error(`External participant not found: ${id}`);
-      if ((participant.status ?? 'active') !== 'active') throw new Error(`Participant '${id}' is retired`);
+      if (!participant || participant.type !== 'external')
+        throw new Error(`External participant not found: ${id}`);
+      if ((participant.status ?? 'active') !== 'active')
+        throw new Error(`Participant '${id}' is retired`);
       const issued = await new ExternalTokenStore(context.storage, context.secretStore).issue(id);
       return { status: 'success', data: issued };
     } catch (err) {
@@ -1385,7 +1483,8 @@ export const revokeExternalAgentTokenTool: Tool = {
       const { id } = args as { id: string };
       const collective = requireCollective(context);
       const participant = collective.get(id);
-      if (!participant || participant.type !== 'external') throw new Error(`External participant not found: ${id}`);
+      if (!participant || participant.type !== 'external')
+        throw new Error(`External participant not found: ${id}`);
       const revoked = await new ExternalTokenStore(context.storage, context.secretStore).revoke(id);
       context.externalTurns?.abortParticipant(id);
       return { status: 'success', data: { participantId: id, revoked } };
@@ -1436,12 +1535,14 @@ git commit -m "feat: add external session, turn, prompt, and token tool primitiv
 ### Task 5: Harness contracts, adapter registry, and host process runner
 
 **Files:**
+
 - Create: `packages/core/src/external/Harness.ts`
 - Create: `packages/runtime/src/external/HostHarnessProcessRunner.ts`
 - Test: `packages/runtime/src/external/HostHarnessProcessRunner.test.ts`
 - Modify: `packages/core/src/index.ts`
 
 **Interfaces:**
+
 - Produces: `HarnessTurnRequest`, `HarnessTurnResult`, `HarnessAdapter`, `HarnessAdapterRegistry`, `HarnessProcessSpec`, `HarnessProcessResult`, `HarnessProcessRunner`, `HarnessTurnError`, `HarnessFailure`.
 - `HarnessTurnRequest` contains `{ participant, conversationId, sessionId?, prompt, cwd, mcp: { url, token, conversationId, turnId }, signal }`.
 - `HarnessProcessRunner.run(spec)` returns `{ exitCode, signal, stdout, stderr, timedOut, aborted, outputLimitExceeded }` or throws a spawn failure.
@@ -1467,7 +1568,10 @@ export type HarnessFailure =
   | 'token_unavailable';
 
 export class HarnessTurnError extends LegionError {
-  constructor(message: string, readonly failure: HarnessFailure) {
+  constructor(
+    message: string,
+    readonly failure: HarnessFailure,
+  ) {
     super(message, `EXTERNAL_${failure.toUpperCase()}`);
     this.name = 'HarnessTurnError';
   }
@@ -1504,7 +1608,8 @@ export class HarnessAdapterRegistry {
   private adapters = new Map<string, HarnessAdapter>();
 
   register(adapter: HarnessAdapter): void {
-    if (this.adapters.has(adapter.id)) throw new Error(`Harness adapter already registered: ${adapter.id}`);
+    if (this.adapters.has(adapter.id))
+      throw new Error(`Harness adapter already registered: ${adapter.id}`);
     this.adapters.set(adapter.id, adapter);
   }
 
@@ -1551,7 +1656,11 @@ export interface HarnessProcessRunner {
 ```ts
 import { spawn } from 'node:child_process';
 import { HarnessTurnError } from '@legion-collective/core';
-import type { HarnessProcessResult, HarnessProcessRunner, HarnessProcessSpec } from '@legion-collective/core';
+import type {
+  HarnessProcessResult,
+  HarnessProcessRunner,
+  HarnessProcessSpec,
+} from '@legion-collective/core';
 
 export class HostHarnessProcessRunner implements HarnessProcessRunner {
   async run(spec: HarnessProcessSpec): Promise<HarnessProcessResult> {
@@ -1578,14 +1687,22 @@ export class HostHarnessProcessRunner implements HarnessProcessRunner {
       const terminateTree = () => {
         if (!child.pid) return;
         if (process.platform !== 'win32') {
-          try { process.kill(-child.pid, 'SIGTERM'); } catch { child.kill('SIGTERM'); }
+          try {
+            process.kill(-child.pid, 'SIGTERM');
+          } catch {
+            child.kill('SIGTERM');
+          }
         } else {
           child.kill('SIGTERM');
         }
         killTimer = setTimeout(() => {
           if (settled || !child.pid) return;
           if (process.platform !== 'win32') {
-            try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+            try {
+              process.kill(-child.pid, 'SIGKILL');
+            } catch {
+              child.kill('SIGKILL');
+            }
           } else {
             child.kill('SIGKILL');
           }
@@ -1640,7 +1757,12 @@ export class HostHarnessProcessRunner implements HarnessProcessRunner {
         if (settled) return;
         settled = true;
         cleanup();
-        reject(new HarnessTurnError(`Failed to spawn harness '${spec.command}': ${err.message}`, 'spawn_failed'));
+        reject(
+          new HarnessTurnError(
+            `Failed to spawn harness '${spec.command}': ${err.message}`,
+            'spawn_failed',
+          ),
+        );
       });
       child.once('close', (exitCode, signal) => {
         if (settled) return;
@@ -1697,12 +1819,14 @@ describe('HostHarnessProcessRunner', () => {
 
   it('reports spawn failure as a typed error', async () => {
     const runner = new HostHarnessProcessRunner();
-    await expect(runner.run({
-      command: '/definitely/missing/harness',
-      args: [],
-      cwd: process.cwd(),
-      signal: new AbortController().signal,
-    })).rejects.toMatchObject({ failure: 'spawn_failed' });
+    await expect(
+      runner.run({
+        command: '/definitely/missing/harness',
+        args: [],
+        cwd: process.cwd(),
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toMatchObject({ failure: 'spawn_failed' });
   });
 });
 ```
@@ -1726,6 +1850,7 @@ git commit -m "feat: add harness contracts and host process runner"
 ### Task 6: OpenCode and Claude Code adapters
 
 **Files:**
+
 - Create: `packages/runtime/src/external/adapter-utils.ts`
 - Create: `packages/runtime/src/external/OpenCodeHarnessAdapter.ts`
 - Create: `packages/runtime/src/external/ClaudeCodeHarnessAdapter.ts`
@@ -1734,6 +1859,7 @@ git commit -m "feat: add harness contracts and host process runner"
 - Modify: `packages/runtime/src/index.ts`
 
 **Interfaces:**
+
 - Consumes: `HarnessAdapter`, `HarnessProcessRunner`, `HarnessTurnRequest`, `HarnessTurnResult`.
 - Produces: `OpenCodeHarnessAdapter` id `'opencode'`, default command `'opencode'`; `ClaudeCodeHarnessAdapter` id `'claude-code'`, default command `'claude'`.
 - Config injection: OpenCode uses `OPENCODE_CONFIG` pointing at a `0600` temp JSON file with `mcp.servers.legion` remote config (`oauth: false`, explicit headers). Claude uses `--mcp-config` with `mcpServers.legion` HTTP server and explicit headers. Headers include `Authorization: Bearer <token>`, `X-Legion-Conversation-Id`, `X-Legion-Turn-Id`.
@@ -1797,7 +1923,10 @@ export function throwForProcessFailure(
   }
   if (result.exitCode !== 0) {
     if (sessionId && /session.*not found|no conversation found|unknown session/i.test(output)) {
-      throw new HarnessTurnError(`Harness '${label}' session not found: ${sessionId}`, 'session_not_found');
+      throw new HarnessTurnError(
+        `Harness '${label}' session not found: ${sessionId}`,
+        'session_not_found',
+      );
     }
     const detail = output.trim().slice(0, 2000) || `exit code ${result.exitCode ?? 'unknown'}`;
     throw new HarnessTurnError(`Harness '${label}' failed: ${detail}`, 'process_failed');
@@ -1808,7 +1937,10 @@ export function parseExtraArgs(options: Record<string, unknown> | undefined): st
   const extra = options?.extraArgs;
   if (extra === undefined) return [];
   if (!Array.isArray(extra) || extra.some((value) => typeof value !== 'string')) {
-    throw new HarnessTurnError('harness.options.extraArgs must be an array of strings', 'invalid_config');
+    throw new HarnessTurnError(
+      'harness.options.extraArgs must be an array of strings',
+      'invalid_config',
+    );
   }
   return [...extra];
 }
@@ -1883,7 +2015,9 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
     const command = config.command ?? 'opencode';
     const modelId = config.model ?? 'opencode';
     const providerId = modelId.includes('/') ? modelId.split('/')[0] : 'opencode';
-    const resolvedModelId = modelId.includes('/') ? modelId.slice(modelId.indexOf('/') + 1) : modelId;
+    const resolvedModelId = modelId.includes('/')
+      ? modelId.slice(modelId.indexOf('/') + 1)
+      : modelId;
     const mcpConfig = await writePrivateConfig('legion-opencode-', {
       $schema: 'https://opencode.ai/config.json',
       mcp: {
@@ -1920,10 +2054,12 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
       const text: string[] = [];
       let usage: HarnessTurnResult['usage'];
       for (const event of events) {
-        if (typeof event.sessionID === 'string' && event.sessionID !== '') sessionId = event.sessionID;
-        const part = typeof event.part === 'object' && event.part !== null
-          ? (event.part as Record<string, unknown>)
-          : undefined;
+        if (typeof event.sessionID === 'string' && event.sessionID !== '')
+          sessionId = event.sessionID;
+        const part =
+          typeof event.part === 'object' && event.part !== null
+            ? (event.part as Record<string, unknown>)
+            : undefined;
         if (event.type === 'text' && part?.type === 'text' && typeof part.text === 'string') {
           text.push(part.text);
         }
@@ -1931,9 +2067,14 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
         const parsed = normalizeUsage(rawUsage, { modelId: resolvedModelId, providerId });
         if (parsed) usage = parsed;
       }
-      if (!sessionId) throw new HarnessTurnError('OpenCode output did not include a session id', 'invalid_output');
+      if (!sessionId)
+        throw new HarnessTurnError(
+          'OpenCode output did not include a session id',
+          'invalid_output',
+        );
       const content = text.join('');
-      if (content.trim() === '') throw new HarnessTurnError('OpenCode returned an empty response', 'empty_output');
+      if (content.trim() === '')
+        throw new HarnessTurnError('OpenCode returned an empty response', 'empty_output');
       return { text: content, sessionId, ...(usage ? { usage } : {}) };
     } finally {
       await mcpConfig.cleanup();
@@ -2025,15 +2166,27 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
       throwForProcessFailure(result, request.sessionId, 'claude-code', request.mcp.token);
       const events = parseJsonLines(result.stdout);
       const final = [...events].reverse().find((event) => event.type === 'result');
-      if (!final) throw new HarnessTurnError('Claude Code output did not include a result event', 'invalid_output');
+      if (!final)
+        throw new HarnessTurnError(
+          'Claude Code output did not include a result event',
+          'invalid_output',
+        );
       const sessionId = typeof final.session_id === 'string' ? final.session_id : request.sessionId;
-      if (!sessionId) throw new HarnessTurnError('Claude Code output did not include a session id', 'invalid_output');
+      if (!sessionId)
+        throw new HarnessTurnError(
+          'Claude Code output did not include a session id',
+          'invalid_output',
+        );
       if (final.is_error === true) {
-        const errorText = redact(String(final.result ?? 'Claude Code returned an error'), request.mcp.token);
+        const errorText = redact(
+          String(final.result ?? 'Claude Code returned an error'),
+          request.mcp.token,
+        );
         throw new HarnessTurnError(`Harness 'claude-code' failed: ${errorText}`, 'process_failed');
       }
       const text = typeof final.result === 'string' ? final.result : '';
-      if (text.trim() === '') throw new HarnessTurnError('Claude Code returned an empty response', 'empty_output');
+      if (text.trim() === '')
+        throw new HarnessTurnError('Claude Code returned an empty response', 'empty_output');
       const usage = normalizeUsage(final.usage, {
         modelId: config.model ?? 'claude',
         providerId: 'anthropic',
@@ -2079,7 +2232,12 @@ const request = (command: string): HarnessTurnRequest => ({
   sessionId: 'ses_old',
   prompt: 'hello',
   cwd: process.cwd(),
-  mcp: { url: 'http://127.0.0.1:3000/mcp', token: 'secret-token', conversationId: 'conv-1', turnId: 'turn-1' },
+  mcp: {
+    url: 'http://127.0.0.1:3000/mcp',
+    token: 'secret-token',
+    conversationId: 'conv-1',
+    turnId: 'turn-1',
+  },
   signal: new AbortController().signal,
 });
 
@@ -2088,7 +2246,9 @@ describe('OpenCodeHarnessAdapter', () => {
     const dir = await mkdtemp(join(tmpdir(), 'opencode-fixture-'));
     const observe = join(dir, 'observe.json');
     try {
-      const command = await fixture(dir, `
+      const command = await fixture(
+        dir,
+        `
         const fs = require('node:fs');
         const args = process.argv.slice(2);
         const configPath = process.env.OPENCODE_CONFIG;
@@ -2096,15 +2256,28 @@ describe('OpenCodeHarnessAdapter', () => {
         fs.writeFileSync(${JSON.stringify(observe)}, JSON.stringify({ args, configPath, config, argv: args }));
         console.log(JSON.stringify({ type: 'text', sessionID: 'ses_new', part: { type: 'text', text: 'opencode reply' } }));
         console.log(JSON.stringify({ type: 'step_finish', sessionID: 'ses_new', part: { type: 'step_finish', usage: { input: 10, output: 2, reasoning: 0, cache: { read: 0, write: 0 }, cost: 0.01, modelId: 'model', providerId: 'provider' } } }));
-      `);
+      `,
+      );
       const adapter = new OpenCodeHarnessAdapter(new HostHarnessProcessRunner());
       const result = await adapter.run(request(command));
       expect(result).toEqual({
         text: 'opencode reply',
         sessionId: 'ses_new',
-        usage: { input: 10, output: 2, reasoning: 0, cache: { read: 0, write: 0 }, cost: 0.01, modelId: 'model', providerId: 'provider' },
+        usage: {
+          input: 10,
+          output: 2,
+          reasoning: 0,
+          cache: { read: 0, write: 0 },
+          cost: 0.01,
+          modelId: 'model',
+          providerId: 'provider',
+        },
       });
-      const seen = JSON.parse(await readFile(observe, 'utf8')) as { args: string[]; configPath: string; config: any };
+      const seen = JSON.parse(await readFile(observe, 'utf8')) as {
+        args: string[];
+        configPath: string;
+        config: any;
+      };
       expect(seen.args).toContain('--session');
       expect(seen.args).toContain('ses_old');
       expect(seen.config.mcp.servers.legion.url).toBe('http://127.0.0.1:3000/mcp');
@@ -2120,9 +2293,14 @@ describe('OpenCodeHarnessAdapter', () => {
   it('maps a missing session to session_not_found', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'opencode-fixture-'));
     try {
-      const command = await fixture(dir, `console.error('Session not found: ses_old'); process.exit(1);`);
+      const command = await fixture(
+        dir,
+        `console.error('Session not found: ses_old'); process.exit(1);`,
+      );
       const adapter = new OpenCodeHarnessAdapter(new HostHarnessProcessRunner());
-      await expect(adapter.run(request(command))).rejects.toMatchObject({ failure: 'session_not_found' });
+      await expect(adapter.run(request(command))).rejects.toMatchObject({
+        failure: 'session_not_found',
+      });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -2159,7 +2337,12 @@ const request = (command: string): HarnessTurnRequest => ({
   conversationId: 'conv-1',
   prompt: 'hello',
   cwd: process.cwd(),
-  mcp: { url: 'http://127.0.0.1:3000/mcp', token: 'secret-token', conversationId: 'conv-1', turnId: 'turn-1' },
+  mcp: {
+    url: 'http://127.0.0.1:3000/mcp',
+    token: 'secret-token',
+    conversationId: 'conv-1',
+    turnId: 'turn-1',
+  },
   signal: new AbortController().signal,
 });
 
@@ -2168,7 +2351,9 @@ describe('ClaudeCodeHarnessAdapter', () => {
     const dir = await mkdtemp(join(tmpdir(), 'claude-fixture-'));
     const observe = join(dir, 'observe.json');
     try {
-      const command = await fixture(dir, `
+      const command = await fixture(
+        dir,
+        `
         const fs = require('node:fs');
         const args = process.argv.slice(2);
         const i = args.indexOf('--mcp-config');
@@ -2177,15 +2362,28 @@ describe('ClaudeCodeHarnessAdapter', () => {
         fs.writeFileSync(${JSON.stringify(observe)}, JSON.stringify({ args, configPath, config }));
         console.log(JSON.stringify({ type: 'system', session_id: 'claude-session' }));
         console.log(JSON.stringify({ type: 'result', session_id: 'claude-session', result: 'claude reply', is_error: false, usage: { input_tokens: 9, output_tokens: 3 }, total_cost_usd: 0.02 }));
-      `);
+      `,
+      );
       const adapter = new ClaudeCodeHarnessAdapter(new HostHarnessProcessRunner());
       const result = await adapter.run(request(command));
       expect(result).toEqual({
         text: 'claude reply',
         sessionId: 'claude-session',
-        usage: { input: 9, output: 3, reasoning: 0, cache: { read: 0, write: 0 }, cost: 0.02, modelId: 'sonnet', providerId: 'anthropic' },
+        usage: {
+          input: 9,
+          output: 3,
+          reasoning: 0,
+          cache: { read: 0, write: 0 },
+          cost: 0.02,
+          modelId: 'sonnet',
+          providerId: 'anthropic',
+        },
       });
-      const seen = JSON.parse(await readFile(observe, 'utf8')) as { args: string[]; configPath: string; config: any };
+      const seen = JSON.parse(await readFile(observe, 'utf8')) as {
+        args: string[];
+        configPath: string;
+        config: any;
+      };
       expect(seen.args).toContain('--mcp-config');
       expect(seen.args).toContain('--output-format');
       expect(seen.args).toContain('stream-json');
@@ -2203,11 +2401,14 @@ describe('ClaudeCodeHarnessAdapter', () => {
     const dir = await mkdtemp(join(tmpdir(), 'claude-fixture-'));
     const observe = join(dir, 'observe.json');
     try {
-      const command = await fixture(dir, `
+      const command = await fixture(
+        dir,
+        `
         const fs = require('node:fs');
         fs.writeFileSync(${JSON.stringify(observe)}, JSON.stringify(process.argv.slice(2)));
         console.log(JSON.stringify({ type: 'result', session_id: 'claude-session', result: 'ok', is_error: false }));
-      `);
+      `,
+      );
       const adapter = new ClaudeCodeHarnessAdapter(new HostHarnessProcessRunner());
       const req = request(command);
       await adapter.run({ ...req, sessionId: 'claude-session' });
@@ -2249,12 +2450,14 @@ git commit -m "feat: add OpenCode and Claude Code harness adapters"
 ### Task 7: ExternalAgentRuntime turns, sessions, branch reset, and approval continuation
 
 **Files:**
+
 - Create: `packages/core/src/runtime/ExternalAgentRuntime.ts`
 - Modify: `packages/core/src/external/ExternalTurnRegistry.ts` (add lookup helper)
 - Test: `packages/core/src/runtime/ExternalAgentRuntime.test.ts`
 - Modify: `packages/core/src/index.ts`
 
 **Interfaces:**
+
 - Consumes: `HarnessAdapterRegistry`, `ExternalSessionStore`, `ExternalTokenStore.getToken`, `ExternalTurnRegistry`, `ToolCallGateway`, prompt helpers, `findPendingToolTurn`.
 - Produces: `ExternalAgentRuntime` implementing `Runtime`.
 - Normal turn: one adapter call, saves session mapping on success or pending approval, returns `response` or `pending_approval`.
@@ -2282,9 +2485,16 @@ findByParticipantConversation(
 
 ```ts
 import type { ExternalConfig, MessageData, ToolCallResult } from '@legion-collective/types';
-import type { HarnessAdapter, HarnessAdapterRegistry, HarnessTurnResult } from '../external/Harness.js';
+import type {
+  HarnessAdapter,
+  HarnessAdapterRegistry,
+  HarnessTurnResult,
+} from '../external/Harness.js';
 import { HarnessTurnError } from '../external/Harness.js';
-import type { ExternalSessionRecord, ExternalSessionStore } from '../external/ExternalSessionStore.js';
+import type {
+  ExternalSessionRecord,
+  ExternalSessionStore,
+} from '../external/ExternalSessionStore.js';
 import type { ExternalTurn, ExternalTurnRegistry } from '../external/ExternalTurnRegistry.js';
 import type { ExternalTokenStore } from '../external/ExternalTokenStore.js';
 import {
@@ -2306,7 +2516,11 @@ export interface ExternalAgentRuntimeDeps {
   mcpUrl: string;
 }
 
-function isAncestor(messages: Record<string, MessageData>, ancestorId: string, descendantId: string): boolean {
+function isAncestor(
+  messages: Record<string, MessageData>,
+  ancestorId: string,
+  descendantId: string,
+): boolean {
   let cursor: string | null | undefined = descendantId;
   const seen = new Set<string>();
   while (cursor) {
@@ -2341,11 +2555,17 @@ export class ExternalAgentRuntime implements Runtime {
   async handle(incoming: MessageData, context: RuntimeContext): Promise<RuntimeResult> {
     const participant = context.collective.getOrThrow(this.participantId);
     if (participant.type !== 'external') {
-      throw new HarnessTurnError(`Participant '${this.participantId}' is not external`, 'invalid_config');
+      throw new HarnessTurnError(
+        `Participant '${this.participantId}' is not external`,
+        'invalid_config',
+      );
     }
     const config = participant as ExternalConfig;
     if ((participant.status ?? 'active') !== 'active') {
-      throw new HarnessTurnError(`Participant '${this.participantId}' is retired`, 'invalid_config');
+      throw new HarnessTurnError(
+        `Participant '${this.participantId}' is retired`,
+        'invalid_config',
+      );
     }
     const adapter = this.deps.adapters.require(config.harness.adapter);
     adapter.validateConfig(config.harness);
@@ -2365,48 +2585,62 @@ export class ExternalAgentRuntime implements Runtime {
   ): Promise<RuntimeResult> {
     const token = await this.deps.tokens.getToken(this.participantId);
     if (!token) {
-      throw new HarnessTurnError(`External agent '${this.participantId}' has no active token`, 'token_unavailable');
+      throw new HarnessTurnError(
+        `External agent '${this.participantId}' has no active token`,
+        'token_unavailable',
+      );
     }
-    return await this.deps.turns.withRunLock(this.participantId, context.conversationId, async () => {
-      await context.conversation.reload();
-      const activeChain = context.conversation.activeChain;
-      let record = await this.deps.sessions.get(this.participantId, context.conversationId);
-      const resumable = record && isAncestor(context.conversation.data.messages, record.lastInboundMessageId, incoming.id);
-      if (record && !resumable) {
-        await this.deps.sessions.delete(this.participantId, context.conversationId);
-        record = null;
-      }
-      const incomingIndex = activeChain.findIndex((message) => message.id === incoming.id);
-      const freshHistory = activeChain.slice(0, incomingIndex >= 0 ? incomingIndex + 1 : activeChain.length);
-      const history = record
-        ? activeChain
-            .slice(activeChain.findIndex((message) => message.id === record!.lastInboundMessageId) + 1)
-            .filter((message) => message.id !== incoming.id)
-        : freshHistory;
-      const prompt = buildExternalTurnPrompt({
-        participantId: this.participantId,
-        conversationId: context.conversationId,
-        history,
-        incoming,
-      });
-      const freshPrompt = buildExternalTurnPrompt({
-        participantId: this.participantId,
-        conversationId: context.conversationId,
-        history: freshHistory,
-        incoming,
-      });
-      return await this.executeAndPersist({
-        config,
-        adapter,
-        token,
-        prompt,
-        freshPrompt,
-        sessionId: record?.sessionId,
-        lastInboundMessageId: record?.lastInboundMessageId ?? incoming.id,
-        incoming,
-        context,
-      });
-    });
+    return await this.deps.turns.withRunLock(
+      this.participantId,
+      context.conversationId,
+      async () => {
+        await context.conversation.reload();
+        const activeChain = context.conversation.activeChain;
+        let record = await this.deps.sessions.get(this.participantId, context.conversationId);
+        const resumable =
+          record &&
+          isAncestor(context.conversation.data.messages, record.lastInboundMessageId, incoming.id);
+        if (record && !resumable) {
+          await this.deps.sessions.delete(this.participantId, context.conversationId);
+          record = null;
+        }
+        const incomingIndex = activeChain.findIndex((message) => message.id === incoming.id);
+        const freshHistory = activeChain.slice(
+          0,
+          incomingIndex >= 0 ? incomingIndex + 1 : activeChain.length,
+        );
+        const history = record
+          ? activeChain
+              .slice(
+                activeChain.findIndex((message) => message.id === record!.lastInboundMessageId) + 1,
+              )
+              .filter((message) => message.id !== incoming.id)
+          : freshHistory;
+        const prompt = buildExternalTurnPrompt({
+          participantId: this.participantId,
+          conversationId: context.conversationId,
+          history,
+          incoming,
+        });
+        const freshPrompt = buildExternalTurnPrompt({
+          participantId: this.participantId,
+          conversationId: context.conversationId,
+          history: freshHistory,
+          incoming,
+        });
+        return await this.executeAndPersist({
+          config,
+          adapter,
+          token,
+          prompt,
+          freshPrompt,
+          sessionId: record?.sessionId,
+          lastInboundMessageId: record?.lastInboundMessageId ?? incoming.id,
+          incoming,
+          context,
+        });
+      },
+    );
   }
 
   private async continueApprovedTurn(
@@ -2422,7 +2656,10 @@ export class ExternalAgentRuntime implements Runtime {
         : false,
     );
     if (branchScoped && !context.conversation.continuesApprovalBranch) {
-      return { kind: 'middleware_abort', error: 'Resolve the re-run approval before continuing this branch' };
+      return {
+        kind: 'middleware_abort',
+        error: 'Resolve the re-run approval before continuing this branch',
+      };
     }
     const updatedResults: ToolCallResult[] = [...(pendingTurn.toolResults ?? [])];
     const stillPending: PendingApproval[] = [];
@@ -2457,35 +2694,43 @@ export class ExternalAgentRuntime implements Runtime {
     await context.conversation.updateToolResults(pendingTurn.id, updatedResults);
     const token = await this.deps.tokens.getToken(this.participantId);
     if (!token) {
-      throw new HarnessTurnError(`External agent '${this.participantId}' has no active token`, 'token_unavailable');
+      throw new HarnessTurnError(
+        `External agent '${this.participantId}' has no active token`,
+        'token_unavailable',
+      );
     }
-    return await this.deps.turns.withRunLock(this.participantId, context.conversationId, async () => {
-      await context.conversation.reload();
-      const activeChain = context.conversation.activeChain;
-      const record = await this.deps.sessions.get(this.participantId, context.conversationId);
-      const reusable = record && activeChain.some((message) => message.id === record.lastInboundMessageId);
-      if (record && !reusable) {
-        await this.deps.sessions.delete(this.participantId, context.conversationId);
-      }
-      const sessionRecord = reusable ? record : null;
-      const continuationPrompt = buildApprovalContinuationPrompt({
-        participantId: this.participantId,
-        conversationId: context.conversationId,
-        history: activeChain,
-        entries,
-      });
-      return await this.executeAndPersist({
-        config,
-        adapter,
-        token,
-        prompt: continuationPrompt,
-        freshPrompt: continuationPrompt,
-        sessionId: sessionRecord?.sessionId,
-        lastInboundMessageId: sessionRecord?.lastInboundMessageId ?? incoming.id,
-        incoming,
-        context,
-      });
-    });
+    return await this.deps.turns.withRunLock(
+      this.participantId,
+      context.conversationId,
+      async () => {
+        await context.conversation.reload();
+        const activeChain = context.conversation.activeChain;
+        const record = await this.deps.sessions.get(this.participantId, context.conversationId);
+        const reusable =
+          record && activeChain.some((message) => message.id === record.lastInboundMessageId);
+        if (record && !reusable) {
+          await this.deps.sessions.delete(this.participantId, context.conversationId);
+        }
+        const sessionRecord = reusable ? record : null;
+        const continuationPrompt = buildApprovalContinuationPrompt({
+          participantId: this.participantId,
+          conversationId: context.conversationId,
+          history: activeChain,
+          entries,
+        });
+        return await this.executeAndPersist({
+          config,
+          adapter,
+          token,
+          prompt: continuationPrompt,
+          freshPrompt: continuationPrompt,
+          sessionId: sessionRecord?.sessionId,
+          lastInboundMessageId: sessionRecord?.lastInboundMessageId ?? incoming.id,
+          incoming,
+          context,
+        });
+      },
+    );
   }
 
   private async executeAndPersist(input: {
@@ -2579,7 +2824,9 @@ export class ExternalAgentRuntime implements Runtime {
       } catch (error) {
         const pendingIds = turn.pendingApprovals.map((approval) => approval.approvalId);
         if (pendingIds.length > 0) {
-          await input.context.pendingApprovalRegistry.discardUnpersisted(pendingIds).catch(() => undefined);
+          await input.context.pendingApprovalRegistry
+            .discardUnpersisted(pendingIds)
+            .catch(() => undefined);
         }
         this.deps.turns.remove(turn.turnId);
         if (
@@ -2627,10 +2874,18 @@ import type { ToolContext } from '../tools/Tool.js';
 
 class FakeSecrets {
   values = new Map<string, string>();
-  async getSecret(_p: string, key: string) { return this.values.get(key) ?? null; }
-  async setSecret(_p: string, key: string, value: string) { this.values.set(key, value); }
-  async removeSecret(_p: string, key: string) { this.values.delete(key); }
-  async listKeys() { return [...this.values.keys()]; }
+  async getSecret(_p: string, key: string) {
+    return this.values.get(key) ?? null;
+  }
+  async setSecret(_p: string, key: string, value: string) {
+    this.values.set(key, value);
+  }
+  async removeSecret(_p: string, key: string) {
+    this.values.delete(key);
+  }
+  async listKeys() {
+    return [...this.values.keys()];
+  }
 }
 
 async function setup() {
@@ -2663,7 +2918,10 @@ async function setup() {
     name: 'risky',
     description: 'risky',
     parameters: { type: 'object' },
-    execute: async () => { riskyCalls += 1; return { status: 'success', data: { executed: true } }; },
+    execute: async () => {
+      riskyCalls += 1;
+      return { status: 'success', data: { executed: true } };
+    },
   });
   const approvals = new PendingApprovalRegistry();
   const gateway = new ToolCallGateway({ authEngine: new AuthEngine(), toolRegistry });
@@ -2714,7 +2972,17 @@ async function setup() {
     authEngine: new AuthEngine(),
     pendingApprovalRegistry: approvals,
   } as unknown as RuntimeContext;
-  return { runtime, context, inbound, requests, approvals, sessions, riskyCalls: () => riskyCalls, collective, store };
+  return {
+    runtime,
+    context,
+    inbound,
+    requests,
+    approvals,
+    sessions,
+    riskyCalls: () => riskyCalls,
+    collective,
+    store,
+  };
 }
 
 describe('ExternalAgentRuntime', () => {
@@ -2722,9 +2990,14 @@ describe('ExternalAgentRuntime', () => {
     const { runtime, context, inbound, requests, approvals, sessions, riskyCalls } = await setup();
     const pending = await runtime.handle(inbound, context);
     expect(pending.kind).toBe('pending_approval');
-    expect(await sessions.get('ext-1', context.conversationId)).toMatchObject({ sessionId: 'ses-1' });
-    expect(context.conversation.activeChain.some((message) => message.content === 'first reply')).toBe(false);
-    const approvalId = pending.kind === 'pending_approval' ? pending.approvalRequests[0].approvalId : '';
+    expect(await sessions.get('ext-1', context.conversationId)).toMatchObject({
+      sessionId: 'ses-1',
+    });
+    expect(
+      context.conversation.activeChain.some((message) => message.content === 'first reply'),
+    ).toBe(false);
+    const approvalId =
+      pending.kind === 'pending_approval' ? pending.approvalRequests[0].approvalId : '';
     await approvals.resolve(approvalId, {
       approved: true,
       decidedByParticipantId: 'operator',
@@ -2764,7 +3037,9 @@ describe('ExternalAgentRuntime', () => {
     await runtime.handle(alternate, context);
     expect(requests[2].sessionId).toBeUndefined();
     expect(requests[2].prompt).toContain('alternate branch');
-    expect(await sessions.get('ext-1', context.conversationId)).toMatchObject({ lastInboundMessageId: 'msg-alt' });
+    expect(await sessions.get('ext-1', context.conversationId)).toMatchObject({
+      lastInboundMessageId: 'msg-alt',
+    });
   });
 });
 ```
@@ -2788,12 +3063,14 @@ git commit -m "feat: add external agent runtime with session and approval contin
 ### Task 8: Streamable HTTP `/mcp` endpoint and tool bridge
 
 **Files:**
+
 - Create: `packages/runtime/src/server/tool-context.ts`
 - Create: `packages/runtime/src/server/external-mcp.ts`
 - Test: `packages/runtime/src/server/external-mcp.test.ts`
 - Modify: `packages/runtime/src/index.ts`
 
 **Interfaces:**
+
 - Produces: `RuntimeToolContextFactory` and `createRuntimeToolContextFactory(deps)` with `resolveRoot`, `openConversation`, and `build(participant, effectiveRoot, conversationId, conversation?, workspace?)`.
 - Produces: `LegionMcpEndpoint` with `register(app: FastifyInstance): Promise<void>`.
 - `/mcp` authenticates `Authorization: Bearer <token>` through `ExternalTokenStore.authenticate`, requires `active` external participant, validates optional paired turn headers against `ExternalTurnRegistry`, and exposes low-level MCP `tools/list` and `tools/call`.
@@ -2822,7 +3099,10 @@ import type {
   WorkspaceRegistryLike,
   WorkspaceSession,
 } from '@legion-collective/core';
-import { conversationWorkspaceResolver, resolveParticipantWorkspaceRoot } from '@legion-collective/core';
+import {
+  conversationWorkspaceResolver,
+  resolveParticipantWorkspaceRoot,
+} from '@legion-collective/core';
 
 export interface RuntimeToolContextFactoryDeps {
   router: MessageRouterPort;
@@ -3060,9 +3340,9 @@ export class LegionMcpEndpoint {
         let toolContext: ToolContext;
         if (conversationHeader !== undefined || turnHeader !== undefined) {
           if (!conversationHeader || !turnHeader) {
-            return reply
-              .status(400)
-              .send({ error: 'X-Legion-Conversation-Id and X-Legion-Turn-Id must be sent together' });
+            return reply.status(400).send({
+              error: 'X-Legion-Conversation-Id and X-Legion-Turn-Id must be sent together',
+            });
           }
           turn = this.deps.turns.get(turnHeader);
           if (
@@ -3071,7 +3351,8 @@ export class LegionMcpEndpoint {
             turn.conversationId !== conversationHeader
           ) {
             return reply.status(403).send({
-              error: 'Turn context does not belong to the authenticated participant and conversation',
+              error:
+                'Turn context does not belong to the authenticated participant and conversation',
             });
           }
           toolContext = turn.context;
@@ -3177,10 +3458,18 @@ import type { RuntimeToolContextFactory } from './tool-context.js';
 
 class MemorySecrets {
   values = new Map<string, string>();
-  async getSecret(_p: string, key: string) { return this.values.get(key) ?? null; }
-  async setSecret(_p: string, key: string, value: string) { this.values.set(key, value); }
-  async removeSecret(_p: string, key: string) { this.values.delete(key); }
-  async listKeys() { return [...this.values.keys()]; }
+  async getSecret(_p: string, key: string) {
+    return this.values.get(key) ?? null;
+  }
+  async setSecret(_p: string, key: string, value: string) {
+    this.values.set(key, value);
+  }
+  async removeSecret(_p: string, key: string) {
+    this.values.delete(key);
+  }
+  async listKeys() {
+    return [...this.values.keys()];
+  }
 }
 
 async function setupServer() {
@@ -3205,7 +3494,10 @@ async function setupServer() {
     name: 'echo',
     description: 'echo',
     parameters: { type: 'object', properties: { text: { type: 'string' } } },
-    execute: async (args) => ({ status: 'success', data: { echoed: (args as { text: string }).text } }),
+    execute: async (args) => ({
+      status: 'success',
+      data: { echoed: (args as { text: string }).text },
+    }),
   });
   toolRegistry.register({
     name: 'hidden',
@@ -3235,7 +3527,14 @@ async function setupServer() {
     async execute(_args, context) {
       await new Promise<void>((resolve) => {
         if (context.signal?.aborted) return resolve();
-        context.signal?.addEventListener('abort', () => { cancelled = true; resolve(); }, { once: true });
+        context.signal?.addEventListener(
+          'abort',
+          () => {
+            cancelled = true;
+            resolve();
+          },
+          { once: true },
+        );
       });
       return { status: 'success' };
     },
@@ -3276,14 +3575,27 @@ async function setupServer() {
     );
     return client;
   };
-  return { app, url, issued, connect, approvals, turns, contextFactory, cancelled: () => cancelled };
+  return {
+    app,
+    url,
+    issued,
+    connect,
+    approvals,
+    turns,
+    contextFactory,
+    cancelled: () => cancelled,
+  };
 }
 
 describe('Legion MCP endpoint', () => {
   it('returns 401 without a valid bearer token', async () => {
     const { app, url } = await setupServer();
     try {
-      const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      });
       expect(response.status).toBe(401);
       expect(response.headers.get('www-authenticate')).toBe('Bearer');
     } finally {
@@ -3296,9 +3608,17 @@ describe('Legion MCP endpoint', () => {
     try {
       const client = await connect();
       const listed = await client.listTools();
-      expect(listed.tools.map((tool) => tool.name).sort()).toEqual(['echo', 'gated', 'hang', 'streamy']);
+      expect(listed.tools.map((tool) => tool.name).sort()).toEqual([
+        'echo',
+        'gated',
+        'hang',
+        'streamy',
+      ]);
       const echo = await client.callTool({ name: 'echo', arguments: { text: 'hi' } });
-      expect(echo).toMatchObject({ content: [{ type: 'text', text: '{"echoed":"hi"}' }], structuredContent: { echoed: 'hi' } });
+      expect(echo).toMatchObject({
+        content: [{ type: 'text', text: '{"echoed":"hi"}' }],
+        structuredContent: { echoed: 'hi' },
+      });
       const gated = await client.callTool({ name: 'gated', arguments: {} });
       expect(gated.structuredContent).toMatchObject({ status: 'pending_approval' });
       expect(approvals.listPending()).toHaveLength(1);
@@ -3315,7 +3635,13 @@ describe('Legion MCP endpoint', () => {
         participantId: 'ext-1',
         conversationId: 'conv-turn',
         context: contextFactory.build(
-          { id: 'ext-1', name: 'External', type: 'external', tools: {}, harness: { adapter: 'fake' } } as ExternalConfig,
+          {
+            id: 'ext-1',
+            name: 'External',
+            type: 'external',
+            tools: {},
+            harness: { adapter: 'fake' },
+          } as ExternalConfig,
           '/tmp',
           'conv-turn',
         ),
@@ -3329,7 +3655,10 @@ describe('Legion MCP endpoint', () => {
       expect(gated.structuredContent).toMatchObject({ status: 'pending_approval' });
       expect(approvals.listPending()).toHaveLength(1);
       const again = await client.callTool({ name: 'echo', arguments: { text: 'nope' } });
-      expect(again).toMatchObject({ isError: true, content: [{ type: 'text', text: 'Turn paused pending approval' }] });
+      expect(again).toMatchObject({
+        isError: true,
+        content: [{ type: 'text', text: 'Turn paused pending approval' }],
+      });
       await client.close();
     } finally {
       await app.close();
@@ -3347,7 +3676,9 @@ describe('Legion MCP endpoint', () => {
       expect(result.structuredContent).toEqual({ done: true });
       expect(progress.length).toBeGreaterThan(0);
       const controller = new AbortController();
-      const call = client.callTool({ name: 'hang', arguments: {} }, undefined, { signal: controller.signal });
+      const call = client.callTool({ name: 'hang', arguments: {} }, undefined, {
+        signal: controller.signal,
+      });
       await new Promise((resolve) => setTimeout(resolve, 50));
       controller.abort();
       await expect(call).rejects.toThrow();
@@ -3386,12 +3717,14 @@ git commit -m "feat: add authenticated Streamable HTTP MCP tool bridge"
 ### Task 9: LegionProcess wiring, WebConnector mount, and shutdown/retirement aborts
 
 **Files:**
+
 - Modify: `packages/runtime/src/LegionProcess.ts`
 - Modify: `packages/runtime/src/server/WebConnector.ts`
 - Test: `packages/runtime/src/server/WebConnector.test.ts`
 - Test: existing runtime/core suites as regression gate
 
 **Interfaces:**
+
 - Consumes: `ExternalTokenStore`, `ExternalSessionStore`, `ExternalTurnRegistry`, `ToolCallGateway`, `HarnessAdapterRegistry`, `HostHarnessProcessRunner`, `OpenCodeHarnessAdapter`, `ClaudeCodeHarnessAdapter`, `ExternalAgentRuntime`, `LegionMcpEndpoint`, `createRuntimeToolContextFactory`.
 - Produces: `runtimeRegistry.registerFactory('external', ...)`, `WebConnectorDeps.mcp`, `LegionProcess.stop()` aborting and waiting for active harness turns.
 
