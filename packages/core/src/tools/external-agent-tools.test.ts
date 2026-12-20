@@ -122,6 +122,54 @@ describe('external agent tools', () => {
     });
   });
 
+  it('clears optional harness fields and MCP settings with null in modify', async () => {
+    const { context, collective } = await setup();
+    await createExternalAgentTool.execute(
+      {
+        id: 'clear-external',
+        name: 'Clear External',
+        harness: {
+          adapter: 'claude-code',
+          command: 'claude',
+          model: 'sonnet',
+          timeoutMs: 60000,
+          promptTemplate: '{{history}}\n{{message}}',
+          approvalPromptTemplate: '{{approvalDecisions}}',
+          systemPrompt: 'Be brief.',
+          systemPromptMode: 'replace',
+          mcp: { serverName: 'tools', instructions: 'Use tools.' },
+          options: { extraArgs: ['--x'] },
+        },
+      },
+      context,
+    );
+    const cleared = await modifyExternalAgentTool.execute(
+      {
+        id: 'clear-external',
+        harness: {
+          adapter: 'claude-code',
+          command: null,
+          model: null,
+          timeoutMs: null,
+          promptTemplate: null,
+          approvalPromptTemplate: null,
+          systemPrompt: null,
+          systemPromptMode: null,
+          mcp: null,
+          options: null,
+        },
+      },
+      context,
+    );
+    expect(cleared.status).toBe('success');
+    expect(collective.get('clear-external')).toMatchObject({
+      harness: { adapter: 'claude-code' },
+    });
+    const harness = (collective.get('clear-external') as { harness: Record<string, unknown> })
+      .harness;
+    expect(Object.keys(harness)).toEqual(['adapter']);
+  });
+
   it('accepts middleware configuration when creating an external participant', async () => {
     const { context, collective } = await setup();
     let validated = false;

@@ -28,26 +28,47 @@ const harnessSchema = {
   type: 'object',
   properties: {
     adapter: { type: 'string' },
-    command: { type: 'string' },
-    model: { type: 'string' },
-    timeoutMs: { type: 'integer' },
-    promptTemplate: { type: 'string' },
-    approvalPromptTemplate: { type: 'string' },
-    systemPrompt: { type: 'string' },
-    systemPromptMode: { type: 'string', enum: ['append', 'replace'] },
+    command: { type: 'string', nullable: true },
+    model: { type: 'string', nullable: true },
+    timeoutMs: { type: 'integer', nullable: true },
+    promptTemplate: { type: 'string', nullable: true },
+    approvalPromptTemplate: { type: 'string', nullable: true },
+    systemPrompt: { type: 'string', nullable: true },
+    systemPromptMode: { type: 'string', enum: ['append', 'replace'], nullable: true },
     mcp: {
       type: 'object',
+      nullable: true,
       properties: {
-        serverName: { type: 'string' },
-        instructions: { type: 'string' },
+        serverName: { type: 'string', nullable: true },
+        instructions: { type: 'string', nullable: true },
       },
     },
-    options: { type: 'object' },
+    options: { type: 'object', nullable: true },
   },
   required: ['adapter'],
 } as const;
 
-function parseHarness(value: unknown): ExternalHarnessConfig {
+type HarnessOptionalKey =
+  | 'command'
+  | 'model'
+  | 'timeoutMs'
+  | 'promptTemplate'
+  | 'approvalPromptTemplate'
+  | 'systemPrompt'
+  | 'systemPromptMode'
+  | 'options';
+
+interface ParsedHarness {
+  harness: ExternalHarnessConfig;
+  cleared: HarnessOptionalKey[];
+  mcp?: {
+    provided: boolean;
+    clear: boolean;
+    cleared: Array<'serverName' | 'instructions'>;
+  };
+}
+
+function parseHarnessInternal(value: unknown, allowNull: boolean): ParsedHarness {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error('harness must be an object');
   }
@@ -55,19 +76,26 @@ function parseHarness(value: unknown): ExternalHarnessConfig {
   const adapter = typeof raw.adapter === 'string' ? raw.adapter.trim() : '';
   if (adapter === '') throw new Error('external.harness.adapter is required');
   const harness: ExternalHarnessConfig = { adapter };
-  if (raw.command !== undefined) {
+  const cleared: HarnessOptionalKey[] = [];
+  const isCleared = (field: string, fieldValue: unknown): boolean => {
+    if (fieldValue !== null) return false;
+    if (!allowNull) return false;
+    cleared.push(field as HarnessOptionalKey);
+    return true;
+  };
+  if (raw.command !== undefined && !isCleared('command', raw.command)) {
     if (typeof raw.command !== 'string' || raw.command.trim() === '') {
       throw new Error('external.harness.command must be a non-empty string');
     }
     harness.command = raw.command.trim();
   }
-  if (raw.model !== undefined) {
+  if (raw.model !== undefined && !isCleared('model', raw.model)) {
     if (typeof raw.model !== 'string' || raw.model.trim() === '') {
       throw new Error('external.harness.model must be a non-empty string');
     }
     harness.model = raw.model.trim();
   }
-  if (raw.timeoutMs !== undefined) {
+  if (raw.timeoutMs !== undefined && !isCleared('timeoutMs', raw.timeoutMs)) {
     if (
       typeof raw.timeoutMs !== 'number' ||
       !Number.isInteger(raw.timeoutMs) ||
@@ -77,7 +105,7 @@ function parseHarness(value: unknown): ExternalHarnessConfig {
     }
     harness.timeoutMs = raw.timeoutMs;
   }
-  if (raw.promptTemplate !== undefined) {
+  if (raw.promptTemplate !== undefined && !isCleared('promptTemplate', raw.promptTemplate)) {
     if (typeof raw.promptTemplate !== 'string') {
       throw new Error('external.harness.promptTemplate must be a non-empty string');
     }
@@ -85,7 +113,10 @@ function parseHarness(value: unknown): ExternalHarnessConfig {
     if (problem) throw new Error(`external.harness.${problem}`);
     harness.promptTemplate = raw.promptTemplate;
   }
-  if (raw.approvalPromptTemplate !== undefined) {
+  if (
+    raw.approvalPromptTemplate !== undefined &&
+    !isCleared('approvalPromptTemplate', raw.approvalPromptTemplate)
+  ) {
     if (typeof raw.approvalPromptTemplate !== 'string') {
       throw new Error('external.harness.approvalPromptTemplate must be a non-empty string');
     }
@@ -93,25 +124,30 @@ function parseHarness(value: unknown): ExternalHarnessConfig {
     if (problem) throw new Error(`external.harness.${problem}`);
     harness.approvalPromptTemplate = raw.approvalPromptTemplate;
   }
-  if (raw.systemPrompt !== undefined) {
+  if (raw.systemPrompt !== undefined && !isCleared('systemPrompt', raw.systemPrompt)) {
     if (typeof raw.systemPrompt !== 'string') {
       throw new Error('external.harness.systemPrompt must be a string');
     }
     harness.systemPrompt = raw.systemPrompt;
   }
-  if (raw.systemPromptMode !== undefined) {
+  if (raw.systemPromptMode !== undefined && !isCleared('systemPromptMode', raw.systemPromptMode)) {
     if (raw.systemPromptMode !== 'append' && raw.systemPromptMode !== 'replace') {
       throw new Error('external.harness.systemPromptMode must be "append" or "replace"');
     }
     harness.systemPromptMode = raw.systemPromptMode;
   }
-  if (raw.mcp !== undefined) {
+  let mcpInfo: ParsedHarness['mcp'];
+  if (raw.mcp === null && allowNull) {
+    mcpInfo = { provided: true, clear: true, cleared: [] };
+  } else if (raw.mcp !== undefined) {
     if (typeof raw.mcp !== 'object' || raw.mcp === null || Array.isArray(raw.mcp)) {
       throw new Error('external.harness.mcp must be an object');
     }
     const mcpRaw = raw.mcp as Record<string, unknown>;
     const mcp: NonNullable<ExternalHarnessConfig['mcp']> = {};
-    if (mcpRaw.serverName !== undefined) {
+    const clearedMcp: Array<'serverName' | 'instructions'> = [];
+    if (mcpRaw.serverName === null && allowNull) clearedMcp.push('serverName');
+    else if (mcpRaw.serverName !== undefined) {
       if (
         typeof mcpRaw.serverName !== 'string' ||
         !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(mcpRaw.serverName.trim())
@@ -120,21 +156,27 @@ function parseHarness(value: unknown): ExternalHarnessConfig {
       }
       mcp.serverName = mcpRaw.serverName.trim();
     }
-    if (mcpRaw.instructions !== undefined) {
+    if (mcpRaw.instructions === null && allowNull) clearedMcp.push('instructions');
+    else if (mcpRaw.instructions !== undefined) {
       if (typeof mcpRaw.instructions !== 'string') {
         throw new Error('external.harness.mcp.instructions must be a string');
       }
       mcp.instructions = mcpRaw.instructions;
     }
     harness.mcp = mcp;
+    mcpInfo = { provided: true, clear: false, cleared: clearedMcp };
   }
-  if (raw.options !== undefined) {
+  if (raw.options !== undefined && !isCleared('options', raw.options)) {
     if (typeof raw.options !== 'object' || raw.options === null || Array.isArray(raw.options)) {
       throw new Error('external.harness.options must be an object');
     }
     harness.options = raw.options as Record<string, unknown>;
   }
-  return harness;
+  return { harness, cleared, ...(mcpInfo === undefined ? {} : { mcp: mcpInfo }) };
+}
+
+function parseHarness(value: unknown): ExternalHarnessConfig {
+  return parseHarnessInternal(value, false).harness;
 }
 
 function commonParticipantFields(raw: Record<string, unknown>) {
@@ -277,10 +319,16 @@ export const modifyExternalAgentTool: Tool = {
       if (raw.name !== undefined) patch.name = raw.name;
       if (raw.tools !== undefined) patch.tools = raw.tools;
       if (raw.harness !== undefined) {
-        const incoming = parseHarness(raw.harness);
-        const merged: ExternalHarnessConfig = { ...existing.harness, ...incoming };
-        if (incoming.mcp !== undefined) {
-          merged.mcp = { ...(existing.harness.mcp ?? {}), ...incoming.mcp };
+        const parsed = parseHarnessInternal(raw.harness, true);
+        const merged: ExternalHarnessConfig = { ...existing.harness, ...parsed.harness };
+        for (const key of parsed.cleared) delete merged[key];
+        if (parsed.mcp?.clear) {
+          delete merged.mcp;
+        } else if (parsed.mcp?.provided) {
+          const mcp = { ...(existing.harness.mcp ?? {}), ...(parsed.harness.mcp ?? {}) };
+          for (const key of parsed.mcp.cleared) delete mcp[key];
+          if (Object.keys(mcp).length > 0) merged.mcp = mcp;
+          else delete merged.mcp;
         }
         patch.harness = merged;
       }

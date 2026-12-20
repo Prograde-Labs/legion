@@ -18,6 +18,7 @@ const { participants } = useParticipants();
 const toolAccess = useToolAccess();
 const canCreateAgent = computed(() => toolAccess.can('create_agent') === 'auto');
 const canCreateUser = computed(() => toolAccess.can('create_user') === 'auto');
+const canCreateExternal = computed(() => toolAccess.can('create_external_agent') === 'auto');
 const search = ref('');
 
 const filtered = computed(() => {
@@ -28,8 +29,14 @@ const filtered = computed(() => {
   );
 });
 
-function modelLabel(p: { type: string; model?: { model?: string } }): string {
-  return p.type === 'agent' ? (p.model?.model ?? '') : '';
+function modelLabel(p: {
+  type: string;
+  model?: { model?: string };
+  harness?: { model?: string };
+}): string {
+  if (p.type === 'agent') return p.model?.model ?? '';
+  if (p.type === 'external') return p.harness?.model ?? '';
+  return '';
 }
 
 function groupsOf(p: BaseParticipant): string[] {
@@ -44,7 +51,7 @@ function isRestricted(p: BaseParticipant): boolean {
 <template>
   <div class="flex min-h-0 flex-col">
     <div class="space-y-2 border-b border-line p-3 sm:px-4">
-      <div v-if="canCreateAgent || canCreateUser" class="flex flex-wrap gap-2">
+      <div v-if="canCreateAgent || canCreateUser || canCreateExternal" class="flex flex-wrap gap-2">
         <button
           v-if="canCreateAgent"
           type="button"
@@ -53,6 +60,15 @@ function isRestricted(p: BaseParticipant): boolean {
           @click="emit('select', 'new')"
         >
           + New agent
+        </button>
+        <button
+          v-if="canCreateExternal"
+          type="button"
+          data-test="new-external"
+          class="rounded border border-line px-2.5 py-1.5 text-xs font-medium text-accent hover:bg-surface"
+          @click="emit('select', 'new-external')"
+        >
+          + New external agent
         </button>
         <button
           v-if="canCreateUser"

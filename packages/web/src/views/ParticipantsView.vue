@@ -8,6 +8,7 @@ import { useParticipantSelection } from './useParticipantSelection.js';
 import ParticipantsList from './ParticipantsList.vue';
 import TopologyMap from './TopologyMap.vue';
 import AgentEditor from './AgentEditor.vue';
+import ExternalEditor from './ExternalEditor.vue';
 import UserEditor from './UserEditor.vue';
 
 const { byId, load, loading } = useParticipants();
@@ -93,13 +94,17 @@ const selected = computed<ReturnType<typeof byId>>((previous) => {
   return byId(id) ?? (previous?.id === id ? previous : undefined);
 });
 
-const detailKind = computed<'new' | 'new-user' | 'agent' | 'user' | 'other' | 'none'>(() => {
+const detailKind = computed<
+  'new' | 'new-user' | 'new-external' | 'agent' | 'external' | 'user' | 'other' | 'none'
+>(() => {
   if (selectedId.value === 'new') return 'new';
   if (selectedId.value === 'new-user') return 'new-user';
+  if (selectedId.value === 'new-external') return 'new-external';
   const p = selected.value;
   if (!p) return selectedId.value ? 'other' : 'none';
   if (p.type === 'agent') return 'agent';
   if (p.type === 'user') return 'user';
+  if (p.type === 'external') return 'external';
   return 'other';
 });
 
@@ -275,6 +280,19 @@ function onRetired(): void {
         <UserEditor
           v-else-if="detailKind === 'new-user'"
           participant-id="new"
+          @saved="onSaved"
+          @retired="onRetired"
+        />
+        <ExternalEditor
+          v-else-if="detailKind === 'new-external'"
+          participant-id="new"
+          @saved="onSaved"
+          @retired="onRetired"
+        />
+        <ExternalEditor
+          v-else-if="detailKind === 'external'"
+          :key="selectedId ?? undefined"
+          :participant-id="selectedId!"
           @saved="onSaved"
           @retired="onRetired"
         />

@@ -66,6 +66,12 @@ describe('ParticipantsList', () => {
     expect(wrapper.emitted('select')?.[0]).toEqual(['new']);
   });
 
+  it('emits select new-external for the new-external button', async () => {
+    const wrapper = mount(ParticipantsList);
+    await wrapper.find('[data-test="new-external"]').trigger('click');
+    expect(wrapper.emitted('select')?.[0]).toEqual(['new-external']);
+  });
+
   it('emits select new-user for the new-user button', async () => {
     const wrapper = mount(ParticipantsList);
     await wrapper.find('[data-test="new-user"]').trigger('click');
@@ -73,12 +79,32 @@ describe('ParticipantsList', () => {
   });
 
   it('hides create affordances without create access', () => {
-    mockCan((t) => (t === 'create_agent' || t === 'create_user' ? 'hidden' : 'auto'));
+    mockCan((t) =>
+      t === 'create_agent' || t === 'create_user' || t === 'create_external_agent'
+        ? 'hidden'
+        : 'auto',
+    );
     const wrapper = mount(ParticipantsList);
     expect(wrapper.find('[data-test="new-agent"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="new-external"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="new-user"]').exists()).toBe(false);
     // Read-only rows stay.
     expect(wrapper.findAll('[data-test="participant-row"]').length).toBe(3);
+  });
+
+  it('shows external harness model in the row', () => {
+    useParticipants().__setParticipantsForTests([
+      {
+        id: 'ext-a',
+        name: 'External A',
+        type: 'external',
+        status: 'active',
+        tools: {},
+        harness: { adapter: 'opencode', model: 'local/spark-active' },
+      },
+    ] as never);
+    const wrapper = mount(ParticipantsList);
+    expect(wrapper.find('[data-test="participant-row"]').text()).toContain('local/spark-active');
   });
 
   it('hides only the new-user button when create_user is denied', () => {
