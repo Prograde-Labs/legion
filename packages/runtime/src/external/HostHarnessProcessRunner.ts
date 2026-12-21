@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { HarnessTurnError } from '@legion-collective/core';
+import { DEFAULT_HARNESS_MAX_OUTPUT_BYTES, HarnessTurnError } from '@legion-collective/core';
 import type {
   HarnessProcessResult,
   HarnessProcessRunner,
@@ -8,7 +8,7 @@ import type {
 
 export class HostHarnessProcessRunner implements HarnessProcessRunner {
   async run(spec: HarnessProcessSpec): Promise<HarnessProcessResult> {
-    const maxOutputBytes = spec.maxOutputBytes ?? 1024 * 1024;
+    const maxOutputBytes = spec.maxOutputBytes ?? DEFAULT_HARNESS_MAX_OUTPUT_BYTES;
     return await new Promise<HarnessProcessResult>((resolve, reject) => {
       let settled = false;
       let timedOut = false;

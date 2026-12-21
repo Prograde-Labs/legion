@@ -10,6 +10,7 @@ import {
   normalizeUsage,
   parseExtraArgs,
   parseJsonLines,
+  parseMaxOutputBytes,
   redact,
   throwForProcessFailure,
   writePrivateConfig,
@@ -20,6 +21,7 @@ interface ClaudeAdapterOptions {
   strictMcpConfig: boolean;
   allowedTools: string[] | false;
   permissionMode: string | false;
+  maxOutputBytes: number | undefined;
 }
 
 function parseClaudeOptions(
@@ -27,6 +29,7 @@ function parseClaudeOptions(
   serverName: string,
 ): ClaudeAdapterOptions {
   const extraArgs = parseExtraArgs(options);
+  const maxOutputBytes = parseMaxOutputBytes(options);
   const rawStrict = options?.strictMcpConfig;
   if (rawStrict !== undefined && typeof rawStrict !== 'boolean') {
     throw new HarnessTurnError(
@@ -69,7 +72,7 @@ function parseClaudeOptions(
     permissionMode = rawPermission.trim();
   }
 
-  return { extraArgs, strictMcpConfig, allowedTools, permissionMode };
+  return { extraArgs, strictMcpConfig, allowedTools, permissionMode, maxOutputBytes };
 }
 
 export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
@@ -140,6 +143,7 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
         cwd: request.cwd,
         signal: request.signal,
         timeoutMs: config.timeoutMs,
+        maxOutputBytes: options.maxOutputBytes,
       });
       throwForProcessFailure(result, request.sessionId, 'claude-code', request.mcp.token);
       const events = parseJsonLines(result.stdout);

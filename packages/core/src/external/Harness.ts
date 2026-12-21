@@ -25,6 +25,9 @@ export class HarnessTurnError extends LegionError {
 
 export const DEFAULT_EXTERNAL_MCP_SERVER_NAME = 'legion';
 
+/** Default stdout/stderr cap for a harness process when no option overrides it. */
+export const DEFAULT_HARNESS_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+
 export interface HarnessTurnRequest {
   participant: ExternalConfig;
   conversationId: string;

@@ -62,6 +62,20 @@ export function throwForProcessFailure(
   }
 }
 
+export function parseMaxOutputBytes(
+  options: Record<string, unknown> | undefined,
+): number | undefined {
+  const value = options?.maxOutputBytes;
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+    throw new HarnessTurnError(
+      'harness.options.maxOutputBytes must be a positive integer',
+      'invalid_config',
+    );
+  }
+  return value;
+}
+
 export function parseExtraArgs(options: Record<string, unknown> | undefined): string[] {
   const extra = options?.extraArgs;
   if (extra === undefined) return [];
