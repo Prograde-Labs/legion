@@ -10,9 +10,13 @@ import {
   ExternalTurnRegistry,
   FileConversationStore,
   MemoryStorage,
+  MessageRouter,
+  MockRuntime,
   PendingApprovalRegistry,
+  RuntimeRegistry,
   ToolCallGateway,
   ToolRegistry,
+  communicateTool,
   externalMcpInstructions,
 } from '@legion-collective/core';
 import type {
@@ -73,12 +77,21 @@ async function setupServer(options: { sessionIdleTtlMs?: number } = {}) {
     status: 'active',
   };
   await storage.writeJson('collective/participants/ext-1.json', participant);
+  await storage.writeJson('collective/participants/responder.json', {
+    id: 'responder',
+    name: 'Responder',
+    type: 'mock',
+    tools: {},
+    responses: ['pong'],
+    status: 'active',
+  });
   const collective = await Collective.load(storage);
   const tokens = new ExternalTokenStore(storage, new MemorySecrets() as never);
   const issued = await tokens.issue('ext-1');
   const eventBus = new EventBus();
   const approvals = new PendingApprovalRegistry();
   const toolRegistry = new ToolRegistry();
+  toolRegistry.register(communicateTool);
   let cancelled = false;
   let resolveHangStarted!: () => void;
   const hangStarted = new Promise<void>((resolve) => {
@@ -200,27 +213,31 @@ async function setupServer(options: { sessionIdleTtlMs?: number } = {}) {
   });
   const gateway = new ToolCallGateway({ authEngine: new AuthEngine(), toolRegistry });
   const turns = new ExternalTurnRegistry();
+  const store = new FileConversationStore(storage, eventBus);
+  const runtimeRegistry = new RuntimeRegistry();
+  runtimeRegistry.registerFactory('mock', (id) => new MockRuntime(id));
+  const messageRouter = new MessageRouter(store, runtimeRegistry, collective, eventBus);
   const routerCalls: string[] = [];
   const router: MessageRouterPort = {
     async send(opts) {
       routerCalls.push(`send:${opts.recipientId}`);
-      return { conversationId: opts.conversationId ?? '', status: 'success' };
+      return messageRouter.send(opts);
     },
-    async resume(conversationId, participantId) {
+    async resume(conversationId, participantId, context, approvalIds) {
       routerCalls.push(`resume:${participantId}`);
-      return { conversationId, status: 'success' };
+      return messageRouter.resume(conversationId, participantId, context, approvalIds);
     },
-    async resumeApproval(approvalId) {
+    async resumeApproval(approvalId, context) {
       routerCalls.push(`resumeApproval:${approvalId}`);
-      return { conversationId: '', status: 'success' };
+      return messageRouter.resumeApproval(approvalId, context);
     },
-    async generate(conversationId, participantId) {
+    async generate(conversationId, participantId, context, messageId) {
       routerCalls.push(`generate:${participantId}`);
-      return { conversationId, status: 'success' };
+      return messageRouter.generate(conversationId, participantId, context, messageId);
     },
     async *sendStream(opts) {
       routerCalls.push(`sendStream:${opts.recipientId}`);
-      return { conversationId: opts.conversationId ?? '', status: 'success' };
+      return yield* messageRouter.sendStream(opts);
     },
   };
   const openConversationCalls: Array<string | undefined> = [];
@@ -237,7 +254,7 @@ async function setupServer(options: { sessionIdleTtlMs?: number } = {}) {
     toolRegistry,
     authEngine: new AuthEngine(),
     collective,
-    store: new FileConversationStore(storage),
+    store,
     pendingApprovalRegistry: approvals,
     eventBus,
     storage,
@@ -311,6 +328,7 @@ async function setupServer(options: { sessionIdleTtlMs?: number } = {}) {
     openConversationCalls,
     buildCalls,
     storage,
+    store,
     routerCalls,
     hangStarted,
     cancelledObserved,
@@ -678,6 +696,39 @@ describe('Legion MCP endpoint', () => {
         turns.findByParticipantConversation('ext-1', buildCalls[0].conversationId),
       ).toBeUndefined();
       await client.close();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('delivers communicate over /mcp without turn headers as a new top-level conversation', async () => {
+    const { app, connect, collective, store, routerCalls } = await setupServer();
+    try {
+      const current = collective.getOrThrow('ext-1');
+      await collective.update('ext-1', {
+        tools: { ...current.tools, communicate: 'auto' },
+      });
+      const client = await connect();
+      const result = await client.callTool({
+        name: 'communicate',
+        arguments: { to: 'responder', message: 'ping' },
+      });
+      await client.close();
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        response: 'pong',
+        status: 'success',
+      });
+      const conversationId = (result.structuredContent as { conversationId: string })
+        .conversationId;
+      expect(conversationId).toMatch(/^conv-/);
+      const conversation = await store.load(conversationId);
+      expect(conversation?.parentConversationId).toBeUndefined();
+      const contents = Object.values(conversation?.messages ?? {})
+        .map((message) => message.content)
+        .sort();
+      expect(contents).toEqual(['ping', 'pong']);
+      expect(routerCalls).toContain('sendStream:responder');
     } finally {
       await app.close();
     }

@@ -359,6 +359,24 @@ describe('MessageRouter: synchronous send', () => {
     expect(conv?.parentToolCallId).toBeUndefined();
   });
 
+  it('does not stamp an unsaved context conversation as parent', async () => {
+    const { router, baseContext, store } = await setup(dir);
+    const result = await router.send({
+      senderId: 'op',
+      recipientId: 'mock-1',
+      message: 'first',
+      context: {
+        ...baseContext,
+        conversationId: 'conv-unsaved-ephemeral',
+        toolCallId: 'tc-unsaved',
+      },
+    });
+    expect(result.status).toBe('success');
+    const conv = await store.load(result.conversationId);
+    expect(conv?.parentConversationId).toBeUndefined();
+    expect(conv?.parentToolCallId).toBe('tc-unsaved');
+  });
+
   it('reactivates an archived conversation with the inbound append atomically', async () => {
     const { router, baseContext, store, eventBus } = await setup(dir);
     const archived = await store.create({
