@@ -581,8 +581,8 @@ async function retire(): Promise<void> {
         ></textarea>
         <span class="text-xs text-muted">
           Non-secret adapter options. Claude Code accepts strictMcpConfig, allowedTools (false or
-          string array), permissionMode (false or string), and extraArgs. OpenCode accepts
-          extraArgs.
+          string array), permissionMode (false or string), maxOutputBytes (positive integer), and
+          extraArgs. OpenCode accepts maxOutputBytes (positive integer) and extraArgs.
         </span>
       </label>
     </section>

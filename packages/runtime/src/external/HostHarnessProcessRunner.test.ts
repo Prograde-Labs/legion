@@ -64,4 +64,18 @@ describe('HostHarnessProcessRunner', () => {
     });
     expect(result.outputLimitExceeded).toBe(true);
   });
+
+  it('allows output larger than the previous 1 MiB default', async () => {
+    const runner = new HostHarnessProcessRunner();
+    const bytes = 2 * 1024 * 1024;
+    const result = await runner.run({
+      command: process.execPath,
+      args: ['-e', `process.stdout.write("x".repeat(${bytes}))`],
+      cwd: process.cwd(),
+      signal: new AbortController().signal,
+    });
+    expect(result.outputLimitExceeded).toBe(false);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toHaveLength(bytes);
+  });
 });

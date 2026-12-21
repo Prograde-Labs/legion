@@ -10,6 +10,7 @@ import {
   normalizeUsage,
   parseExtraArgs,
   parseJsonLines,
+  parseMaxOutputBytes,
   throwForProcessFailure,
   writePrivateConfig,
 } from './adapter-utils.js';
@@ -33,12 +34,14 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
       );
     }
     parseExtraArgs(config.options);
+    parseMaxOutputBytes(config.options);
   }
 
   async run(request: HarnessTurnRequest): Promise<HarnessTurnResult> {
     this.validateConfig(request.participant.harness);
     const config = request.participant.harness;
     const extraArgs = parseExtraArgs(config.options);
+    const maxOutputBytes = parseMaxOutputBytes(config.options);
     const command = config.command ?? 'opencode';
     const serverName = config.mcp?.serverName?.trim() || DEFAULT_EXTERNAL_MCP_SERVER_NAME;
     const modelId = config.model ?? 'opencode';
@@ -75,6 +78,7 @@ export class OpenCodeHarnessAdapter implements HarnessAdapter {
         env: { OPENCODE_CONFIG: mcpConfig.path },
         signal: request.signal,
         timeoutMs: config.timeoutMs,
+        maxOutputBytes,
       });
       throwForProcessFailure(result, request.sessionId, 'opencode', request.mcp.token);
       const events = parseJsonLines(result.stdout);

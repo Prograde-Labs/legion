@@ -4,7 +4,11 @@ import { join } from 'node:path';
 import { HostHarnessProcessRunner } from './HostHarnessProcessRunner.js';
 import { ClaudeCodeHarnessAdapter } from './ClaudeCodeHarnessAdapter.js';
 import type { ExternalConfig } from '@legion-collective/types';
-import type { HarnessTurnRequest } from '@legion-collective/core';
+import type {
+  HarnessProcessRunner,
+  HarnessProcessSpec,
+  HarnessTurnRequest,
+} from '@legion-collective/core';
 
 async function fixture(dir: string, body: string): Promise<string> {
   const path = join(dir, 'fake-claude.mjs');
@@ -160,4 +164,41 @@ describe('ClaudeCodeHarnessAdapter', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('forwards maxOutputBytes to the process runner', async () => {
+    const specs: HarnessProcessSpec[] = [];
+    const runner: HarnessProcessRunner = {
+      async run(spec) {
+        specs.push(spec);
+        return {
+          exitCode: 0,
+          signal: null,
+          stdout: `${JSON.stringify({ type: 'result', session_id: 'claude-session', result: 'ok', is_error: false })}\n`,
+          stderr: '',
+          timedOut: false,
+          aborted: false,
+          outputLimitExceeded: false,
+        };
+      },
+    };
+    const adapter = new ClaudeCodeHarnessAdapter(runner);
+    const req = request('claude');
+    req.participant.harness.options = { maxOutputBytes: 128 * 1024 * 1024 };
+    await adapter.run(req);
+    expect(specs).toHaveLength(1);
+    expect(specs[0].maxOutputBytes).toBe(128 * 1024 * 1024);
+  });
+
+  it.each([0, -1, 1.5, '1024', null, Number.NaN, Number.POSITIVE_INFINITY])(
+    'rejects invalid maxOutputBytes option %p',
+    (value) => {
+      const adapter = new ClaudeCodeHarnessAdapter(new HostHarnessProcessRunner());
+      expect(() =>
+        adapter.validateConfig({
+          adapter: 'claude-code',
+          options: { maxOutputBytes: value },
+        }),
+      ).toThrow(/maxOutputBytes must be a positive integer/);
+    },
+  );
 });
