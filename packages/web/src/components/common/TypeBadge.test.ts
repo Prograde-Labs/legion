@@ -5,6 +5,7 @@ import TypeBadge from './TypeBadge.vue';
 describe('TypeBadge', () => {
   it('styles participant types distinctly', () => {
     expect(mount(TypeBadge, { props: { type: 'agent' } }).classes()).toContain('text-accent');
+    expect(mount(TypeBadge, { props: { type: 'external' } }).classes()).toContain('text-accent');
     expect(mount(TypeBadge, { props: { type: 'user' } }).classes()).toContain('text-success');
   });
 

@@ -1,10 +1,11 @@
 import type { ParticipantConfig, ToolPolicy } from '@legion-collective/types';
 import { validateToolPolicy } from '../auth/validateToolPolicy.js';
+import { validateExternalTemplate } from '../external/prompt.js';
 
 export type ParticipantPatch = Record<string, unknown>;
 
 const PARTICIPANT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
-const PARTICIPANT_TYPES = new Set(['agent', 'service', 'user', 'mock']);
+const PARTICIPANT_TYPES = new Set(['agent', 'service', 'user', 'mock', 'external']);
 
 export function mergeParticipantPatch(
   base: ParticipantConfig | undefined,
@@ -63,7 +64,7 @@ export function validateParticipantShape(config: ParticipantConfig): string[] {
     errors.push('name must be a non-empty string');
   }
   if (!PARTICIPANT_TYPES.has(config.type)) {
-    errors.push('type must be one of agent, service, user, mock');
+    errors.push('type must be one of agent, service, user, mock, external');
   }
   if (typeof config.tools !== 'object' || config.tools === null || Array.isArray(config.tools)) {
     errors.push('tools must be an object');
@@ -96,6 +97,83 @@ export function validateEffectiveParticipant(config: ParticipantConfig): string[
   }
   if (config.type === 'mock') {
     if (!Array.isArray(config.responses)) errors.push('mock.responses must be an array');
+  }
+  if (config.type === 'external') {
+    const harness = config.harness;
+    if (typeof harness?.adapter !== 'string' || harness.adapter.trim() === '') {
+      errors.push('external.harness.adapter is required');
+    }
+    if (
+      harness?.command !== undefined &&
+      (typeof harness.command !== 'string' || harness.command.trim() === '')
+    ) {
+      errors.push('external.harness.command must be a non-empty string');
+    }
+    if (
+      harness?.model !== undefined &&
+      (typeof harness.model !== 'string' || harness.model.trim() === '')
+    ) {
+      errors.push('external.harness.model must be a non-empty string');
+    }
+    if (
+      harness?.timeoutMs !== undefined &&
+      (!Number.isInteger(harness.timeoutMs) || harness.timeoutMs < 1)
+    ) {
+      errors.push('external.harness.timeoutMs must be a positive integer');
+    }
+    if (
+      harness?.options !== undefined &&
+      (typeof harness.options !== 'object' ||
+        harness.options === null ||
+        Array.isArray(harness.options))
+    ) {
+      errors.push('external.harness.options must be an object');
+    }
+    if (harness?.promptTemplate !== undefined) {
+      if (typeof harness.promptTemplate !== 'string') {
+        errors.push('external.harness.promptTemplate must be a non-empty string');
+      } else {
+        const problem = validateExternalTemplate(harness.promptTemplate, 'prompt');
+        if (problem) errors.push(`external.harness.${problem}`);
+      }
+    }
+    if (harness?.approvalPromptTemplate !== undefined) {
+      if (typeof harness.approvalPromptTemplate !== 'string') {
+        errors.push('external.harness.approvalPromptTemplate must be a non-empty string');
+      } else {
+        const problem = validateExternalTemplate(harness.approvalPromptTemplate, 'approval');
+        if (problem) errors.push(`external.harness.${problem}`);
+      }
+    }
+    if (harness?.systemPrompt !== undefined && typeof harness.systemPrompt !== 'string') {
+      errors.push('external.harness.systemPrompt must be a string');
+    }
+    if (
+      harness?.systemPromptMode !== undefined &&
+      harness.systemPromptMode !== 'append' &&
+      harness.systemPromptMode !== 'replace'
+    ) {
+      errors.push('external.harness.systemPromptMode must be "append" or "replace"');
+    }
+    if (harness?.mcp !== undefined) {
+      if (typeof harness.mcp !== 'object' || harness.mcp === null || Array.isArray(harness.mcp)) {
+        errors.push('external.harness.mcp must be an object');
+      } else {
+        if (
+          harness.mcp.serverName !== undefined &&
+          (typeof harness.mcp.serverName !== 'string' ||
+            !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(harness.mcp.serverName.trim()))
+        ) {
+          errors.push('external.harness.mcp.serverName must match ^[A-Za-z0-9][A-Za-z0-9_-]*$');
+        }
+        if (
+          harness.mcp.instructions !== undefined &&
+          typeof harness.mcp.instructions !== 'string'
+        ) {
+          errors.push('external.harness.mcp.instructions must be a string');
+        }
+      }
+    }
   }
 
   return errors;

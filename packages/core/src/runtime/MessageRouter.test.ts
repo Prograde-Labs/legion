@@ -973,6 +973,104 @@ describe('MessageRouter: middleware lifecycle', () => {
     expect(handle).toHaveBeenCalledOnce();
   });
 
+  it('applies input and output middleware to external participants', async () => {
+    const { router, baseContext, collective, runtimeRegistry } = await setupMiddlewareRouter(dir, {
+      type: 'test:router-middleware',
+      displayName: 'External middleware',
+      defaultFailureMode: 'closed',
+      configSchema: { type: 'object', additionalProperties: true },
+      hooks: {
+        beforeSend: (context) => ({
+          kind: 'continue',
+          message: {
+            ...context.message,
+            content: `${context.message.content}:${context.participant.id}:send`,
+          },
+        }),
+        beforeReceive: (context) => ({
+          kind: 'continue',
+          message: {
+            ...context.message,
+            content: `${context.message.content}:${context.participant.id}:receive`,
+          },
+        }),
+      },
+    });
+    await collective.add({
+      id: 'ext-1',
+      name: 'External',
+      type: 'external',
+      tools: {},
+      harness: { adapter: 'fake' },
+      middleware: [{ id: 'ext-middleware', type: 'test:router-middleware', config: {} }],
+      status: 'active',
+    });
+    const observed: string[] = [];
+    runtimeRegistry.registerFactory('external', () => ({
+      async handle(incoming) {
+        observed.push(incoming.content);
+        return { kind: 'response', content: 'reply' };
+      },
+    }));
+
+    const result = await router.send({
+      senderId: 'op',
+      recipientId: 'ext-1',
+      message: 'hello',
+      context: baseContext,
+    });
+    expect(observed).toEqual(['hello:op:send:ext-1:receive']);
+    expect(result).toMatchObject({
+      status: 'success',
+      response: 'reply:ext-1:send:op:receive',
+    });
+  });
+
+  it('provides prompt hooks to external participants for capable adapters', async () => {
+    const { router, baseContext, collective, runtimeRegistry } = await setupMiddlewareRouter(dir, {
+      type: 'test:router-middleware',
+      displayName: 'External prompt middleware',
+      defaultFailureMode: 'closed',
+      configSchema: { type: 'object', additionalProperties: true },
+      hooks: {
+        buildSystemPrompt: () => ({
+          kind: 'continue',
+          change: { operation: 'append', content: ':middleware' },
+        }),
+      },
+    });
+    await collective.add({
+      id: 'ext-1',
+      name: 'External',
+      type: 'external',
+      tools: {},
+      harness: { adapter: 'fake' },
+      middleware: [{ id: 'ext-middleware', type: 'test:router-middleware', config: {} }],
+      status: 'active',
+    });
+    const handle = vi.fn(async (incoming, context) => {
+      expect(context.buildSystemPrompt).toBeDefined();
+      await expect(
+        context.buildSystemPrompt!({
+          basePrompt: 'Base prompt',
+          iteration: 0,
+          incomingMessageId: incoming.id,
+          actions: [],
+        }),
+      ).resolves.toEqual({ kind: 'continue', prompt: 'Base prompt:middleware', actions: [] });
+      return { kind: 'void' as const };
+    });
+    runtimeRegistry.registerFactory('external', () => ({ handle }));
+
+    await router.send({
+      senderId: 'op',
+      recipientId: 'ext-1',
+      message: 'prompt me',
+      context: baseContext,
+    });
+    expect(handle).toHaveBeenCalledOnce();
+  });
+
   it('provides agent prompt hooks backed by middleware runner', async () => {
     const { router, baseContext, collective, runtimeRegistry } = await setupMiddlewareRouter(dir, {
       type: 'test:router-middleware',

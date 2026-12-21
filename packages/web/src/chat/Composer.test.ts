@@ -23,6 +23,7 @@ vi.mock('../composables/useToolAccess.js', async () => {
 const AGENTS = [
   { id: 'agent-a', name: 'Agent A', type: 'agent', tools: {} },
   { id: 'agent-b', name: 'Agent B', type: 'agent', tools: {} },
+  { id: 'ext-a', name: 'External A', type: 'external', tools: {} },
   { id: 'op', name: 'Operator', type: 'user', tools: {} },
 ];
 
@@ -109,6 +110,7 @@ describe('Composer', () => {
     const list = wrapper.find('[data-test="mention-list"]');
     expect(list.exists()).toBe(true);
     expect(list.text()).toContain('agent-a');
+    expect(list.text()).toContain('ext-a');
     expect(list.text()).not.toContain("'op'");
     await list.findAll('button')[0].trigger('click');
     expect((wrapper.find('textarea').element.value as string).startsWith('@agent-a')).toBe(true);

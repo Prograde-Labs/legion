@@ -1,12 +1,12 @@
 import { Buffer } from 'node:buffer';
 import type {
-  AgentConfig,
   JSONSchema,
   MessageData,
   MiddlewareDefinition,
   ProviderModel,
 } from '@legion-collective/types';
 import type { ConversationStore } from '../../conversation/ConversationStore.js';
+import { DEFAULT_EXTERNAL_PROMPT_TEMPLATE, templateUsesVariable } from '../../external/prompt.js';
 
 export interface AutoCompactionConfig {
   triggerPercentage: number;
@@ -130,7 +130,12 @@ export function createAutoCompactionMiddleware(dependencies: {
     } as JSONSchema,
     hooks: {
       async afterReceive(context) {
-        if (context.participant.type !== 'agent') return { kind: 'continue' };
+        const participant = context.participant;
+        if (participant.type !== 'agent') {
+          if (participant.type !== 'external') return { kind: 'continue' };
+          const template = participant.harness.promptTemplate ?? DEFAULT_EXTERNAL_PROMPT_TEMPLATE;
+          if (!templateUsesVariable(template, 'history')) return { kind: 'continue' };
+        }
         if (
           context.actions.some(
             (action) =>
@@ -153,9 +158,14 @@ export function createAutoCompactionMiddleware(dependencies: {
         if (watermark && context.activeChain.some((message) => message.id === watermark)) {
           return { kind: 'continue' };
         }
-        const agent = context.participant as AgentConfig;
-        const metadata = await dependencies.getModelMetadata(agent.model.model);
-        const estimate = estimateProviderContextTokens(agent.systemPrompt, context.activeChain);
+        const modelId =
+          participant.type === 'agent' ? participant.model.model : participant.harness.model;
+        const basePrompt =
+          participant.type === 'agent'
+            ? participant.systemPrompt
+            : (participant.harness.systemPrompt ?? '');
+        const metadata = modelId ? await dependencies.getModelMetadata(modelId) : undefined;
+        const estimate = estimateProviderContextTokens(basePrompt, context.activeChain);
         const trigger = metadata?.contextWindow
           ? Math.floor((metadata.contextWindow * context.config.triggerPercentage) / 100)
           : context.config.fallbackTokenThreshold;

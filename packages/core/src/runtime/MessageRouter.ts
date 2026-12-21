@@ -26,7 +26,6 @@ import { conversationWorkspaceResolver } from '../workspace/conversation-workspa
 import type { RuntimeRegistry } from './RuntimeRegistry.js';
 import type { Runtime, RuntimeContext, RuntimeResult } from './Runtime.js';
 import type {
-  AgentConfig,
   CommunicationConfig,
   ConversationOrigin,
   MessageData,
@@ -367,13 +366,12 @@ export class MessageRouter implements MessageRouterPort {
       this.lifecycle &&
       this.middlewareRunner &&
       middlewareState &&
-      participant.type === 'agent'
+      (participant.type === 'agent' || participant.type === 'external')
     ) {
-      const agent = participant as AgentConfig;
       context.buildSystemPrompt = async ({ basePrompt, iteration, incomingMessageId, actions }) => {
         const result = await this.middlewareRunner!.runSystemPrompt({
           operationId: middlewareState.operationId,
-          participant: agent,
+          participant,
           thread,
           prompt: basePrompt,
           actions,
@@ -381,7 +379,7 @@ export class MessageRouter implements MessageRouterPort {
           signal: toolContext.signal,
           runtimeResume: {
             kind: 'agent_provider',
-            participantId: agent.id,
+            participantId: participant.id,
             incomingMessageId: middlewareState.incomingMessageId,
             iteration,
             preparedPrompt: basePrompt,

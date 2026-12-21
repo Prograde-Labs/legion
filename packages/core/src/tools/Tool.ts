@@ -20,6 +20,7 @@ import type { EventBus } from '../events/EventBus.js';
 import type { Storage } from '../storage/Storage.js';
 import type { ConversationThread } from '../conversation/ConversationThread.js';
 import type { ConversationStore } from '../conversation/ConversationStore.js';
+import type { ExternalTurnRegistry } from '../external/ExternalTurnRegistry.js';
 import type {
   AutomationCompactionSeed,
   PendingApproval,
@@ -169,6 +170,7 @@ export interface ToolContext {
   conversation?: ConversationThread;
   messageRouter?: MessageRouterPort;
   conversationStore?: ConversationStore;
+  externalTurns?: ExternalTurnRegistry;
   middlewareValidator?: MiddlewareConfigurationValidator;
   /** AbortSignal set by transport when a streaming call is cancelled. */
   signal?: AbortSignal;

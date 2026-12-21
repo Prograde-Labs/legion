@@ -7,7 +7,7 @@ function requireCollective(context: ToolContext): NonNullable<ToolContext['colle
   return context.collective;
 }
 
-function validateAuthority(value: unknown): ApprovalAuthority | null {
+export function validateApprovalAuthority(value: unknown): ApprovalAuthority | null {
   if (value !== null && (typeof value !== 'object' || Array.isArray(value))) {
     throw new Error('authority must be an object or null');
   }
@@ -69,7 +69,7 @@ export const setApprovalAuthorityTool: Tool = {
       const collective = requireCollective(context);
       const environment = targetEnvironment(context, (args as Record<string, unknown>).environment);
       await requireTargetParticipant(context, participantId, environment);
-      const validated = validateAuthority(authority);
+      const validated = validateApprovalAuthority(authority);
       if (validated === null) {
         await collective.update(
           participantId,

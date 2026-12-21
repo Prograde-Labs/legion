@@ -2,6 +2,7 @@ import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import ParticipantsView from './ParticipantsView.vue';
 import AgentEditor from './AgentEditor.vue';
+import ExternalEditor from './ExternalEditor.vue';
 import { useParticipants } from '../composables/useParticipants.js';
 import { useToolAccess } from '../composables/useToolAccess.js';
 import { useParticipantSelection } from './useParticipantSelection.js';
@@ -219,6 +220,40 @@ describe('ParticipantsView empty and access states', () => {
   it('does not show the empty message while the roster is populated', async () => {
     const { wrapper } = await mountParticipantsView({ narrow: false });
     expect(wrapper.find('[data-test="participants-empty"]').exists()).toBe(false);
+  });
+});
+
+describe('ParticipantsView external agent editor', () => {
+  const EXTERNAL = {
+    id: 'ext-a',
+    name: 'External A',
+    type: 'external',
+    status: 'active',
+    tools: {},
+    harness: { adapter: 'opencode' },
+  };
+
+  it('routes an external participant to the external editor instead of read-only details', async () => {
+    stubViewport(false);
+    vi.stubGlobal('fetch', stubFetch(participantData));
+    useParticipants().__setParticipantsForTests([EXTERNAL] as never);
+    const wrapper = mount(ParticipantsView);
+    mountedWrappers.push(wrapper);
+    await flushPromises();
+    await wrapper.find('[data-test="participant-row"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.findComponent(ExternalEditor).exists()).toBe(true);
+    expect(wrapper.find('[data-test="participant-detail"]').exists()).toBe(false);
+  });
+
+  it('opens a new external editor for the new-external selection', async () => {
+    stubViewport(false);
+    vi.stubGlobal('fetch', stubFetch(participantData));
+    const wrapper = mount(ParticipantsView);
+    mountedWrappers.push(wrapper);
+    useParticipantSelection().select('new-external');
+    await flushPromises();
+    expect(wrapper.findComponent(ExternalEditor).exists()).toBe(true);
   });
 });
 

@@ -24,8 +24,7 @@ import type { PendingApproval } from '../auth/PendingApprovalRegistry.js';
 import type { ConversationThread } from '../conversation/ConversationThread.js';
 import { findPendingToolTurn } from '../conversation/conversation-ops.js';
 import { snapshotMiddlewareActions } from '../auth/PendingApprovalRegistry.js';
-import { authorizeToolCall } from '../auth/authorize-tool.js';
-import { pinToolWorkspace } from '../workspace/conversation-workspace.js';
+import { ToolCallGateway } from '../tools/ToolCallGateway.js';
 
 const DEFAULT_MAX_ITERATIONS = 20;
 
@@ -223,6 +222,10 @@ export class AgentRuntime implements Runtime {
     const participant = context.collective.getOrThrow(this.participantId);
     if (participant.type !== 'agent') return { kind: 'void' };
     const agent = participant as AgentConfig;
+    const toolGateway = new ToolCallGateway({
+      authEngine: context.authEngine,
+      toolRegistry: context.toolRegistry,
+    });
 
     const modelId = context.modelOverride ?? agent.model.model;
     const effectiveModel: ModelConfig =
@@ -315,14 +318,11 @@ export class AgentRuntime implements Runtime {
       ) ?? DEFAULT_MAX_ITERATIONS;
 
     // Present only tools in the participant's tools map to the LLM. Auth check runs at execution time.
-    const providerTools: ProviderTool[] = context.toolRegistry
-      .list()
-      .filter((tool) => agent.tools[tool.name] !== undefined)
-      .map((tool) => ({
-        name: tool.name,
-        description: tool.description,
-        parameters: tool.parameters,
-      }));
+    const providerTools: ProviderTool[] = toolGateway.visibleTools(agent).map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters,
+    }));
 
     const unpersistedApprovalIds = new Set<string>();
     const discardUnpersistedApprovals = async (
@@ -441,66 +441,24 @@ export class AgentRuntime implements Runtime {
         const approvalEvents: Array<{ approvalId: string; callId: string; tool: string }> = [];
 
         for (const tc of response.toolCalls) {
-          if (context.signal?.aborted) {
-            return await cancellationResult();
-          }
-          const callContext = pinToolWorkspace({ ...context, toolCallId: tc.id });
-          const authResult = await authorizeToolCall(
-            callContext,
-            context.authEngine,
-            this.participantId,
+          if (context.signal?.aborted) return await cancellationResult();
+          const result = await toolGateway.call(
             tc.name,
             tc.arguments,
-            agent.tools,
+            { ...context, participant: agent },
+            {
+              toolCallId: tc.id,
+              emitEvents: false,
+            },
           );
-
-          if (authResult.reason === 'scope') {
-            toolResults.push({
-              id: tc.id,
-              name: tc.name,
-              result: {
-                status: 'error',
-                error: authResult.detail ?? `argument scope violation: ${tc.name}`,
-              },
-            });
-            continue;
-          }
-
-          if (authResult.reason === 'hidden') {
-            // Unreachable in normal operation — filter above excludes absent tools.
-            // Defensive guard for direct authorize() calls that bypass the filter.
-            toolResults.push({
-              id: tc.id,
-              name: tc.name,
-              result: { status: 'error', error: `Tool '${tc.name}' not available` },
-            });
-            continue;
-          }
-
-          if (authResult.reason === 'requires_approval') {
-            const { approvalId } = await context.pendingApprovalRegistry.create({
-              conversationId: context.conversationId,
-              requesterId: this.participantId,
-              tool: tc.name,
-              args: tc.arguments,
-              ...(authResult.workspaceId ? { workspaceId: authResult.workspaceId } : {}),
-              ...(context.conversation.branchHead === undefined ? {} : { branchScoped: true }),
-            });
+          if (result.status === 'pending_approval' && result.approvalId) {
+            const approvalId = result.approvalId;
             unpersistedApprovalIds.add(approvalId);
             if (context.signal?.aborted) return await cancellationResult();
             const pending = context.pendingApprovalRegistry.get(approvalId)!;
             pendingApprovals.push(pending);
             approvalEvents.push({ approvalId, callId: tc.id, tool: tc.name });
-            toolResults.push({
-              id: tc.id,
-              name: tc.name,
-              result: { status: 'pending_approval', approvalId },
-            });
-            continue;
           }
-
-          // 'auto': execute immediately — ToolRegistry emits tool:call/tool:result
-          const result = await context.toolRegistry.execute(tc.name, tc.arguments, callContext);
           toolResults.push({ id: tc.id, name: tc.name, result });
         }
 
@@ -622,24 +580,6 @@ export class AgentRuntime implements Runtime {
         continue;
       }
 
-      if (!decision.approved) {
-        updatedResults[i] = {
-          ...tr,
-          result: {
-            status: 'rejected',
-            message: decision.message ?? 'Request rejected',
-          },
-        };
-        context.eventBus.emit('approval:resolved', {
-          conversationId: context.conversationId,
-          approvalId,
-          approved: false,
-          decidedByParticipantId: decision.decidedByParticipantId,
-        });
-        continue;
-      }
-
-      // Approved: execute the tool now.
       const toolCall = lastMsg.toolCalls?.find((tc) => tc.id === tr.id);
       if (!toolCall) {
         updatedResults[i] = {
@@ -648,53 +588,17 @@ export class AgentRuntime implements Runtime {
         };
         continue;
       }
-
-      // Re-authorize: policies or scopes may have changed since the approval was requested.
-      const callContext = pinToolWorkspace(
-        { ...context, toolCallId: tr.id },
-        context.pendingApprovalRegistry.getRecord(approvalId)?.workspaceId,
-      );
-      const authResult = await authorizeToolCall(
-        callContext,
-        context.authEngine,
-        this.participantId,
-        tr.name,
-        toolCall.arguments,
-        context.participant.tools,
-      );
-      if (authResult.reason === 'scope') {
-        updatedResults[i] = {
-          ...tr,
-          result: {
-            status: 'error',
-            error: authResult.detail ?? `argument scope violation: ${tr.name}`,
-          },
-        };
-        continue;
-      }
-      if (authResult.reason === 'hidden') {
-        updatedResults[i] = {
-          ...tr,
-          result: { status: 'error', error: `Tool '${tr.name}' not available` },
-        };
-        continue;
-      }
-
-      context.eventBus.emit('tool:call', {
-        conversationId: context.conversationId,
-        participantId: this.participantId,
-        tool: tr.name,
-        callId: tr.id,
+      const gateway = new ToolCallGateway({
+        authEngine: context.authEngine,
+        toolRegistry: context.toolRegistry,
       });
-      const result = await context.toolRegistry.execute(tr.name, toolCall.arguments, callContext);
+      const result = await gateway.executeApproved(approvalId, {
+        ...context,
+        toolCallId: tr.id,
+        participant: context.participant,
+      });
       if (context.signal?.aborted) return stillPending;
       updatedResults[i] = { ...tr, result };
-      context.eventBus.emit('approval:resolved', {
-        conversationId: context.conversationId,
-        approvalId,
-        approved: true,
-        decidedByParticipantId: decision.decidedByParticipantId,
-      });
     }
 
     if (stillPending.length || context.signal?.aborted) return stillPending;

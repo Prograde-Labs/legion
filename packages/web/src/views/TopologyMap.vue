@@ -48,6 +48,7 @@ const PAGE_SIZE = 24;
 
 const typeLabels: Record<ParticipantType, string> = {
   agent: 'Agents',
+  external: 'External agents',
   user: 'Users',
   service: 'Services',
   mock: 'Mocks',
@@ -55,6 +56,7 @@ const typeLabels: Record<ParticipantType, string> = {
 
 const typeColours: Record<ParticipantType, string> = {
   agent: 'bg-accent',
+  external: 'bg-accent-soft',
   user: 'bg-success',
   service: 'bg-warning',
   mock: 'bg-faint',
