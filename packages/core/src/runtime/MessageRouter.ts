@@ -308,6 +308,16 @@ export class MessageRouter implements MessageRouterPort {
     return new ConversationThread(created, this.store);
   }
 
+  private async contextParentConversationId(
+    contextConversationId: string,
+    requestedConversationId?: string,
+  ): Promise<string | undefined> {
+    if (!contextConversationId || contextConversationId === requestedConversationId) {
+      return undefined;
+    }
+    return (await this.store.exists(contextConversationId)) ? contextConversationId : undefined;
+  }
+
   private createAppendSafeThread(thread: ConversationThread): ConversationThread {
     return new ConversationThread(thread.data, this.store, (guardedThread, append) =>
       this.withLock(guardedThread.id, async () => {
@@ -746,10 +756,10 @@ export class MessageRouter implements MessageRouterPort {
       };
     }
 
-    const parentConversationId =
-      opts.context.conversationId && opts.context.conversationId !== opts.conversationId
-        ? opts.context.conversationId
-        : undefined;
+    const parentConversationId = await this.contextParentConversationId(
+      opts.context.conversationId,
+      opts.conversationId,
+    );
     const parentToolCallId = opts.context.toolCallId;
     const origin: ConversationOrigin = opts.origin ?? {
       kind: parentToolCallId ? 'tool' : 'participant',
@@ -1135,11 +1145,11 @@ export class MessageRouter implements MessageRouterPort {
     }
 
     // When no explicit conversationId is provided, create a new conversation.
-    // If the caller is itself in a real conversation, stamp the parent link.
-    const parentConversationId =
-      opts.context.conversationId && opts.context.conversationId !== opts.conversationId
-        ? opts.context.conversationId
-        : undefined;
+    // If the caller is itself in a persisted conversation, stamp the parent link.
+    const parentConversationId = await this.contextParentConversationId(
+      opts.context.conversationId,
+      opts.conversationId,
+    );
     const parentToolCallId = opts.context.toolCallId;
     const origin: ConversationOrigin = opts.origin ?? {
       kind: parentToolCallId ? 'tool' : 'participant',
