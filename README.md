@@ -39,7 +39,13 @@ Workspace config lives at `.legion/config.json`:
 }
 ```
 
-Storage defaults to files under `.legion/`. To run against SQLite, opt in with:
+Storage defaults to files under `.legion/`. Legion does not bundle SQL drivers; install the driver for the database you use in the application or image that consumes Legion. For example, to use SQLite:
+
+```bash
+npm install better-sqlite3
+```
+
+Then opt in with:
 
 ```json
 {
