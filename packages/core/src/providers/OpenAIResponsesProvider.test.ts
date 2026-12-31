@@ -328,9 +328,54 @@ describe('OpenAIResponsesProvider', () => {
         name: 'echo',
         description: 'echoes',
         parameters: { type: 'object', properties: {} },
+        strict: false,
       },
     ]);
     expect(body['tool_choice']).toBe('auto');
+  });
+
+  it('sends strict:false while preserving required and optional properties', async () => {
+    fetchMock.mockResolvedValue(sse([completedOnly()]));
+
+    const provider = new OpenAIResponsesProvider('https://example.test/v1');
+    await drain(
+      provider,
+      [{ role: 'user', content: 'hi' }],
+      [
+        {
+          name: 'file_read',
+          description: 'reads a file',
+          parameters: {
+            type: 'object',
+            properties: {
+              path: { type: 'string' },
+              workspace: { type: 'string' },
+            },
+            required: ['path'],
+          },
+        },
+      ],
+    );
+
+    const body = JSON.parse(
+      (fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string,
+    ) as Record<string, unknown>;
+    expect(body['tools']).toEqual([
+      {
+        type: 'function',
+        name: 'file_read',
+        description: 'reads a file',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string' },
+            workspace: { type: 'string' },
+          },
+          required: ['path'],
+        },
+        strict: false,
+      },
+    ]);
   });
 
   it('maps function_call events to tool_call_start and tool_call_args_delta', async () => {
