@@ -26,6 +26,7 @@ interface ResponsesFunctionTool {
   name: string;
   description: string;
   parameters: ProviderTool['parameters'];
+  strict: boolean;
 }
 
 interface ResponsesUsage {
@@ -212,6 +213,7 @@ export class OpenAIResponsesProvider extends OpenAICompatibleProvider {
         name: t.name,
         description: t.description,
         parameters: normalizeParameters(t.parameters),
+        strict: false,
       }));
       body['tools'] = mapped;
       body['tool_choice'] = 'auto';

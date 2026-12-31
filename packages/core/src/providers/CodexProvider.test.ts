@@ -217,6 +217,43 @@ describe('CodexProvider', () => {
     expect(chunks.at(-1)).toMatchObject({ type: 'done', stopReason: 'stop', cost: 0 });
   });
 
+  it('sends function tools with strict:false', async () => {
+    fetchMock.mockResolvedValue(sse(textEvents('Hello')));
+
+    const provider = new CodexProvider({ name: 'Codex', type: 'codex', priority: 10 }, makeStore());
+    await drain(
+      provider,
+      [{ role: 'user', content: 'hi' }],
+      [
+        {
+          name: 'file_read',
+          description: 'reads a file',
+          parameters: {
+            type: 'object',
+            properties: { path: { type: 'string' }, workspace: { type: 'string' } },
+            required: ['path'],
+          },
+        },
+      ],
+    );
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const body = JSON.parse(init.body as string) as Record<string, unknown>;
+    expect(body['tools']).toEqual([
+      {
+        type: 'function',
+        name: 'file_read',
+        description: 'reads a file',
+        parameters: {
+          type: 'object',
+          properties: { path: { type: 'string' }, workspace: { type: 'string' } },
+          required: ['path'],
+        },
+        strict: false,
+      },
+    ]);
+  });
+
   it('defaults empty instructions and retries once on 401 with a forced refresh', async () => {
     const ensureFresh = vi
       .fn()
